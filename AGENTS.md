@@ -1,0 +1,10 @@
+# WaveTRISK shared-Domain development
+
+Start each chat with [the shared-Domain handoff](docs/shared-domain-handoff.md). The goal is at least 80% whole-timestep strong-scaling efficiency from 160 to 320 MPI ranks on adaptive J5–J7, using one physical core per rank. Keep 160 geometric Domains. The 320-rank experiment pairs two same-socket ranks per Domain on one authoritative numeric layout.
+
+- Work in this checkout on `codex/shared-domain`. Treat the main, legacy OpenMP and archived blocks worktrees and their bbserv kits as evidence. Preserve their files, branches, uncommitted work and checkpoints.
+- Start from qualified evidence and name the observation that would change the decision. Time-box the first live shared-layout slice to three to five focused working days. Record what ran, what it showed and the remaining dependency before spending effort on a full port.
+- Preserve the ordered pressure recurrence, canonical and signed alias writes, pole corrections, solver phases and reduction order. Establish one writer per output and a checked happens-before relation from each producer through publication to its first reader.
+- Prefer bbserv for native builds and validation. Use exclusive physical cores, private run directories and the established SSH access. Launch campaigns only when authorized and monitor them to a terminal state. Preserve build, binding, work, checkpoint and accounting receipts. Leave production runs and their inputs untouched.
+- Score the rank maximum of the elapsed full timestep, including the final communication, before averaging the warmed steps. Match evolving work, thresholds, dt, physics and normal remaps. Evaluate steps 21–30 and 31–40 separately. Keep the practical optimized legacy160 comparison and the new build's matched 160-to-320 scaling comparison.
+- Update the handoff when reference data, implementation, an active job or the decision changes. Keep enough paths, checksums and job IDs for the next chat. Reviews and timing of the retired private-forest paths, world-dispatched scalar RMA and the uncalibrated replay remain archived.
