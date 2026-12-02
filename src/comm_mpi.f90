@@ -1,6 +1,7 @@
 module comm_mpi_mod
 
   use mpi_f08
+  use iso_fortran_env, only : int64
 
   use kind_mod,   only : dp
   use shared_mod, only : AT_NODE, AT_EDGE, Coord, EDGE, N_BDRY, N_GLO_DOMAIN, NONE, POLE, level_start, level_end, run_id, eps, &
@@ -82,7 +83,269 @@ module comm_mpi_mod
      procedure :: gatherv_int, gatherv_real4, gatherv_real8
   end interface gather_vec
 
+  ! Stage 215 caches integer routes by level interval. Field values and
+  ! pointers to field storage are valid only for the current exchange.
+  type :: Boundary_Group
+     integer :: peer, domain
+     type(Int_Array) :: slots(AT_NODE:AT_EDGE)
+  end type Boundary_Group
+
+  type :: Boundary_Plan
+     integer :: first_level, last_level
+     type(Boundary_Group), allocatable :: outgoing(:), incoming(:)
+     integer, allocatable :: outgoing_count(:,:), incoming_count(:,:)
+     integer, allocatable :: send_peers(:), recv_peers(:)
+     type(Boundary_Plan), pointer :: next => null()
+  end type Boundary_Plan
+
+  type :: Boundary_Field
+     type(Float_Field), pointer :: field => null()
+  end type Boundary_Field
+
+  integer, parameter :: boundary_original = 0, boundary_cached = 1, boundary_check = 2
+  integer :: boundary_mode = boundary_original
+  type(Boundary_Plan), pointer :: boundary_plans => null()
+
 contains
+
+  subroutine configure_boundary_cache
+    character(16) :: setting
+    integer :: status
+
+    call get_environment_variable('WT_BOUNDARY_CACHE', setting, status=status)
+    select case (status)
+    case (1)
+       boundary_mode = boundary_original
+    case (0)
+       select case (trim(setting))
+       case ('original')
+          boundary_mode = boundary_original
+       case ('cached')
+          boundary_mode = boundary_cached
+       case ('verify')
+          boundary_mode = boundary_check
+       case default
+          error stop 'unknown WT_BOUNDARY_CACHE setting'
+       end select
+    case default
+       error stop 'cannot read WT_BOUNDARY_CACHE'
+    end select
+  end subroutine configure_boundary_cache
+
+  subroutine invalidate_boundary_plans
+    type(Boundary_Plan), pointer :: old
+
+    do while (associated(boundary_plans))
+       old => boundary_plans
+       boundary_plans => old%next
+       deallocate(old)
+    end do
+  end subroutine invalidate_boundary_plans
+
+  function get_boundary_plan(first_level, last_level) result(plan)
+    integer, intent(in) :: first_level, last_level
+    type(Boundary_Plan), pointer :: plan
+
+    plan => boundary_plans
+    do while (associated(plan))
+       if (plan%first_level == first_level .and. plan%last_level == last_level) return
+       plan => plan%next
+    end do
+
+    allocate(plan)
+    plan%first_level = first_level
+    plan%last_level = last_level
+    call compile_boundary_groups(first_level, last_level, .true., plan%outgoing, plan%outgoing_count, plan%send_peers)
+    call compile_boundary_groups(first_level, last_level, .false., plan%incoming, plan%incoming_count, plan%recv_peers)
+    plan%next => boundary_plans
+    boundary_plans => plan
+  end function get_boundary_plan
+
+  subroutine compile_boundary_groups(first_level, last_level, outgoing, groups, counts, peers)
+    integer, intent(in) :: first_level, last_level
+    logical, intent(in) :: outgoing
+    type(Boundary_Group), allocatable, intent(out) :: groups(:)
+    integer, allocatable, intent(out) :: counts(:,:), peers(:)
+
+    type(Boundary_Group), allocatable :: work(:)
+    integer :: peer, source, dest, remote, local, sources, destinations, kind, used
+    integer :: all_peers(n_process)
+
+    allocate(work(size(grid)*sum(n_domain)))
+    allocate(counts(AT_NODE:AT_EDGE,n_process))
+    counts = 0
+    used = 0
+    do peer = 1, n_process
+       if (peer == rank+1) cycle
+       sources = merge(size(grid), n_domain(peer), outgoing)
+       destinations = merge(n_domain(peer), size(grid), outgoing)
+       do source = 1, sources
+          do dest = 1, destinations
+             local = merge(source, dest, outgoing)
+             remote = glo_id(peer,merge(dest, source, outgoing))+1
+             do kind = AT_NODE, AT_EDGE
+                if (outgoing) then
+                   call filter_boundary_slots(grid(local)%pack(kind,remote), grid(local)%level, kind, &
+                                              first_level, last_level, work(used+1)%slots(kind))
+                else
+                   call filter_boundary_slots(grid(local)%unpk(kind,remote), grid(local)%level, kind, &
+                                              first_level, last_level, work(used+1)%slots(kind))
+                end if
+             end do
+             if (all(work(used+1)%slots%length == 0)) cycle
+             used = used+1
+             work(used)%peer = peer
+             work(used)%domain = local
+             counts(:,peer) = counts(:,peer) + work(used)%slots%length
+          end do
+       end do
+    end do
+    groups = work(:used)
+    all_peers = [(peer, peer=1,n_process)]
+    peers = pack(all_peers, any(counts > 0, dim=1))
+  end subroutine compile_boundary_groups
+
+  subroutine filter_boundary_slots(raw, levels, kind, first_level, last_level, filtered)
+    type(Int_Array), intent(in) :: raw, levels
+    integer, intent(in) :: kind, first_level, last_level
+    type(Int_Array), intent(out) :: filtered
+    integer :: i, level, width
+    integer :: kept(raw%length)
+
+    width = merge(EDGE, 1, kind == AT_EDGE)
+    filtered%length = 0
+    do i = 1, raw%length
+       level = levels%elts(abs(raw%elts(i))/width+1)
+       if (level < first_level .or. level > last_level) cycle
+       filtered%length = filtered%length+1
+       kept(filtered%length) = raw%elts(i)
+    end do
+    filtered%elts = kept(:filtered%length)
+  end subroutine filter_boundary_slots
+
+  subroutine prepare_cached_boundary(fields, plan)
+    type(Boundary_Field), intent(in) :: fields(:)
+    type(Boundary_Plan), intent(in) :: plan
+
+    integer :: counts(AT_NODE:AT_EDGE), kind, peer, group, f, d, i, n
+
+    counts = 0
+    do f = 1, size(fields)
+       kind = fields(f)%field%pos
+       counts(kind) = counts(kind)+1
+    end do
+
+    send_buf%length = 0
+    recv_buf%length = 0
+    do peer = 1, n_process
+       send_offsets(peer) = send_buf%length
+       recv_offsets(peer) = recv_buf%length
+       send_lengths(peer) = sum(counts*plan%outgoing_count(:,peer))
+       recv_lengths(peer) = sum(counts*plan%incoming_count(:,peer))
+       send_buf%length = send_buf%length + send_lengths(peer)
+       recv_buf%length = recv_buf%length + recv_lengths(peer)
+    end do
+    if (allocated(send_buf%elts)) then
+       if (size(send_buf%elts) < send_buf%length) deallocate(send_buf%elts)
+    end if
+    if (.not. allocated(send_buf%elts)) allocate(send_buf%elts(send_buf%length))
+
+    n = 0
+    do group = 1, size(plan%outgoing)
+       d = plan%outgoing(group)%domain
+       do f = 1, size(fields)
+          kind = fields(f)%field%pos
+          if (plan%outgoing(group)%slots(kind)%length == 0) cycle
+          associate(slots => plan%outgoing(group)%slots(kind), data => fields(f)%field%data(d)%elts)
+            do i = 1, slots%length
+               n = n+1
+               send_buf%elts(n) = data(slots%elts(i)+1)
+            end do
+          end associate
+       end do
+    end do
+    if (n /= send_buf%length) error stop 'cached boundary send count mismatch'
+  end subroutine prepare_cached_boundary
+
+  subroutine install_cached_boundary(fields, plan)
+    type(Boundary_Field), intent(in) :: fields(:)
+    type(Boundary_Plan), intent(in) :: plan
+
+    integer :: group, f, d, kind, i, id, n
+
+    n = 0
+    do group = 1, size(plan%incoming)
+       d = plan%incoming(group)%domain
+       do f = 1, size(fields)
+          kind = fields(f)%field%pos
+          if (plan%incoming(group)%slots(kind)%length == 0) cycle
+          associate(slots => plan%incoming(group)%slots(kind), data => fields(f)%field%data(d)%elts)
+            do i = 1, slots%length
+               id = slots%elts(i)
+               n = n+1
+               if (id < 0 .and. kind == AT_EDGE) then
+                  data(abs(id)+1) = -recv_buf%elts(n)
+               else
+                  data(abs(id)+1) = recv_buf%elts(n)
+               end if
+            end do
+          end associate
+       end do
+    end do
+    if (n /= recv_buf%length) error stop 'cached boundary receive count mismatch'
+  end subroutine install_cached_boundary
+
+  subroutine post_boundary_requests(tag, peers, incoming)
+    integer, intent(in) :: tag, peers(:)
+    logical, intent(in) :: incoming
+    integer :: i, peer, offset, length
+
+    do i = 1, size(peers)
+       peer = peers(i)
+       if (incoming) then
+          length = recv_lengths(peer)
+          if (length == 0) cycle
+          offset = recv_offsets(peer)
+          nreq = nreq+1
+          call MPI_Irecv(recv_buf%elts(offset+1:offset+length), length, MPI_DP, peer-1, tag, comm, req(nreq))
+       else
+          length = send_lengths(peer)
+          if (length == 0) cycle
+          offset = send_offsets(peer)
+          nreq = nreq+1
+          call MPI_Isend(send_buf%elts(offset+1:offset+length), length, MPI_DP, peer-1, tag, comm, req(nreq))
+       end if
+    end do
+  end subroutine post_boundary_requests
+
+  subroutine wait_checked_boundary()
+    type(MPI_Status) :: statuses(nreq)
+    integer :: peer, i, actual
+
+    call MPI_Waitall(nreq, req(:nreq), statuses)
+    i = 0
+    do peer = 1, n_process
+       if (recv_lengths(peer) == 0) cycle
+       i = i+1
+       call MPI_Get_count(statuses(i), MPI_DP, actual)
+       if (actual /= recv_lengths(peer) .or. statuses(i)%MPI_SOURCE /= peer-1) &
+            error stop 'boundary verification: message source or count differs'
+    end do
+  end subroutine wait_checked_boundary
+
+  subroutine check_boundary_install(actual, expected)
+    type(Float_Field), intent(in) :: actual, expected
+    integer :: d, n
+
+    do d = 1, size(actual%data)
+       n = actual%data(d)%length
+       if (n /= expected%data(d)%length) error stop 'boundary verification: field lengths differ'
+       if (n == 0) cycle
+       if (any(transfer(actual%data(d)%elts(:n), 0_int64, n) /= &
+               transfer(expected%data(d)%elts(:n), 0_int64, n))) &
+            error stop 'boundary verification: installed bits differ'
+    end do
+  end subroutine check_boundary_install
 
 
   subroutine init_comm_mpi
@@ -390,6 +653,8 @@ contains
   subroutine init_comm_mpi_mod()
     implicit none
 
+    call invalidate_boundary_plans
+    call configure_boundary_cache
     call init(send_buf_i, 0)
     call init(recv_buf_i, 0)
     call init(send_buf,   0)
@@ -403,6 +668,7 @@ contains
     call alltoall_dom(unpack_comm_struct, 4)
     call comm_communication()
     call recreate_send_patch_lists()
+    call invalidate_boundary_plans
   end subroutine comm_communication_mpi
 
 
@@ -1007,14 +1273,69 @@ contains
     type(Float_Field), intent(inout) :: field
     integer,           intent(in)    :: l_start, l_end
 
-    integer :: d_src, d_dest, dest
-    integer :: i, id, lev, multipl
-    integer :: r, r_dest, r_src, tag
+    integer :: r, tag
+    type(Boundary_Plan), pointer :: plan
 
     if (field%bdry_uptodate) return
 
+    nullify(plan)
     tag = TAG_BDRY_S
     field%bdry_tag = tag
+
+    if (boundary_mode == boundary_original) then
+       call prepare_original_boundary_0(field, l_start, l_end)
+    else
+       plan => get_boundary_plan(l_start, l_end)
+       call prepare_boundary_0(field, plan)
+       if (boundary_mode == boundary_check) call check_boundary_prepare_0(field, l_start, l_end)
+    end if
+
+    if (.not. allocated(recv_buf%elts)) then
+       allocate(recv_buf%elts(recv_buf%length))
+    else if (size(recv_buf%elts) < recv_buf%length) then
+       deallocate(recv_buf%elts)
+       allocate(recv_buf%elts(recv_buf%length))
+    end if
+
+    if (boundary_mode == boundary_original .and. recv_buf%length > 0) recv_buf%elts = 0.0_dp
+
+    nreq = 0
+    if (boundary_mode == boundary_original) then
+       ! Post all receives before sends.
+       do r = 1, n_process
+          if (r == rank+1 .or. recv_lengths(r) == 0) cycle
+
+          nreq = nreq + 1
+
+          call MPI_Irecv( &
+               recv_buf%elts( &
+               recv_offsets(r)+1:recv_offsets(r)+recv_lengths(r)), &
+               recv_lengths(r), MPI_DP, r-1, tag, comm, req(nreq))
+       end do
+
+       do r = 1, n_process
+          if (r == rank+1 .or. send_lengths(r) == 0) cycle
+
+          nreq = nreq + 1
+
+          call MPI_Isend( &
+               send_buf%elts( &
+               send_offsets(r)+1:send_offsets(r)+send_lengths(r)), &
+               send_lengths(r), MPI_DP, r-1, tag, comm, req(nreq))
+       end do
+    else
+       call post_boundary_requests(tag, plan%recv_peers, .true.)
+       call post_boundary_requests(tag, plan%send_peers, .false.)
+    end if
+
+    call cp_bdry_inside (field)
+  end subroutine update_bdry__start1_0
+
+  subroutine prepare_original_boundary_0(field, l_start, l_end)
+    type(Float_Field), intent(in) :: field
+    integer, intent(in) :: l_start, l_end
+    integer :: d_src, d_dest, dest
+    integer :: i, id, lev, multipl, r_dest, r_src
 
     if (field%pos == AT_EDGE) then
        multipl = EDGE
@@ -1071,43 +1392,36 @@ contains
 
        recv_lengths(r_src) = recv_buf%length - recv_offsets(r_src)
     end do
+  end subroutine prepare_original_boundary_0
 
-    if (.not. allocated(recv_buf%elts)) then
-       allocate(recv_buf%elts(recv_buf%length))
-    else if (size(recv_buf%elts) < recv_buf%length) then
-       deallocate(recv_buf%elts)
-       allocate(recv_buf%elts(recv_buf%length))
-    end if
+  subroutine prepare_boundary_0(field, plan)
+    type(Float_Field), intent(inout), target :: field
+    type(Boundary_Plan), intent(in) :: plan
+    type(Boundary_Field) :: fields(1)
 
-    if (recv_buf%length > 0) recv_buf%elts = 0.0_dp
+    fields(1)%field => field
+    call prepare_cached_boundary(fields, plan)
+  end subroutine prepare_boundary_0
 
-    nreq = 0
+  subroutine check_boundary_prepare_0(field, l_start, l_end)
+    type(Float_Field), intent(in) :: field
+    integer, intent(in) :: l_start, l_end
+    integer :: metadata(n_process,4), n
+    integer(int64), allocatable :: payload(:)
 
-    ! Post all receives before sends.
-    do r = 1, n_process
-       if (r == rank+1 .or. recv_lengths(r) == 0) cycle
-
-       nreq = nreq + 1
-
-       call MPI_Irecv( &
-            recv_buf%elts( &
-            recv_offsets(r)+1:recv_offsets(r)+recv_lengths(r)), &
-            recv_lengths(r), MPI_DP, r-1, tag, comm, req(nreq))
-    end do
-
-    do r = 1, n_process
-       if (r == rank+1 .or. send_lengths(r) == 0) cycle
-
-       nreq = nreq + 1
-
-       call MPI_Isend( &
-            send_buf%elts( &
-            send_offsets(r)+1:send_offsets(r)+send_lengths(r)), &
-            send_lengths(r), MPI_DP, r-1, tag, comm, req(nreq))
-    end do
-
-    call cp_bdry_inside (field)
-  end subroutine update_bdry__start1_0
+    metadata(:,1) = send_lengths
+    metadata(:,2) = recv_lengths
+    metadata(:,3) = send_offsets
+    metadata(:,4) = recv_offsets
+    n = send_buf%length
+    payload = transfer(send_buf%elts(:n), 0_int64, n)
+    call prepare_original_boundary_0(field, l_start, l_end)
+    if (n /= send_buf%length .or. any(metadata(:,1) /= send_lengths) .or. &
+        any(metadata(:,2) /= recv_lengths) .or. any(metadata(:,3) /= send_offsets) .or. &
+        any(metadata(:,4) /= recv_offsets)) error stop 'boundary verification: route counts or offsets differ'
+    if (any(payload /= transfer(send_buf%elts(:n), 0_int64, n))) &
+         error stop 'boundary verification: packed bits differ'
+  end subroutine check_boundary_prepare_0
 
 
   subroutine update_bdry__start1_1 (field, l_start, l_end)
@@ -1116,14 +1430,69 @@ contains
     type(Float_Field), intent(inout) :: field(:)
     integer,           intent(in)    :: l_start, l_end
 
-    integer :: d_dest, d_src, dest
-    integer :: i, i1, id, lev, multipl, pos
-    integer :: r, r_dest, r_src, tag
+    integer :: r, tag
+    type(Boundary_Plan), pointer :: plan
 
     if (all(field%bdry_uptodate)) return
 
+    nullify(plan)
     tag = TAG_BDRY_V
     field%bdry_tag = tag
+
+    if (boundary_mode == boundary_original) then
+       call prepare_original_boundary_1(field, l_start, l_end)
+    else
+       plan => get_boundary_plan(l_start, l_end)
+       call prepare_boundary_1(field, plan)
+       if (boundary_mode == boundary_check) call check_boundary_prepare_1(field, l_start, l_end)
+    end if
+
+    if (.not. allocated(recv_buf%elts)) then
+       allocate(recv_buf%elts(recv_buf%length))
+    else if (size(recv_buf%elts) < recv_buf%length) then
+       deallocate(recv_buf%elts)
+       allocate(recv_buf%elts(recv_buf%length))
+    end if
+
+    if (boundary_mode == boundary_original .and. recv_buf%length > 0) recv_buf%elts = 0.0_dp
+
+    nreq = 0
+    if (boundary_mode == boundary_original) then
+       do r = 1, n_process
+          if (r == rank+1 .or. recv_lengths(r) == 0) cycle
+
+          nreq = nreq + 1
+
+          call MPI_Irecv ( &
+               recv_buf%elts( &
+               recv_offsets(r)+1:recv_offsets(r)+recv_lengths(r)), &
+               recv_lengths(r), MPI_DP, r-1, tag, comm, req(nreq))
+       end do
+
+       do r = 1, n_process
+          if (r == rank+1 .or. send_lengths(r) == 0) cycle
+
+          nreq = nreq + 1
+
+          call MPI_Isend ( &
+               send_buf%elts( &
+               send_offsets(r)+1:send_offsets(r)+send_lengths(r)), &
+               send_lengths(r), MPI_DP, r-1, tag, comm, req(nreq))
+       end do
+    else
+       call post_boundary_requests(tag, plan%recv_peers, .true.)
+       call post_boundary_requests(tag, plan%send_peers, .false.)
+    end if
+
+    call cp_bdry_inside (field)
+  end subroutine update_bdry__start1_1
+
+  subroutine prepare_original_boundary_1(field, l_start, l_end)
+    type(Float_Field), intent(in) :: field(:)
+    integer, intent(in) :: l_start, l_end
+    integer :: d_src, d_dest, dest
+    integer :: i, id, lev, multipl, r_dest, r_src
+    integer :: i1, pos
 
     send_buf%length = 0
 
@@ -1194,42 +1563,39 @@ contains
 
        recv_lengths(r_src) = recv_buf%length - recv_offsets(r_src)
     end do
+  end subroutine prepare_original_boundary_1
 
-    if (.not. allocated(recv_buf%elts)) then
-       allocate(recv_buf%elts(recv_buf%length))
-    else if (size(recv_buf%elts) < recv_buf%length) then
-       deallocate(recv_buf%elts)
-       allocate(recv_buf%elts(recv_buf%length))
-    end if
+  subroutine prepare_boundary_1(field, plan)
+    type(Float_Field), intent(inout), target :: field(:)
+    type(Boundary_Plan), intent(in) :: plan
+    type(Boundary_Field) :: fields(size(field))
+    integer :: a
 
-    if (recv_buf%length > 0) recv_buf%elts = 0.0_dp
-
-    nreq = 0
-
-    do r = 1, n_process
-       if (r == rank+1 .or. recv_lengths(r) == 0) cycle
-
-       nreq = nreq + 1
-
-       call MPI_Irecv ( &
-            recv_buf%elts( &
-            recv_offsets(r)+1:recv_offsets(r)+recv_lengths(r)), &
-            recv_lengths(r), MPI_DP, r-1, tag, comm, req(nreq))
+    do a = 1, size(field)
+       fields(a)%field => field(a)
     end do
+    call prepare_cached_boundary(fields, plan)
+  end subroutine prepare_boundary_1
 
-    do r = 1, n_process
-       if (r == rank+1 .or. send_lengths(r) == 0) cycle
+  subroutine check_boundary_prepare_1(field, l_start, l_end)
+    type(Float_Field), intent(in) :: field(:)
+    integer, intent(in) :: l_start, l_end
+    integer :: metadata(n_process,4), n
+    integer(int64), allocatable :: payload(:)
 
-       nreq = nreq + 1
-
-       call MPI_Isend ( &
-            send_buf%elts( &
-            send_offsets(r)+1:send_offsets(r)+send_lengths(r)), &
-            send_lengths(r), MPI_DP, r-1, tag, comm, req(nreq))
-    end do
-
-    call cp_bdry_inside (field)
-  end subroutine update_bdry__start1_1
+    metadata(:,1) = send_lengths
+    metadata(:,2) = recv_lengths
+    metadata(:,3) = send_offsets
+    metadata(:,4) = recv_offsets
+    n = send_buf%length
+    payload = transfer(send_buf%elts(:n), 0_int64, n)
+    call prepare_original_boundary_1(field, l_start, l_end)
+    if (n /= send_buf%length .or. any(metadata(:,1) /= send_lengths) .or. &
+        any(metadata(:,2) /= recv_lengths) .or. any(metadata(:,3) /= send_offsets) .or. &
+        any(metadata(:,4) /= recv_offsets)) error stop 'boundary verification: route counts or offsets differ'
+    if (any(payload /= transfer(send_buf%elts(:n), 0_int64, n))) &
+         error stop 'boundary verification: packed bits differ'
+  end subroutine check_boundary_prepare_1
 
 
   subroutine update_bdry__start1_2 (field, l_start, l_end)
@@ -1238,14 +1604,69 @@ contains
     type(Float_Field), intent(inout) :: field(:,:)
     integer,           intent(in)    :: l_start, l_end
 
-    integer :: d_dest, d_src, dest
-    integer :: i, i1, i2, id, lev, multipl, pos
-    integer :: r, r_dest, r_src, tag
+    integer :: r, tag
+    type(Boundary_Plan), pointer :: plan
 
     if (all(field%bdry_uptodate)) return
 
+    nullify(plan)
     tag = TAG_BDRY_A
     field%bdry_tag = tag
+
+    if (boundary_mode == boundary_original) then
+       call prepare_original_boundary_2(field, l_start, l_end)
+    else
+       plan => get_boundary_plan(l_start, l_end)
+       call prepare_boundary_2(field, plan)
+       if (boundary_mode == boundary_check) call check_boundary_prepare_2(field, l_start, l_end)
+    end if
+
+    if (.not. allocated(recv_buf%elts)) then
+       allocate(recv_buf%elts(recv_buf%length))
+    else if (size(recv_buf%elts) < recv_buf%length) then
+       deallocate(recv_buf%elts)
+       allocate(recv_buf%elts(recv_buf%length))
+    end if
+
+    if (boundary_mode == boundary_original .and. recv_buf%length > 0) recv_buf%elts = 0.0_dp
+
+    nreq = 0
+    if (boundary_mode == boundary_original) then
+       do r = 1, n_process
+          if (r == rank+1 .or. recv_lengths(r) == 0) cycle
+
+          nreq = nreq + 1
+
+          call MPI_Irecv ( &
+               recv_buf%elts( &
+               recv_offsets(r)+1:recv_offsets(r)+recv_lengths(r)), &
+               recv_lengths(r), MPI_DP, r-1, tag, comm, req(nreq))
+       end do
+
+       do r = 1, n_process
+          if (r == rank+1 .or. send_lengths(r) == 0) cycle
+
+          nreq = nreq + 1
+
+          call MPI_Isend ( &
+               send_buf%elts( &
+               send_offsets(r)+1:send_offsets(r)+send_lengths(r)), &
+               send_lengths(r), MPI_DP, r-1, tag, comm, req(nreq))
+       end do
+    else
+       call post_boundary_requests(tag, plan%recv_peers, .true.)
+       call post_boundary_requests(tag, plan%send_peers, .false.)
+    end if
+
+    call cp_bdry_inside (field)
+  end subroutine update_bdry__start1_2
+
+  subroutine prepare_original_boundary_2(field, l_start, l_end)
+    type(Float_Field), intent(in) :: field(:,:)
+    integer, intent(in) :: l_start, l_end
+    integer :: d_src, d_dest, dest
+    integer :: i, id, lev, multipl, r_dest, r_src
+    integer :: i1, i2, pos
 
     send_buf%length = 0
 
@@ -1322,42 +1743,43 @@ contains
 
        recv_lengths(r_src) = recv_buf%length - recv_offsets(r_src)
     end do
+  end subroutine prepare_original_boundary_2
 
-    if (.not. allocated(recv_buf%elts)) then
-       allocate(recv_buf%elts(recv_buf%length))
-    else if (size(recv_buf%elts) < recv_buf%length) then
-       deallocate(recv_buf%elts)
-       allocate(recv_buf%elts(recv_buf%length))
-    end if
+  subroutine prepare_boundary_2(field, plan)
+    type(Float_Field), intent(inout), target :: field(:,:)
+    type(Boundary_Plan), intent(in) :: plan
+    type(Boundary_Field) :: fields(size(field))
+    integer :: a, b, index
 
-    if (recv_buf%length > 0) recv_buf%elts = 0.0_dp
-
-    nreq = 0
-
-    do r = 1, n_process
-       if (r == rank+1 .or. recv_lengths(r) == 0) cycle
-
-       nreq = nreq + 1
-
-       call MPI_Irecv ( &
-            recv_buf%elts( &
-            recv_offsets(r)+1:recv_offsets(r)+recv_lengths(r)), &
-            recv_lengths(r), MPI_DP, r-1, tag, comm, req(nreq))
+    index = 0
+    do b = 1, size(field,2)
+       do a = 1, size(field,1)
+          index = index+1
+          fields(index)%field => field(a,b)
+       end do
     end do
+    call prepare_cached_boundary(fields, plan)
+  end subroutine prepare_boundary_2
 
-    do r = 1, n_process
-       if (r == rank+1 .or. send_lengths(r) == 0) cycle
+  subroutine check_boundary_prepare_2(field, l_start, l_end)
+    type(Float_Field), intent(in) :: field(:,:)
+    integer, intent(in) :: l_start, l_end
+    integer :: metadata(n_process,4), n
+    integer(int64), allocatable :: payload(:)
 
-       nreq = nreq + 1
-
-       call MPI_Isend ( &
-            send_buf%elts( &
-            send_offsets(r)+1:send_offsets(r)+send_lengths(r)), &
-            send_lengths(r), MPI_DP, r-1, tag, comm, req(nreq))
-    end do
-
-    call cp_bdry_inside (field)
-  end subroutine update_bdry__start1_2
+    metadata(:,1) = send_lengths
+    metadata(:,2) = recv_lengths
+    metadata(:,3) = send_offsets
+    metadata(:,4) = recv_offsets
+    n = send_buf%length
+    payload = transfer(send_buf%elts(:n), 0_int64, n)
+    call prepare_original_boundary_2(field, l_start, l_end)
+    if (n /= send_buf%length .or. any(metadata(:,1) /= send_lengths) .or. &
+        any(metadata(:,2) /= recv_lengths) .or. any(metadata(:,3) /= send_offsets) .or. &
+        any(metadata(:,4) /= recv_offsets)) error stop 'boundary verification: route counts or offsets differ'
+    if (any(payload /= transfer(send_buf%elts(:n), 0_int64, n))) &
+         error stop 'boundary verification: packed bits differ'
+  end subroutine check_boundary_prepare_2
 
 
   subroutine update_bdry__finish_0(field, l)
@@ -1410,8 +1832,6 @@ contains
     type(Float_Field), intent(inout) :: field
     integer,           intent(in)    :: l_start, l_end
 
-    integer :: r_src, d_src, d_dest
-    integer :: id, i, k, lev, multipl, src
 
     if (field%bdry_uptodate) return
 
@@ -1419,15 +1839,33 @@ contains
        error stop "update_bdry__finish1_0: finish without start"
     end if
 
-    if (field%pos == AT_EDGE) then
-       multipl = EDGE
-    else
-       multipl = 1
+    if (nreq > 0) then
+       if (boundary_mode == boundary_check) then
+          call wait_checked_boundary()
+       else
+          call MPI_Waitall (nreq, req(1:nreq), MPI_STATUSES_IGNORE)
+       end if
     end if
 
-    if (nreq > 0) then
-       call MPI_Waitall (nreq, req(1:nreq), MPI_STATUSES_IGNORE)
+    if (boundary_mode == boundary_original) then
+       call install_original_boundary_0(field, l_start, l_end)
+    else
+       call finish_cached_boundary_0(field, l_start, l_end)
     end if
+
+    ! Assumes this is called either for one level or for all levels
+    ! whose boundaries are to be considered current.
+    if (l_start < l_end) field%bdry_uptodate = .true.
+
+    field%bdry_tag = -1
+    nreq = 0
+  end subroutine update_bdry__finish1_0
+
+  subroutine install_original_boundary_0(field, l_start, l_end)
+    type(Float_Field), intent(inout) :: field
+    integer, intent(in) :: l_start, l_end
+    integer :: r_src, d_src, d_dest, id, i, k, lev, multipl, src
+    multipl = merge(EDGE, 1, field%pos == AT_EDGE)
 
     k = 0
 
@@ -1461,14 +1899,26 @@ contains
     if (k /= recv_buf%length) then
        error stop "update_bdry__finish1_0: receive count mismatch"
     end if
+  end subroutine install_original_boundary_0
 
-    ! Assumes this is called either for one level or for all levels
-    ! whose boundaries are to be considered current.
-    if (l_start < l_end) field%bdry_uptodate = .true.
+  subroutine finish_cached_boundary_0(field, l_start, l_end)
+    type(Float_Field), intent(inout), target :: field
+    integer, intent(in) :: l_start, l_end
+    type(Boundary_Field) :: fields(1)
+    type(Boundary_Plan), pointer :: plan
+    type(Float_Field) :: expected
 
-    field%bdry_tag = -1
-    nreq = 0
-  end subroutine update_bdry__finish1_0
+    fields(1)%field => field
+    plan => get_boundary_plan(l_start, l_end)
+    if (boundary_mode == boundary_check) then
+       expected = field
+       call install_original_boundary_0(expected, l_start, l_end)
+    end if
+    call install_cached_boundary(fields, plan)
+    if (boundary_mode == boundary_check) then
+       call check_boundary_install(field, expected)
+    end if
+  end subroutine finish_cached_boundary_0
 
 
   subroutine update_bdry__finish1_1 (field, l_start, l_end)
@@ -1478,8 +1928,6 @@ contains
     type(Float_Field), intent(inout) :: field(:)
     integer,           intent(in)    :: l_start, l_end
 
-    integer :: d_dest, d_src, src
-    integer :: id, i, i1, k, lev, multipl, pos, r_src
 
     if (all(field%bdry_uptodate)) return
 
@@ -1489,8 +1937,29 @@ contains
     end if
 
     if (nreq > 0) then
-       call MPI_Waitall (nreq, req(1:nreq), MPI_STATUSES_IGNORE)
+       if (boundary_mode == boundary_check) then
+          call wait_checked_boundary()
+       else
+          call MPI_Waitall (nreq, req(1:nreq), MPI_STATUSES_IGNORE)
+       end if
     end if
+
+    if (boundary_mode == boundary_original) then
+       call install_original_boundary_1(field, l_start, l_end)
+    else
+       call finish_cached_boundary_1(field, l_start, l_end)
+    end if
+
+    if (l_start < l_end) field%bdry_uptodate = .true.
+
+    field%bdry_tag = -1
+    nreq = 0
+  end subroutine update_bdry__finish1_1
+
+  subroutine install_original_boundary_1(field, l_start, l_end)
+    type(Float_Field), intent(inout) :: field(:)
+    integer, intent(in) :: l_start, l_end
+    integer :: d_dest, d_src, src, id, i, i1, k, lev, multipl, pos, r_src
 
     k = 0
 
@@ -1534,12 +2003,31 @@ contains
     if (k /= recv_buf%length) then
        error stop "update_bdry__finish1_1: receive count mismatch"
     end if
+  end subroutine install_original_boundary_1
 
-    if (l_start < l_end) field%bdry_uptodate = .true.
+  subroutine finish_cached_boundary_1(field, l_start, l_end)
+    type(Float_Field), intent(inout), target :: field(:)
+    integer, intent(in) :: l_start, l_end
+    type(Boundary_Field) :: fields(size(field))
+    type(Boundary_Plan), pointer :: plan
+    type(Float_Field), allocatable :: expected(:)
+    integer :: a
 
-    field%bdry_tag = -1
-    nreq = 0
-  end subroutine update_bdry__finish1_1
+    do a = 1, size(field)
+       fields(a)%field => field(a)
+    end do
+    plan => get_boundary_plan(l_start, l_end)
+    if (boundary_mode == boundary_check) then
+       expected = field
+       call install_original_boundary_1(expected, l_start, l_end)
+    end if
+    call install_cached_boundary(fields, plan)
+    if (boundary_mode == boundary_check) then
+       do a = 1, size(field)
+          call check_boundary_install(field(a), expected(a))
+       end do
+    end if
+  end subroutine finish_cached_boundary_1
 
 
   subroutine update_bdry__finish1_2 (field, l_start, l_end)
@@ -1549,8 +2037,6 @@ contains
     type(Float_Field), intent(inout) :: field(:,:)
     integer,           intent(in)    :: l_start, l_end
 
-    integer :: d_dest, d_src, src
-    integer :: i, i1, i2, id, k, lev, multipl, pos, r_src
 
     if (all(field%bdry_uptodate)) return
 
@@ -1560,8 +2046,29 @@ contains
     end if
 
     if (nreq > 0) then
-       call MPI_Waitall (nreq, req(1:nreq), MPI_STATUSES_IGNORE)
+       if (boundary_mode == boundary_check) then
+          call wait_checked_boundary()
+       else
+          call MPI_Waitall (nreq, req(1:nreq), MPI_STATUSES_IGNORE)
+       end if
     end if
+
+    if (boundary_mode == boundary_original) then
+       call install_original_boundary_2(field, l_start, l_end)
+    else
+       call finish_cached_boundary_2(field, l_start, l_end)
+    end if
+
+    if (l_start < l_end) field%bdry_uptodate = .true.
+
+    field%bdry_tag = -1
+    nreq = 0
+  end subroutine update_bdry__finish1_2
+
+  subroutine install_original_boundary_2(field, l_start, l_end)
+    type(Float_Field), intent(inout) :: field(:,:)
+    integer, intent(in) :: l_start, l_end
+    integer :: d_dest, d_src, src, i, i1, i2, id, k, lev, multipl, pos, r_src
 
     k = 0
 
@@ -1607,12 +2114,37 @@ contains
     if (k /= recv_buf%length) then
        error stop "update_bdry__finish1_2: receive count mismatch"
     end if
+  end subroutine install_original_boundary_2
 
-    if (l_start < l_end) field%bdry_uptodate = .true.
+  subroutine finish_cached_boundary_2(field, l_start, l_end)
+    type(Float_Field), intent(inout), target :: field(:,:)
+    integer, intent(in) :: l_start, l_end
+    type(Boundary_Field) :: fields(size(field))
+    type(Boundary_Plan), pointer :: plan
+    type(Float_Field), allocatable :: expected(:,:)
+    integer :: a, b, index
 
-    field%bdry_tag = -1
-    nreq = 0
-  end subroutine update_bdry__finish1_2
+    index = 0
+    do b = 1, size(field,2)
+       do a = 1, size(field,1)
+          index = index+1
+          fields(index)%field => field(a,b)
+       end do
+    end do
+    plan => get_boundary_plan(l_start, l_end)
+    if (boundary_mode == boundary_check) then
+       expected = field
+       call install_original_boundary_2(expected, l_start, l_end)
+    end if
+    call install_cached_boundary(fields, plan)
+    if (boundary_mode == boundary_check) then
+       do b = 1, size(field,2)
+          do a = 1, size(field,1)
+             call check_boundary_install(field(a,b), expected(a,b))
+          end do
+       end do
+    end if
+  end subroutine finish_cached_boundary_2
 
 
   subroutine comm_nodes3_mpi(get, set)

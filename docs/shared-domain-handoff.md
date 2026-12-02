@@ -2,11 +2,11 @@
 
 ## Start here
 
-The project checkout is `/Users/kevlahan/wavetrisk-shared-domain`, branch `codex/shared-domain`. It starts from committed legacy main `7ccbc908909e596126e7f96091c7b31057d57e66`. The opening commit adds this handoff and project instructions. The source is the clean base. The optimized 160-rank solver and qualified numerical fixtures are separate archived donors. Identify and audit the needed source and driver deltas before using a build from this branch as the control.
+The project checkout is `/Users/kevlahan/wavetrisk-shared-domain`, branch `codex/shared-domain`. It starts from committed legacy main `7ccbc908909e596126e7f96091c7b31057d57e66`. The opening commit adds this handoff and project instructions. The checkout now includes the audited control solver sources and the opt-in climate qualification driver under `test/climate/control160`. The fixtures and historical builds remain in their archived directories.
 
 The goal is at least **80% whole-timestep strong-scaling efficiency on adaptive J5–J7 at fixed global work from 160 to 320 MPI ranks**. Use one physical core per rank. At 320, give each of the 160 geometric Domains two same-socket ranks that compute and write directly into the same persistent field layout. The one-rank-per-Domain mode is the comparison from the new build. A 160-rank OpenMP result measures a separate physical-core experiment.
 
-The first deliverable is a go/no-go screen for a live shared-field slice. Plan three to five focused working days in the Codex-assisted workflow, then reassess from the observed binding, numeric contract and timing. The previous conventional planning estimate was three to five engineer-weeks for the fuller connected screen and ten to eighteen total for a qualified end-to-end build, conditional on passing. Neither estimate promises the scaling outcome. No solver work, build or bbserv job has started for this checkout.
+The first deliverable is a go/no-go screen for a live shared-field slice. Plan three to five focused working days in the Codex-assisted workflow, then reassess from the observed binding, numeric contract and timing. The previous conventional planning estimate was three to five engineer-weeks for the fuller connected screen and ten to eighteen total for a qualified end-to-end build, conditional on passing. Neither estimate promises the scaling outcome. The first native control reproduction is recorded below.
 
 ## Reference and acceptance
 
@@ -54,4 +54,19 @@ The old two-private-forest blocks path reached 38.3% on its short adaptive 160/3
 
 Keep the dirty `main` and `codex/legacy-openmp` worktrees, and the archived blocks branches and worktrees as references. Their commit ancestry does not capture all active files, seals, untracked receipts or build provenance. Before any future cleanup, inventory local-only commits and working files, preserve the specific solver, harness and evidence on an agreed archive branch or in durable storage, and verify links and recoverability. Review particular worktrees with the user before removing any.
 
-All earlier project timing jobs are terminal. This project's next action is the control-source audit and writer/reader inventory in step 1. The user asked for project setup and a complete handoff. No solver change or submission has been authorized for the new branch.
+All earlier project timing jobs are terminal. The [control-source and J7 writer/reader audit](control-and-j7-audit.md) is complete. The 56901 native source hashes identify the two solver files and climate driver needed for the optimized control. The open dependency is two-process ownership and visibility from ordered J7 writes through the halo install, divergence and first J6 restriction. The optimized control now passes native qualification. The next shared-layout gate is a two-process writer and visibility check through installed J7 flux, J7 divergence and the first J6 restricted edge.
+
+### Qualified 160-rank control, job 56949
+
+One fresh checkout build ran 40 adaptive steps on bb05–09, 32 ranks per node, each bound to a distinct physical core. The exclusive allocation reserved 320 cores. The solver used 160. Job, batch and solver steps all exited 0. Every Domain's active-node and active-edge counts, J4–J7 patch counts, level, remap counter, model time and dt matched the native-frozen-b rows from 56924 at restart and after every step (6,560 rows). All site-969 work receipts matched and every step had four RHS calls. All eight remaps occurred on schedule. Both the threshold file (SHA-256 `018bf58e7e4ab3699e22dbd368347b5e8079b6c6e31d9eff41095d2bcd5b61f6`) and compressed checkpoint 9901 (hash above) also passed independent byte comparisons. The linked-library and Simple Physics object hash inventories matched 56902.
+
+| Steps | Whole-step rank maximum, mean ms | Ordinary ms | Remap ms |
+|---|---:|---:|---:|
+| 21–30 | 265.907 | 263.928 | 273.821 |
+| 31–40 | 301.590 | 296.937 | 320.200 |
+
+Maximum initialization time was 4.257 s. The [qualification receipt](../test/climate/control160/56949.json) records the 40 step maxima and finishing ranks. This single-arm run establishes numerical and work parity. Final scaling still requires a fresh matched 160/320 pair.
+
+The durable bbserv root is `/home/kevlahan/shared-domain-control.qAHjSRTX`. The file `kit.sha256` seals the submitted sources and harness. In `attempt-56949`, retain `build.log`, `toolchain.log`, `build-environment313.json`, `ldd.log`, `build.json`, `accounting.txt`, and `qualification.json`. The `run` directory contains the staged inputs, raw binding/work/flux receipts, launcher, thresholds and final checkpoint. The executable SHA-256 is `5170ff99ad223338a4ad034f335b0212a252b5e7d9270cab449048d5079fbe80`. The qualification JSON SHA-256 is `61453119cf9592405bee361fdf1ad561182fefdd5f33607d5c45515e921f1931`.
+
+To reproduce the source package, run `python3 test/climate/control160/package.py /private/tmp/wt-shared-control-source.tar.gz` with an unused output path. This substitutes the audited control driver for the climate driver in the package only. The 202 submitted file contents were checked against the packager. Stage the archive with `qualify.py` and `run.sbatch` from the same directory in a fresh private bbserv root. The batch file builds and qualifies one 160-rank arm using the archived compiler settings, physics dependency preparation, pinning and comparison routines.

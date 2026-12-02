@@ -1,5 +1,8 @@
 module multi_level_mod
-  
+  use mpi_f08, only : MPI_Wtime
+  use iso_fortran_env, only : int64, error_unit
+  use arch_mod, only : rank, abort_run
+
   use kind_mod,   only : dp
   use shared_mod, only : bfly_no2, nghb_pt, hex_sides, hex_s_offs, N_VARIABLE, zlevels, N_BDRY,  N_CHDRN, &
        LORT, UPLT, TRIAG, &
@@ -7,7 +10,7 @@ module multi_level_mod
        level_end, level_start, NONE,RT, DG, UP, z_null, RESTRCT, S_MASS, S_TEMP, S_VELO, S_DIVU, S_ROTU, &
        Laplace_divu, Laplace_rotu, Laplace_sclr, AT_EDGE, AT_NODE, scalars, eps, radius
 
-  use comm_mpi_mod,    only : update_bdry, update_bdry__start, update_bdry__finish
+  use comm_mpi_mod,    only : update_bdry, update_bdry__start, update_bdry__finish, send_lengths
   use diagnostics_mod, only : cal_div, cal_surf_press, integrate_pressure_up, post_vort
   use domain_ops_mod,  only : apply_interscale_to_patch, apply_interscale_to_patch3, apply_onescale_to_patch, apply_to_penta_d 
   use init_mod,        only : u_source    
@@ -24,7 +27,16 @@ module multi_level_mod
   implicit none
 
   private
-  public :: cpt_or_restr_flux, trend_ml, cal_divu_ml 
+  public :: cpt_or_restr_flux, trend_ml, cal_divu_ml
+  public :: rhs_seconds, scalar_seconds, rhs_calls
+  real(dp) :: rhs_seconds = 0.0_dp, scalar_seconds = 0.0_dp
+  integer :: rhs_calls = 0
+  logical :: single_velocity_sweep = .false.
+  public :: configure_velocity_sweep
+  integer, parameter :: keep_969 = 0, check_969 = 1, skip_969 = 2
+  integer :: flux_mode = keep_969
+  integer(int64), public :: flux_stats(5) = 0_int64
+  public :: configure_flux_exchange 
 
   
 contains
@@ -38,7 +50,11 @@ contains
     type(Float_Field), intent(inout), target :: q(1:N_VARIABLE,1:zlevels), dq(1:N_VARIABLE,1:zlevels)
 
     integer :: k, l
+    logical :: flux_published
+    real(dp) :: started
 
+    started = MPI_Wtime()
+    rhs_calls = rhs_calls + 1
     call update_bdry (q, NONE, 967)
 
     ! Initialize trends
@@ -58,8 +74,8 @@ contains
           ! Finish non-blocking communication of dq from level (l+1)
           if (l < level_end) call update_bdry__finish (dq(scalars(1):scalars(2),k),l+1) 
 
-          call basic_operators  (q, dq, k, l)
-          call cal_scalar_trend (q, dq, k, l)
+          call basic_operators (q, dq, k, l, flux_published)
+          call cal_scalar_trend (q, dq, k, l, flux_published)
 
           ! Start non-blocking communication of dq for use at next level (l-1)
           if (level_start /= level_end .and. l > level_start) call update_bdry__start (dq(scalars(1):scalars(2),k),l) 
@@ -69,10 +85,11 @@ contains
        call velocity_trend_grad (q, dq, k)
     end do
     dq%bdry_uptodate = .false.
+    rhs_seconds = rhs_seconds + (MPI_Wtime() - started)
   end subroutine trend_ml
 
   
-  subroutine basic_operators (q, dq, k, l)
+  subroutine basic_operators (q, dq, k, l, flux_published)
     ! Evaluates basic operators on grid level l and computes/restricts Bernoulli, Exner and fluxes
     
     implicit none
@@ -80,6 +97,7 @@ contains
     type(Float_Field), target, intent(inout) :: q(1:N_VARIABLE,1:zlevels), dq(1:N_VARIABLE,1:zlevels)
     integer,                   intent(in)    :: k, l
 
+    logical, intent(out) :: flux_published
     integer :: d, j, v
 
     do d = 1, size(grid)
@@ -122,13 +140,14 @@ contains
        nullify (bernoulli, exner)
     end do
     horiz_flux%bdry_uptodate = .false.
-    if (level_start /= level_end) call update_bdry (horiz_flux, l, 968)
+    flux_published = level_start /= level_end
+    if (flux_published) call update_bdry (horiz_flux, l, 968)
 
     if (Laplace_rotu == 2) call cal_Laplacian_vector_rot (l) ! requires vorticity
   end subroutine basic_operators
 
   
-  subroutine cal_scalar_trend (q, dq, k, l)
+  subroutine cal_scalar_trend (q, dq, k, l, flux_published)
     ! Evaluate scalar trends at level l
     
     implicit none
@@ -136,9 +155,22 @@ contains
     type(Float_Field), target, intent(inout) :: q(1:N_VARIABLE,1:zlevels), dq(1:N_VARIABLE,1:zlevels)
     integer,                   intent(in)    :: k, l
 
+    logical, intent(in) :: flux_published
     integer :: d, j, v
+    real(dp) :: started
 
-    call update_bdry (horiz_flux, l, 969)
+    flux_stats(1) = flux_stats(1) + 1
+    if (flux_published .and. flux_mode == skip_969) then
+       flux_stats(3) = flux_stats(3) + 1
+    else
+       flux_stats(2) = flux_stats(2) + 1
+       if (flux_published .and. flux_mode == check_969) then
+          call check_flux_exchange(k, l)
+       else
+          call update_bdry (horiz_flux, l, 969)
+       end if
+    end if
+    started = MPI_Wtime()
     
     do d = 1, size(grid)
        do v = scalars(1), scalars(2)
@@ -151,7 +183,76 @@ contains
        end do
     end do
     dq(S_MASS:S_TEMP,k)%bdry_uptodate = .false.
+    scalar_seconds = scalar_seconds + (MPI_Wtime() - started)
   end subroutine cal_scalar_trend
+
+  subroutine configure_flux_exchange
+    character(16) :: mode
+    integer :: status
+
+    call get_environment_variable('WT_FLUX_969', mode, status=status)
+    if (status == 1) return
+    if (status /= 0) error stop 'cannot read WT_FLUX_969'
+    select case (trim(mode))
+    case ('control')
+       flux_mode = keep_969
+    case ('verify')
+       flux_mode = check_969
+    case ('candidate')
+       flux_mode = skip_969
+    case default
+       error stop 'unknown WT_FLUX_969 mode'
+    end select
+  end subroutine configure_flux_exchange
+
+  subroutine check_flux_exchange(k, l)
+    ! Compare all live field slots, including signed and local boundary aliases.
+    integer, intent(in) :: k, l
+    integer :: d, v, n, lo, hi, entries
+    integer(int64), allocatable :: before(:)
+    integer :: tags(scalars(1):scalars(2))
+    logical :: fresh(scalars(1):scalars(2))
+
+    entries = 0
+    do v = scalars(1), scalars(2)
+       entries = entries + sum(horiz_flux(v)%data%length)
+    end do
+    allocate(before(entries))
+    tags = horiz_flux%bdry_tag
+    fresh = horiz_flux%bdry_uptodate
+    if (all(fresh)) error stop 'site 969 would bypass the observed exchange'
+
+    lo = 1
+    do v = scalars(1), scalars(2)
+       do d = 1, size(grid)
+          n = horiz_flux(v)%data(d)%length
+          hi = lo + n - 1
+          before(lo:hi) = transfer(horiz_flux(v)%data(d)%elts(1:n), 0_int64, n)
+          lo = hi + 1
+       end do
+    end do
+
+    call update_bdry (horiz_flux, l, 969)
+
+    if (any(tags /= horiz_flux%bdry_tag) .or. any(fresh .neqv. horiz_flux%bdry_uptodate)) then
+       write(error_unit,*) 'site 969 changed halo metadata: rank, layer, level', rank, k, l
+       call abort_run
+    end if
+    lo = 1
+    do v = scalars(1), scalars(2)
+       do d = 1, size(grid)
+          n = horiz_flux(v)%data(d)%length
+          hi = lo + n - 1
+          if (any(before(lo:hi) /= transfer(horiz_flux(v)%data(d)%elts(1:n), 0_int64, n))) then
+             write(error_unit,*) 'site 969 changed flux bits: rank, layer, level, field, Domain', rank, k, l, v, d
+             call abort_run
+          end if
+          lo = hi + 1
+       end do
+    end do
+    flux_stats(4) = flux_stats(4) + 1
+    flux_stats(5) = flux_stats(5) + sum(int(send_lengths, int64))
+  end subroutine check_flux_exchange
 
   
   subroutine velocity_trend_source (q, dq, k, l)
@@ -183,7 +284,11 @@ contains
        end if
 
        if (l < level_end) then
-          call cpt_or_restr_u_source (grid(d), k, l)
+          if (single_velocity_sweep) then
+             call once_velocity_sweep(grid(d), k, l)
+          else
+             call cpt_or_restr_u_source (grid(d), k, l)
+          end if
        else
           do j = 1, grid(d)%lev(level_end)%length
              call apply_onescale_to_patch (u_source, grid(d), grid(d)%lev(level_end)%elts(j), k, 0, 0)
@@ -429,6 +534,36 @@ contains
   end subroutine scalar_cpt_restr
 
   
+  subroutine configure_velocity_sweep
+    character(16) :: mode
+    integer :: status
+    call get_environment_variable('WT_VELOCITY_SWEEP', mode, status=status)
+    if (status /= 0) error stop 'cannot read WT_VELOCITY_SWEEP'
+    select case (trim(mode))
+    case ('original')
+       single_velocity_sweep = .false.
+    case ('single')
+       if (Laplace_divu /= 2 .or. level_start /= 5 .or. level_end /= 7) &
+            error stop 'single velocity sweep outside checked configuration'
+       single_velocity_sweep = .true.
+    case default
+       error stop 'unknown WT_VELOCITY_SWEEP mode'
+    end select
+    if (rank == 0) write(*,'(a,a)') 'velocity sweep mode: ', trim(mode)
+  end subroutine configure_velocity_sweep
+
+  subroutine once_velocity_sweep(dom, zlev, l)
+    type(Domain), intent(inout) :: dom
+    integer, intent(in) :: zlev, l
+    integer :: j, p_par
+    do j = 1, dom%lev(l)%length
+       p_par = dom%lev(l)%elts(j)
+       if (any(dom%patch%elts(p_par+1)%children == 0)) &
+            call apply_onescale_to_patch (u_source, dom, p_par, zlev, 0, 0)
+       call apply_interscale_to_patch (u_source_cpt_restr, dom, p_par, zlev, 0, 0)
+    end do
+  end subroutine once_velocity_sweep
+
   subroutine cpt_or_restr_u_source (dom, zlev, l)
     ! Restrict velocity source if possible term u_source(velo)
     ! u_source is a pointer function
