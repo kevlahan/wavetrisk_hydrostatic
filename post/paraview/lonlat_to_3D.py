@@ -21,6 +21,8 @@ from itertools import groupby
 import numpy as np
 import vtk
 import subprocess
+import tarfile
+from tempfile import NamedTemporaryFile, TemporaryDirectory
 from vtk.util.numpy_support import vtk_to_numpy, numpy_to_vtk
 from vtk.util import numpy_support
 import scipy.ndimage
@@ -29,6 +31,9 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from xyz2lonlat_layers import run_xyz_layers, run_xyz_layers_serial
 from mpi4py import MPI
+
+SNAPSHOTS_PER_YEAR = 73
+SURFACE_PRESSURE_FIELD = "ZonalSurfacePressure"
 
 ################################################################################
 class Cell3D():
@@ -208,9 +213,16 @@ class Cell3D():
             vertical_profile.append(profl) 
         
         if compressible == 'y':
-            zonal_statistics.update(zonal_diagnostics(
-                img1.GetPointData(), img3.GetPointData(),
-                valid if filter_weight is not None else None))
+            diagnostics = zonal_diagnostics(img1.GetPointData(), img3.GetPointData(),
+                                            valid if filter_weight is not None else None)
+            diagnostics[SURFACE_PRESSURE_FIELD] = zonal_surface_pressure(pnt_data, valid)
+            annual_means = zonal_statistics.update(
+                diagnostics,
+                return_block_means=annual_root is not None)
+            if annual_means is not None:
+                year, first = export_blocks[zonal_statistics.snapshot_count]
+                write_annual_mean(annual_root, Path(run).name, year, first, t, img1,
+                                  annual_means, season=season)
 
         # Write out data
         file_out = f"{run}_{t:04d}"
@@ -236,12 +248,18 @@ class Cell3D():
 
                 zonal_statistics.add_to_image(statistics)
 
-                if (len(idxs)==1):
+                if len(idxs) == 1 and annual_root is None:
                     stats_file = f"{run}_{idxs[0]:04d}_statistics_zonal_{season}.vti"
                 else:
                     stats_file = f"{run}_statistics_zonal_{season}.vti"
                     
                 write_vti(writer, stats_file, statistics)
+                try:
+                    from compare_zonal_climates_uncertainty import write_climatology_convergence
+                    report = write_climatology_convergence(Path(stats_file), statistics, table_weighting)
+                    print(f"Saved convergence table: {report}", flush=True)
+                except (ImportError, ValueError) as exc:
+                    print(f"Convergence table unavailable: {exc}", file=sys.stderr, flush=True)
 
                 # Save vertical profiles in csv file
                 vertical_profile = np.array(vertical_profile).T
@@ -506,6 +524,20 @@ def longitude_mean(values, valid=None):
     return divide_by_coverage(interior_sum + endpoints, coverage)
 
 
+def zonal_surface_pressure(point_data, valid):
+    """Sample the column's Ps before vertical smoothing and average in longitude."""
+    pressure = point_data.GetArray("Ps")
+    if pressure is None:
+        return np.full(valid.shape[1], np.nan)
+    values = vtk_to_numpy(pressure).reshape(valid.shape)
+    column = np.full(valid.shape[1:], np.nan)
+    # Ps is a column quantity. Use the lowest valid sample at each longitude.
+    for field, mask in zip(values[::-1], valid[::-1]):
+        use = np.isnan(column) & mask & np.isfinite(field) & (field > 0)
+        column[use] = field[use]
+    return longitude_mean(column, np.isfinite(column))
+
+
 def zonal_diagnostics(zonal_data, globe_data, valid=None):
     shape = (vert_dim, lat_dim, lon_dim)
     zonal_shape = (vert_dim, lat_dim)
@@ -545,16 +577,29 @@ def zonal_diagnostics(zonal_data, globe_data, valid=None):
     return diagnostics
 
 
+def season_year(date):
+    # Label December by the year containing the following January and February.
+    return date.year + (date.month == 12)
+
+
+def complete_season_blocks(indices, start_date, step_days, months):
+    """Return (season year, indices) for seasons fully covered by the window."""
+    def date_at(index):
+        return start_date + timedelta(days=index * step_days)
+
+    for year, group in groupby(indices, key=lambda i: season_year(date_at(i))):
+        block = list(group)
+        neighbors = (date_at(block[0] - 1), date_at(block[-1] + 1))
+        if not any(d.month in months and season_year(d) == year for d in neighbors):
+            yield year, block
+
+
 def ci_block_sizes(indices, seasonal, start_date, step_days, block_length):
     """Return the number of snapshots in each consecutive confidence-interval block."""
     if seasonal:
-        def season_year(index):
-            date = start_date + timedelta(days=index * step_days)
-            # Label December by the year containing the following January and February.
-            return date.year + (date.month == 12)
-
         group_sizes = [sum(1 for _ in group)
-                       for _, group in groupby(indices, key=season_year)]
+                       for _, group in groupby(indices, key=lambda i: season_year(
+                           start_date + timedelta(days=i * step_days)))]
     else:
         group_sizes = [1] * len(indices)
 
@@ -570,7 +615,7 @@ def ci_block_sizes(indices, seasonal, start_date, step_days, block_length):
 class ZonalStatistics:
     """Accumulate snapshot and block statistics on the latitude–P/Ps grid."""
 
-    def __init__(self, block_sizes):
+    def __init__(self, block_sizes, *, export_ends=()):
         self.block_sizes = block_sizes
         self.snapshot_count = 0
         self.block_count = 0
@@ -580,8 +625,11 @@ class ZonalStatistics:
         self.block_sum = {}
         self.block_mean = {}
         self.block_m2 = {}
+        self.export_ends = set(export_ends)
+        self.export_sum = {} if self.export_ends and self.export_ends != set(np.cumsum(block_sizes)) else None
+        self.export_sample_count = 0
 
-    def update(self, diagnostics):
+    def update(self, diagnostics, *, return_block_means=False):
         self.snapshot_count += 1
 
         # One value per saved time and grid point. Welford updates give the
@@ -597,17 +645,33 @@ class ZonalStatistics:
             self.time_mean[name] += delta / self.snapshot_count
             self.time_m2[name] += delta * (values - self.time_mean[name])
             self.block_sum[name] += values
+            if self.export_sum is not None:
+                if self.snapshot_count == 1:
+                    self.export_sum[name] = np.zeros_like(values)
+                self.export_sum[name] += values
 
+        completed = None
         block_size = self.block_sizes[self.block_count]
         if self.snapshot_count == self.block_sample_count + block_size:
             self.block_count += 1
             self.block_sample_count += block_size
+            if return_block_means and self.export_sum is None:
+                completed = {}
             for name, total in self.block_sum.items():
                 mean = total / block_size
+                if completed is not None:
+                    completed[name] = mean
                 delta = mean - self.block_mean[name]
                 self.block_mean[name] += (block_size / self.block_sample_count) * delta
                 self.block_m2[name] += block_size * delta * (mean - self.block_mean[name])
                 total.fill(0)
+        if self.export_sum is not None and self.snapshot_count in self.export_ends:
+            count = self.snapshot_count - self.export_sample_count
+            completed = {name: total / count for name, total in self.export_sum.items()}
+            self.export_sample_count = self.snapshot_count
+            for total in self.export_sum.values():
+                total.fill(0)
+        return completed
 
     def add_to_image(self, image):
         # TimeStdDev measures variability across snapshots. CI95HalfWidth
@@ -620,6 +684,9 @@ class ZonalStatistics:
             critical_value = student_t.ppf(0.975, df=self.block_count - 1)
 
         for name, mean in self.time_mean.items():
+            if name == SURFACE_PRESSURE_FIELD:
+                add_mean_field(mean, name, image)
+                continue
             time_std = np.full_like(mean, np.nan)
             half_width = np.full_like(mean, np.nan)
             if self.snapshot_count > 1:
@@ -640,6 +707,51 @@ class ZonalStatistics:
         image.GetFieldData().AddArray(count)
 
 
+def write_annual_mean(root, run_name, year, first_index, last_index, grid, means, *, season="all"):
+    """Save one year or one season on the same zonal grid as the pooled output."""
+    output = root / run_name / f"year_{year:02d}" / f"{run_name}_statistics_zonal_{season}.vti"
+    output.parent.mkdir(parents=True, exist_ok=True)
+    image = vtk.vtkImageData()
+    image.CopyStructure(grid)
+    for name, mean in means.items():
+        add_mean_field(mean, name, image)
+    metadata = {
+        "CIBlockSizes": [last_index - first_index + 1],
+        "CIBlockCount": [1],
+        "SnapshotIndexRange": [first_index, last_index],
+    }
+    for name, values in metadata.items():
+        array = numpy_to_vtk(np.asarray(values, dtype=np.int64), deep=True)
+        array.SetName(name)
+        image.GetFieldData().AddArray(array)
+    # Publish a complete file if interrupted while writing.
+    temporary = output.with_name(f".{output.name}.{os.getpid()}.vti")
+    try:
+        write_vti(vtk.vtkXMLImageDataWriter(), temporary, image)
+        temporary.replace(output)
+    finally:
+        temporary.unlink(missing_ok=True)
+    print(f"Saved {season} mean for model year {year} (indices {first_index}–{last_index}): {output}",
+          flush=True)
+
+
+def write_zonal_archive(output, pooled, annual_dir):
+    """Package the pooled zonal statistic and annual block means for diagnosis."""
+    output.parent.mkdir(parents=True, exist_ok=True)
+    run_name = annual_dir.name
+    with NamedTemporaryFile(dir=output.parent, prefix=f".{output.name}.", delete=False) as handle:
+        temporary = Path(handle.name)
+    try:
+        with tarfile.open(temporary, "w:gz", compresslevel=1) as archive:
+            archive.add(pooled, arcname=f"{run_name}/pooled/{pooled.name}")
+            for annual in sorted(annual_dir.glob(f"year_*/{pooled.name}")):
+                archive.add(annual, arcname=f"{run_name}/{annual.parent.name}/{annual.name}")
+        temporary.replace(output)
+    finally:
+        temporary.unlink(missing_ok=True)
+    print(f"Saved pooled and annual zonal statistics in {output}", flush=True)
+
+
 def add_scalar_data(data, N, name, img):
     # Adds scalar data of total size N to vtk img with given name
     
@@ -647,6 +759,15 @@ def add_scalar_data(data, N, name, img):
     attr.SetName(name)
     
     img.GetPointData().AddArray(attr)
+
+
+def add_mean_field(mean, name, image):
+    if name == SURFACE_PRESSURE_FIELD:
+        array = numpy_to_vtk(mean, deep=True)
+        array.SetName(name)
+        image.GetFieldData().AddArray(array)
+    else:
+        add_scalar_data(mean, mean.size, name, image)
 
 class _Fmt(argparse.ArgumentDefaultsHelpFormatter,
            argparse.RawDescriptionHelpFormatter):
@@ -762,6 +883,15 @@ from a series of layers in directory folder.
     p.add_argument("--ci-block-length", type=int,
                    help="season occurrences per block in seasonal mode (default 1), "
                         "or saved snapshots per block otherwise (default 73)")
+    annual_output = p.add_mutually_exclusive_group()
+    annual_output.add_argument("--annual-means-dir", "--annual-root", dest="annual_root", type=Path,
+                               help="write zonal mean VTIs under DIR/RUN/year_NN for complete years or seasons")
+    annual_output.add_argument("--archive", type=Path,
+                               help="set the archive path (default: RUN_statistics_zonal_SEASON.tar.gz for complete years or seasons)")
+    p.add_argument("--first-model-year", type=int,
+                   help="override the first block's model year (default from the first index or season date)")
+    p.add_argument("--weighting", choices=("mass", "sigma"), default="mass",
+                   help="spatial weighting for the convergence table (default: mass)")
     p.add_argument(
         "--start-date",
         type=parse_start_date,
@@ -785,6 +915,24 @@ from a series of layers in directory folder.
         for k, v in sorted(vars(a).items()):
             print(f"{k:>12}: {v}", flush=True)
 
+    if a.archive is not None and not a.archive.name.endswith(".tar.gz"):
+        p.error("--archive must end in .tar.gz.")
+    snapshot_count = a.t2 - a.t1 + 1
+    complete_years = (not seasons and a.compressible.lower() == "y" and snapshot_count > 0
+                      and snapshot_count % SNAPSHOTS_PER_YEAR == 0)
+    seasonal_export = seasons and a.compressible.lower() == "y"
+    explicit_export = a.annual_root is not None or a.archive is not None
+    if explicit_export and not (complete_years or seasonal_export):
+        p.error("Block output requires compressible mode and either full 73-snapshot years or seasonal mode.")
+    if seasonal_export and a.step_days < 1:
+        p.error("--step-days must be positive for seasonal export.")
+    if complete_years and a.annual_root is None and a.archive is None:
+        a.archive = Path(f"{a.run}_statistics_zonal_all.tar.gz")
+    if a.first_model_year is None and not seasons:
+        a.first_model_year = max(1, (a.t1 - 1) // SNAPSHOTS_PER_YEAR + 1)
+    elif (complete_years or seasonal_export) and a.first_model_year is not None and a.first_model_year < 1:
+        p.error("--first-model-year must be positive.")
+
     # unpack to variable names
     run          = a.run
     compressible = a.compressible.lower()
@@ -797,8 +945,9 @@ from a series of layers in directory folder.
     step_days    = a.step_days if seasons else 5
     start_date   = a.start_date 
 
-    block_length = a.ci_block_length if a.ci_block_length is not None else (1 if seasons else 73)
-    return run, compressible, Jmin, Jmax, nz, seasons, season, t1, t2, step_days, start_date, block_length
+    block_length = a.ci_block_length if a.ci_block_length is not None else (1 if seasons else SNAPSHOTS_PER_YEAR)
+    return (run, compressible, Jmin, Jmax, nz, seasons, season, t1, t2, step_days,
+            start_date, block_length, a.annual_root, a.first_model_year, a.archive, a.weighting)
 
     
 #########################################################################################################################################
@@ -808,7 +957,8 @@ comm = MPI.COMM_WORLD
 rank = comm.Get_rank()
 
 # Input parameters
-(run, compressible, Jmin, Jmax, nz, seasons, season, t1, t2, step_days, start_date, block_length) = parse_args()
+(run, compressible, Jmin, Jmax, nz, seasons, season, t1, t2, step_days,
+ start_date, block_length, annual_root, first_model_year, archive_path, table_weighting) = parse_args()
 
 # Grid dimensions (same number of rectangular cells as lozenge cells on the sphere) 
 lat_dim  = int(np.sqrt((10*4**Jmax + 2)/2))
@@ -876,13 +1026,45 @@ else:
     idxs = range (t1, t2 + 1)
     
 idxs = sorted(set(idxs)) # remove duplicates and sort
+export_blocks = {}
+if seasons and compressible == "y":
+    complete = list(complete_season_blocks(idxs, start_date, step_days, allowed))
+    if annual_root is None and archive_path is None:
+        if complete:
+            archive_path = Path(f"{run}_statistics_zonal_{season}.tar.gz")
+        elif rank == 0:
+            print(f"No complete {season} seasons in the requested range. No archive will be written.",
+                  flush=True)
+
+if annual_root is not None or archive_path is not None:
+    if seasons:
+        if not complete:
+            raise ValueError(f"No complete {season} seasons in the requested snapshot range.")
+        years, blocks = zip(*complete)
+        if first_model_year is not None:
+            years = range(first_model_year, first_model_year + len(blocks))
+        retained = [index for block in blocks for index in block]
+        if rank == 0 and len(retained) != len(idxs):
+            print(f"Excluded {len(idxs) - len(retained)} snapshots from partial {season} seasons.", flush=True)
+        idxs = retained
+    else:
+        blocks = [idxs[i:i + SNAPSHOTS_PER_YEAR] for i in range(0, len(idxs), SNAPSHOTS_PER_YEAR)]
+        years = range(first_model_year, first_model_year + len(blocks))
+    end = 0
+    for year, block in zip(years, blocks):
+        end += len(block)
+        export_blocks[end] = year, block[0]
+
+if rank == 0 and archive_path is not None:
+    annual_staging = TemporaryDirectory(prefix="wavetrisk-annual-")
+    annual_root = Path(annual_staging.name)
 
 if rank == 0:
      print(f"{len(idxs)} file indices to process: {list(idxs)}\n", flush=True)
 
 if rank == 0 and compressible == 'y':
     block_sizes = ci_block_sizes(idxs, seasons, start_date, step_days, block_length)
-    zonal_statistics = ZonalStatistics(block_sizes)
+    zonal_statistics = ZonalStatistics(block_sizes, export_ends=export_blocks)
     print(f"95% confidence intervals: {len(block_sizes)} blocks; "
           f"snapshots per block: {block_sizes}", flush=True)
 
@@ -907,7 +1089,12 @@ for t in idxs:
     cell3d.construct_3Dimage()
 
 # Compute mean over all times
-if rank == 0 and len(idxs) > 1:
-    time_mean()
+if rank == 0:
+    if len(idxs) > 1:
+        time_mean()
+    if archive_path is not None:
+        write_zonal_archive(archive_path, Path(f"{run}_statistics_zonal_{season}.vti"),
+                            annual_root / Path(run).name)
+        annual_staging.cleanup()
 
 #########################################################################################################################################
