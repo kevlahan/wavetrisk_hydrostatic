@@ -18,11 +18,6 @@ import numpy as np
 from vtkmodules.util.numpy_support import vtk_to_numpy
 from vtkmodules.vtkIOXML import vtkXMLImageDataReader
 
-from compare_zonal_climates_uncertainty import (
-    convergence_rows, fixed_reference_weights, spatial_weights, write_convergence_report,
-)
-
-
 # Editable defaults. INPUT_DIR contains pooled VTIs or statistics archives.
 RUN = "SimpleJ7Z30"
 SEASON = "summer"
@@ -56,6 +51,142 @@ STATISTICS = (
     ("_TimeStdDev", "stddev", "Temporal standard deviation"),
     ("_CI95HalfWidth", "ci95_half_width", "95% confidence half-width of the mean"),
 )
+
+
+FIELD_UNITS = {
+    "Temperature": "K",
+    "Velocity_Zonal": "m/s",
+    "EddyKineticEnergy": "m^2/s^2",
+    "EddyHeatFlux": "K m/s",
+    "TemperatureVariance": "K^2",
+    "EddyMomentumFlux": "m^2/s^2",
+}
+
+
+def edges(nodes, first, last):
+    return np.r_[first, (nodes[:-1] + nodes[1:]) / 2, last]
+
+
+def area_edges(lat):
+    # Ring area is proportional to sin(north edge) minus sin(south edge).
+    return np.sin(np.deg2rad(edges(lat, -90, 90)))
+
+
+def band_weights(source_lat, target_lat):
+    src, dst = area_edges(source_lat), area_edges(target_lat)
+    north = np.minimum(dst[1:, None], src[None, 1:])
+    south = np.maximum(dst[:-1, None], src[None, :-1])
+    return np.maximum(north - south, 0) / np.diff(dst)[:, None]
+
+
+def surface_pressure_profile(image, path, *, allow_projected_ps=False):
+    """Read a zonal surface-pressure profile on the image's latitude grid."""
+    _, ny, nz = image.GetDimensions()
+    array = image.GetFieldData().GetArray("ZonalSurfacePressure")
+    if array is not None:
+        if array.GetNumberOfComponents() != 1 or array.GetNumberOfTuples() != ny:
+            raise ValueError(f"{path}: ZonalSurfacePressure must contain one value per latitude.")
+        profile = vtk_to_numpy(array).astype(float, copy=True)
+    elif allow_projected_ps and (array := image.GetPointData().GetArray("Ps")) is not None:
+        if array.GetNumberOfComponents() != 1 or array.GetNumberOfTuples() != ny * nz:
+            raise ValueError(f"{path}: malformed projected Ps array.")
+        values = vtk_to_numpy(array).reshape(nz, ny)
+        present = np.isfinite(values) & (values > 0)
+        bottom = nz - 1 - np.argmax(present[::-1], axis=0)
+        profile = np.where(present.any(axis=0), values[bottom, np.arange(ny)], np.nan)
+    else:
+        raise ValueError(f"{path}: missing ZonalSurfacePressure. Use updated statistics "
+                         "or --weighting sigma. You can also supply "
+                         "a matching --reference-pressure-vti.")
+    if not np.all(np.isfinite(profile) & (profile > 0)):
+        raise ValueError(f"{path}: surface pressure must be finite and positive in every latitude band.")
+    return profile
+
+
+def spatial_weights(lat, sigma, surface_pressure=None):
+    area = np.diff(area_edges(lat))
+    if surface_pressure is not None:
+        area = area * surface_pressure
+    return np.outer(np.diff(edges(sigma, 0, 1)), area)
+
+
+def weighted_percentile(values, weights, fraction):
+    """Inverse weighted empirical CDF for finite values and positive weights."""
+    order = np.argsort(values)
+    cumulative = np.cumsum(weights[order])
+    index = np.searchsorted(cumulative, fraction * cumulative[-1], side="left")
+    return float(values[order[index]])
+
+
+def convergence_rows(datasets, weights, weighting):
+    """Summarize pointwise half-widths on a common mask for each field."""
+    rows = []
+    for name, unit in FIELD_UNITS.items():
+        pairs = [(arrays.get(name), arrays.get(f"{name}_CI95HalfWidth"))
+                 for _, arrays in datasets]
+        valid = np.ones(weights.shape, dtype=bool)
+        for mean, half in pairs:
+            if mean is None or half is None:
+                valid.fill(False)
+                break
+            valid &= np.isfinite(mean) & np.isfinite(half) & (half >= 0)
+        w = weights[valid]
+        coverage = 100 * w.sum() / weights.sum()
+        for (label, _), (mean, half) in zip(datasets, pairs):
+            rms_mean = rms_half = p90_half = relative = np.nan
+            if w.size:
+                rms_mean = np.sqrt(np.average(mean[valid]**2, weights=w))
+                rms_half = np.sqrt(np.average(half[valid]**2, weights=w))
+                p90_half = weighted_percentile(half[valid], w, .9)
+                if rms_mean > 0:
+                    relative = 100 * rms_half / rms_mean
+            rows.append(dict(Dataset=label, Field=name, Units=unit, Weighting=weighting,
+                             RMSMean=rms_mean, RMSPointwiseH95=rms_half,
+                             P90PointwiseH95=p90_half, RelativeH95_pct=relative,
+                             Coverage_pct=coverage))
+    return rows
+
+
+def write_convergence_report(path, rows):
+    def number(value):
+        return f"{value:.6g}" if np.isfinite(value) else "N/A"
+
+    with path.open("w", encoding="utf-8") as stream:
+        print("Spatial summaries of pointwise 95% confidence half-widths", file=stream)
+        print(f"Weighting: {rows[0]['Weighting']}; H is the pointwise 95% half-width.", file=stream)
+        print("Relative uncertainty is 100 times RMS(H) / RMS(M).", file=stream)
+        for dataset in dict.fromkeys(row["Dataset"] for row in rows):
+            print(f"\n{dataset}", file=stream)
+            print(f"{'Field':22} {'Units':10} {'RMS(M)':>12} {'RMS(H)':>12} "
+                  f"{'P90(H)':>12} {'Relative %':>12} {'Coverage %':>12}", file=stream)
+            for row in rows:
+                if row["Dataset"] != dataset:
+                    continue
+                values = [number(row[key]) for key in (
+                    "RMSMean", "RMSPointwiseH95", "P90PointwiseH95", "RelativeH95_pct", "Coverage_pct")]
+                print(f"{row['Field']:22} {row['Units']:10}" +
+                      "".join(f" {value:>12}" for value in values), file=stream)
+
+
+def fixed_reference_weights(lat, sigma, pressure_path, *, allow_projected_ps=False):
+    reader = vtkXMLImageDataReader()
+    if not pressure_path.is_file() or not reader.CanReadFile(str(pressure_path)):
+        raise ValueError(f"Cannot read reference pressure VTI {pressure_path}.")
+    reader.SetFileName(str(pressure_path))
+    reader.Update()
+    image = reader.GetOutput()
+    nx, ny, nz = image.GetDimensions()
+    if reader.GetErrorCode() or nx != 1 or ny < 2 or nz < 1:
+        raise ValueError(f"{pressure_path}: expected a zonal VTI with dimensions (1, nlat, nz).")
+    origin, spacing, extent = image.GetOrigin(), image.GetSpacing(), image.GetExtent()
+    source_lat = origin[1] + spacing[1] * (extent[2] + np.arange(ny))
+    if not np.all(np.diff(source_lat) > 0) or not np.allclose(source_lat[[0, -1]], [-90, 90]):
+        raise ValueError(f"{pressure_path}: reference latitudes must increase from -90 to 90 degrees.")
+    if nz > 1 and spacing[2] <= 0:
+        raise ValueError(f"{pressure_path}: reference levels must increase from top to bottom.")
+    profile = surface_pressure_profile(image, pressure_path, allow_projected_ps=allow_projected_ps)
+    reference_pressure = band_weights(source_lat, lat) @ profile
+    return spatial_weights(lat, sigma, reference_pressure)
 
 
 def input_path(explicit_path, directory, run, season):
