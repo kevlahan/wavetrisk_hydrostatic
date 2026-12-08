@@ -14,6 +14,10 @@ import numpy as np
 from vtkmodules.util.numpy_support import vtk_to_numpy
 from vtkmodules.vtkIOXML import vtkXMLImageDataReader
 
+from compare_zonal_climates_uncertainty import (
+    convergence_rows, fixed_reference_weights, spatial_weights, write_convergence_report,
+)
+
 
 # Editable defaults. INPUT_DIR contains the *_statistics_zonal_*.vti files.
 RUN = "SimpleJ7Z30"
@@ -109,35 +113,6 @@ def rounded_maximum(value):
     return math.ceil(value / step) * step
 
 
-def write_peak_confidence(path, arrays):
-    """Write one row per field at the largest finite absolute mean."""
-    with path.open("w", encoding="utf-8") as report:
-        print("Pointwise 95% confidence at the maximum absolute climatological mean", file=report)
-        print("All values are evaluated at the grid point where |M| is largest.", file=report)
-        print(f"{'Field':<21} {'Mean M':>12} {'Half-width H':>12} "
-              f"{'100H/|M|':>10} {'100StdDev/|M|':>15}", file=report)
-        for field, _, _, _ in FIELDS:
-            mean = arrays.get(field)
-            if mean is None or not np.isfinite(mean).any():
-                print(f"{field:<21} no finite mean values", file=report)
-                continue
-
-            magnitude = np.where(np.isfinite(mean), np.abs(mean), -np.inf)
-            k, j = np.unravel_index(np.argmax(magnitude), mean.shape)
-            value = mean[k, j]
-            half_widths = arrays.get(field + "_CI95HalfWidth")
-            half_width = half_widths[k, j] if half_widths is not None else np.nan
-            std_devs = arrays.get(field + "_TimeStdDev")
-            std_dev = std_devs[k, j] if std_devs is not None else np.nan
-            width_text = f"{half_width:.5g}" if np.isfinite(half_width) else "N/A"
-            relative = f"{100 * half_width / abs(value):.2f}%" if (
-                np.isfinite(half_width) and value != 0) else "N/A"
-            relative_std_dev = f"{100 * std_dev / abs(value):.2f}%" if (
-                np.isfinite(std_dev) and value != 0) else "N/A"
-            print(f"{field:<21} {value:12.5g} {width_text:>12} "
-                  f"{relative:>10} {relative_std_dev:>15}", file=report)
-
-
 def make_figure(lat, pressure, arrays, season, suffix):
     fig, axes = plt.subplots(2, 3, figsize=(17, 7.7), layout="constrained")
 
@@ -185,11 +160,31 @@ def main():
     parser.add_argument("--input-dir", type=Path, default=INPUT_DIR)
     parser.add_argument("--output-dir", type=Path, default=OUTPUT_DIR)
     parser.add_argument("--show", action="store_true", default=SHOW_FIGURES)
+    parser.add_argument("--compare", type=Path, action="append", default=[],
+                        help="add a pooled VTI on the same grid and use common valid coverage")
+    parser.add_argument("--weighting", choices=("mass", "sigma"), default="mass")
+    parser.add_argument("--reference-pressure-vti", type=Path,
+                        help="use this reference surface pressure instead of the primary VTI's")
+    parser.add_argument("--table-only", action="store_true", help="skip figure generation")
     args = parser.parse_args()
+    if args.reference_pressure_vti is not None and args.weighting != "mass":
+        parser.error("--reference-pressure-vti requires mass weighting.")
 
     try:
         path = input_path(args.vti, args.input_dir, args.run, args.season)
         lat, pressure, arrays = read_zonal_vti(path)
+        datasets = [(str(path), arrays)]
+        for other in args.compare:
+            other_lat, other_pressure, other_arrays = read_zonal_vti(other)
+            if (other_lat.shape != lat.shape or other_pressure.shape != pressure.shape
+                    or not np.allclose(other_lat, lat) or not np.allclose(other_pressure, pressure)):
+                raise ValueError(f"{other}: comparison VTIs must use the same latitude and P/Ps grid.")
+            datasets.append((str(other), other_arrays))
+        if args.weighting == "mass":
+            weights = fixed_reference_weights(lat, pressure, args.reference_pressure_vti or path,
+                                              allow_projected_ps=args.reference_pressure_vti is not None)
+        else:
+            weights = spatial_weights(lat, pressure)
     except (FileNotFoundError, ValueError) as error:
         parser.error(str(error))
 
@@ -197,9 +192,12 @@ def main():
     if not separator:
         prefix, season = path.stem, args.season
     args.output_dir.mkdir(parents=True, exist_ok=True)
-    report_path = args.output_dir / f"{prefix}_climatology_{season}_peak_confidence.txt"
-    write_peak_confidence(report_path, arrays)
+    tag = "convergence_comparison" if args.compare else "convergence"
+    report_path = args.output_dir / f"{prefix}_climatology_{season}_{tag}.txt"
+    write_convergence_report(report_path, convergence_rows(datasets, weights, args.weighting))
     print(report_path)
+    if args.table_only:
+        return
     for suffix, tag, title in STATISTICS:
         expected = [field + suffix for field, _, _, _ in FIELDS]
         missing = [name for name in expected if name not in arrays]
