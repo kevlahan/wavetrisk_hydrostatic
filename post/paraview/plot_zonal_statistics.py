@@ -1,12 +1,16 @@
 #!/usr/bin/env python3
-"""Plot the latitude–P/Ps statistics written by lonlat_to_3D.py.
+"""Plot pooled zonal statistics from a VTI or a WAVETRISK statistics archive.
 
 Requires NumPy, Matplotlib, and VTK. Edit the settings below or run with --help.
 """
 import argparse
 import math
+import shutil
 import sys
-from pathlib import Path
+import tarfile
+from contextlib import ExitStack
+from pathlib import Path, PurePosixPath
+from tempfile import TemporaryDirectory
 
 import matplotlib.pyplot as plt
 from matplotlib.ticker import FormatStrFormatter
@@ -19,7 +23,7 @@ from compare_zonal_climates_uncertainty import (
 )
 
 
-# Editable defaults. INPUT_DIR contains the *_statistics_zonal_*.vti files.
+# Editable defaults. INPUT_DIR contains pooled VTIs or statistics archives.
 RUN = "SimpleJ7Z30"
 SEASON = "summer"
 INPUT_DIR = Path(".")
@@ -57,17 +61,43 @@ STATISTICS = (
 def input_path(explicit_path, directory, run, season):
     if explicit_path is not None:
         if not explicit_path.is_file():
-            raise FileNotFoundError(f"Input VTI file not found: {explicit_path}")
+            raise FileNotFoundError(f"Input file not found: {explicit_path}")
         return explicit_path
-    path = directory / f"{run}_statistics_zonal_{season}.vti"
-    if path.is_file():
+    choices = (season, "all") if season == "summer" else (season,)
+    for label in choices:
+        for suffix in (".vti", ".tar.gz", ".tgz"):
+            path = directory / f"{run}_statistics_zonal_{label}{suffix}"
+            if path.is_file():
+                if label != season:
+                    print(f"No {season} statistics found. Using {path.name}.")
+                return path
+    raise FileNotFoundError(f"No pooled VTI or statistics archive for {run}, season {season}, in {directory}.")
+
+
+def pooled_vti_path(path, stack):
+    """Stage only RUN/pooled/RUN_statistics_zonal_SEASON.vti from an archive."""
+    if not path.name.endswith((".tar.gz", ".tgz")):
         return path
-    # Prefer summer by default, with a fallback for runs that only have all data.
-    all_path = directory / f"{run}_statistics_zonal_all.vti"
-    if season == "summer" and all_path.is_file():
-        print(f"{path.name} is unavailable. Using {all_path.name}.")
-        return all_path
-    raise FileNotFoundError(f"Input VTI file not found: {path}")
+    temporary = Path(stack.enter_context(TemporaryDirectory(prefix="wavetrisk-plot-")))
+    pooled = None
+    with tarfile.open(path, "r|gz") as archive:
+        for member in archive:
+            parts = PurePosixPath(member.name).parts
+            if len(parts) != 3 or parts[1] != "pooled" or parts[0] in ("/", ".."):
+                continue
+            run, _, name = parts
+            expected = {f"{run}_statistics_zonal_{season}.vti" for season in
+                        ("all", "spring", "summer", "fall", "winter")}
+            if name not in expected:
+                continue
+            if pooled is not None or not member.isfile():
+                raise ValueError(f"{path}: expected exactly one regular pooled statistics VTI.")
+            pooled = temporary / name
+            with archive.extractfile(member) as source, pooled.open("wb") as destination:
+                shutil.copyfileobj(source, destination)
+    if pooled is None:
+        raise ValueError(f"{path}: no pooled zonal VTI found. Use a statistics archive from lonlat_to_3D.py.")
+    return pooled
 
 
 def read_zonal_vti(path):
@@ -78,7 +108,7 @@ def read_zonal_vti(path):
     reader.Update()
     image = reader.GetOutput()
     nx, nlat, nz = image.GetDimensions()
-    if nx != 1 or nlat < 2 or nz < 2:
+    if reader.GetErrorCode() or nx != 1 or nlat < 2 or nz < 2:
         raise ValueError(f"{path.name} must have zonal VTI dimensions (1, nlat, nz).")
 
     origin = image.GetOrigin()
@@ -100,7 +130,8 @@ def read_zonal_vti(path):
         arrays[name] = vtk_to_numpy(vtk_array).reshape(nz, nlat).copy()
     if not arrays:
         raise ValueError(f"{path.name} contains none of the expected zonal statistics arrays.")
-    return lat, pressure, arrays
+    has_surface_pressure = image.GetFieldData().GetArray("ZonalSurfacePressure") is not None
+    return lat, pressure, arrays, has_surface_pressure
 
 
 def rounded_maximum(value):
@@ -154,47 +185,57 @@ def make_figure(lat, pressure, arrays, season, suffix):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("vti", type=Path, nargs="?", help="explicit input VTI path")
+    parser.add_argument("input", type=Path, nargs="?", help="pooled VTI or .tgz/.tar.gz statistics archive")
     parser.add_argument("--run", default=RUN, help="run prefix")
     parser.add_argument("--season", default=SEASON, choices=("spring", "summer", "fall", "winter", "all"))
     parser.add_argument("--input-dir", type=Path, default=INPUT_DIR)
     parser.add_argument("--output-dir", type=Path, default=OUTPUT_DIR)
     parser.add_argument("--show", action="store_true", default=SHOW_FIGURES)
     parser.add_argument("--compare", type=Path, action="append", default=[],
-                        help="add a pooled VTI on the same grid and use common valid coverage")
-    parser.add_argument("--weighting", choices=("mass", "sigma"), default="mass")
+                        help="add a pooled VTI or archive on the same grid and use common valid coverage")
+    parser.add_argument("--weighting", choices=("mass", "sigma"),
+                        help="default: mass when surface pressure is available, sigma for older VTIs without it")
     parser.add_argument("--reference-pressure-vti", type=Path,
                         help="use this reference surface pressure instead of the primary VTI's")
     parser.add_argument("--table-only", action="store_true", help="skip figure generation")
     args = parser.parse_args()
-    if args.reference_pressure_vti is not None and args.weighting != "mass":
+    if args.reference_pressure_vti is not None and args.weighting == "sigma":
         parser.error("--reference-pressure-vti requires mass weighting.")
 
     try:
-        path = input_path(args.vti, args.input_dir, args.run, args.season)
-        lat, pressure, arrays = read_zonal_vti(path)
-        datasets = [(str(path), arrays)]
-        for other in args.compare:
-            other_lat, other_pressure, other_arrays = read_zonal_vti(other)
-            if (other_lat.shape != lat.shape or other_pressure.shape != pressure.shape
-                    or not np.allclose(other_lat, lat) or not np.allclose(other_pressure, pressure)):
-                raise ValueError(f"{other}: comparison VTIs must use the same latitude and P/Ps grid.")
-            datasets.append((str(other), other_arrays))
-        if args.weighting == "mass":
-            weights = fixed_reference_weights(lat, pressure, args.reference_pressure_vti or path,
-                                              allow_projected_ps=args.reference_pressure_vti is not None)
-        else:
-            weights = spatial_weights(lat, pressure)
-    except (FileNotFoundError, ValueError) as error:
+        path = input_path(args.input, args.input_dir, args.run, args.season)
+        with ExitStack() as stack:
+            pooled = pooled_vti_path(path, stack)
+            pooled_stem = pooled.stem
+            lat, pressure, arrays, has_surface_pressure = read_zonal_vti(pooled)
+            datasets = [(str(path), arrays)]
+            for other in args.compare:
+                other_lat, other_pressure, other_arrays, _ = read_zonal_vti(pooled_vti_path(other, stack))
+                if (other_lat.shape != lat.shape or other_pressure.shape != pressure.shape
+                        or not np.allclose(other_lat, lat) or not np.allclose(other_pressure, pressure)):
+                    raise ValueError(f"{other}: comparison VTIs must use the same latitude and P/Ps grid.")
+                datasets.append((str(other), other_arrays))
+            weighting = args.weighting
+            if weighting is None:
+                weighting = "mass" if has_surface_pressure or args.reference_pressure_vti else "sigma"
+                if weighting == "sigma":
+                    print(f"{path.name} has no zonal surface pressure; the report uses sigma weighting.",
+                          file=sys.stderr)
+            if weighting == "mass":
+                weights = fixed_reference_weights(lat, pressure, args.reference_pressure_vti or pooled,
+                                                  allow_projected_ps=args.reference_pressure_vti is not None)
+            else:
+                weights = spatial_weights(lat, pressure)
+    except (OSError, EOFError, ValueError, tarfile.TarError) as error:
         parser.error(str(error))
 
-    prefix, separator, season = path.stem.rpartition("_statistics_zonal_")
+    prefix, separator, season = pooled_stem.rpartition("_statistics_zonal_")
     if not separator:
-        prefix, season = path.stem, args.season
+        prefix, season = pooled_stem, args.season
     args.output_dir.mkdir(parents=True, exist_ok=True)
     tag = "convergence_comparison" if args.compare else "convergence"
     report_path = args.output_dir / f"{prefix}_climatology_{season}_{tag}.txt"
-    write_convergence_report(report_path, convergence_rows(datasets, weights, args.weighting))
+    write_convergence_report(report_path, convergence_rows(datasets, weights, weighting))
     print(report_path)
     if args.table_only:
         return
