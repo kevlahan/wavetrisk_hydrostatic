@@ -876,6 +876,9 @@ from a series of layers in directory folder.
     p.add_argument("t1", type=int)
     p.add_argument("t2", type=int)
 
+    p.add_argument("--output-grid-level", type=int, metavar="J",
+                   help="horizontal resolution level of the uniform output grid (default: Jmax)")
+
     # only used in seasonal mode; optional flag is more robust than a positional
     p.add_argument("--step-days", type=int, default=5,
                    help="day stride (seasonal mode); default 5")
@@ -904,6 +907,10 @@ from a series of layers in directory folder.
         p.print_help(); sys.exit(0)
 
     a = p.parse_args()
+    if a.output_grid_level is None:
+        a.output_grid_level = a.Jmax
+    elif a.output_grid_level < 0:
+        p.error("--output-grid-level must be non-negative.")
     if a.ci_block_length is not None and a.ci_block_length < 1:
         p.error("--ci-block-length must be positive.")
     
@@ -947,7 +954,8 @@ from a series of layers in directory folder.
 
     block_length = a.ci_block_length if a.ci_block_length is not None else (1 if seasons else SNAPSHOTS_PER_YEAR)
     return (run, compressible, Jmin, Jmax, nz, seasons, season, t1, t2, step_days,
-            start_date, block_length, a.annual_root, a.first_model_year, a.archive, a.weighting)
+            start_date, block_length, a.annual_root, a.first_model_year, a.archive, a.weighting,
+            a.output_grid_level)
 
     
 #########################################################################################################################################
@@ -958,10 +966,11 @@ rank = comm.Get_rank()
 
 # Input parameters
 (run, compressible, Jmin, Jmax, nz, seasons, season, t1, t2, step_days,
- start_date, block_length, annual_root, first_model_year, archive_path, table_weighting) = parse_args()
+ start_date, block_length, annual_root, first_model_year, archive_path, table_weighting,
+ output_grid_level) = parse_args()
 
-# Grid dimensions (same number of rectangular cells as lozenge cells on the sphere) 
-lat_dim  = int(np.sqrt((10*4**Jmax + 2)/2))
+# Set the uniform output grid independently of the input mesh levels Jmin and Jmax.
+lat_dim  = int(np.sqrt((10*4**output_grid_level + 2)/2))
 lon_dim  = 2*lat_dim
 vert_dim = nz
 
