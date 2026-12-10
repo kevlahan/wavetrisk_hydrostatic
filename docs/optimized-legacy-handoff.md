@@ -4,6 +4,36 @@ See the [completed cleanup and restart record](blocks-cleanup-result.md) for the
 
 This checkout starts from `c45e7115287c5103e83e68298edd0c3aff7f0034`, the independent job 56949 reconstruction of the optimized 160-rank control. The development objective is to reduce elapsed time to advance the native Domain solver. The first reference problem is adaptive J5–J7 at 160 MPI ranks, one physical core and thread per rank, Simple Physics, 30 layers, area-integrated L2 tolerance 0.05 and fixed dt 103.56320214342861 s. Normal remaps occur at steps 5, 10, 15, 20, 25, 30, 35 and 40.
 
+## Project scope and merge approval
+
+Improve elapsed whole-timestep performance and strong scaling of the native MPI Domain solver. Preserve the Domain decomposition, numerical method, public interfaces and production workflow as far as possible. Prefer a small change to the measured limiting path. Keep qualification drivers and profiling code separable from production changes.
+
+The common ancestor with main is `7ccbc9089`. The qualified optimization baseline is `c45e71152`. Main had advanced independently to `5ca6de1d8` at project setup. Use the qualified baseline to measure incremental gains. For a merge proposal, also build a clean control from the then-current main commit in a separate checkout, apply only the intended production changes to a private integration branch, and compare both on identical inputs. Report differences attributable to intervening main changes. Review the production entry point and defaults since the qualification driver explicitly selects the optimized paths. Merge into main only with the user's explicit approval.
+
+## Scaling and numerical acceptance
+
+Each row is a separate fixed-problem strong-scaling study. The native MPI limit is the number of geometric Domains, given by `10 × 4^DOMAIN_LEVEL`. Suggested intermediate counts give two doubling intervals. Confirm valid placement and memory for the chosen fixture before scheduling.
+
+| Build | Domain level | Suggested MPI task counts | Starting evidence |
+|---|---:|---|---|
+| `param_J5` | 2 | 40, 80, **160** | Reproduce the qualified adaptive J5–J7 control at 160. Establish same-rank control receipts at the lower counts. |
+| `param_J6` | 3 | 160, 320, **640** | Establish a J6-native fixture and reference trajectory. Record the finest level, layers, physics, restart, thresholds and remap schedule. The J5 qualification covers a different problem. |
+
+Compare candidate and control at each rank count with the same compiler, flags, MPI, binding, thread count and immutable inputs. Prefer bit-identical results. Compare evolving Domain work in canonical Domain order, dt, thresholds, remap decisions, field values and final checkpoint. If file layout varies with rank count, compare decoded fields by global identity and retain file hashes as provenance. Diagnose the first differing step, field and location before claiming equivalence. Document the size and scientific effect of any proposed numerical exception and bring it to the user for a decision.
+
+Time the maximum elapsed full step across ranks through the final communication, then average within steps 21–30 and 31–40 separately. Report ordinary and remap steps, repeated matched control/candidate pairs with alternating order, paired variability, and absolute milliseconds saved. Within each build and window compute speedup as `T(p0)/T(p)` and efficiency as `speedup/(p/p0)`. Report both control and candidate curves. An improved efficiency percentage can coincide with a slower run at the target count.
+
+## First investigation and evidence to reuse
+
+1. Rebuild the sealed J5 control using the instructions below. Record the commit, source and fixture hashes, toolchain, rank placement, work and endpoint receipts. Establish the J6 reference independently before optimizing it. The existing control160 verifier and launcher encode J5/160 assumptions.
+2. Read the source audit and compare the two production solver files at the common ancestor and the qualified commit with `git diff 7ccbc9089 c45e71152 -- src/comm_mpi.f90 src/multi_level.f90`. Reuse the qualified boundary-cache, flux-publication and tendency-sweep code and its invalidation and ordering rules. [Source audit](control-and-j7-audit.md)
+3. For allocation or send-list work, inspect the source and verification receipts from jobs 56910 and 56912 in the retained legacy campaigns. Job 56910 reduced measured copy and initialization traffic by 71.33%. Its incremental whole-step gain still needs matched timing. Translate historical paths using the relocation manifests below. Use blocks results to identify previously unsuccessful ideas and architecture-specific assumptions. Price each hypothesis again on the native solver. [Previous experiments](blocks-project-closeout.md)
+4. Use the scaling curves to locate the largest loss of whole-step time. Profile the last completing rank and trace waits to the sending rank where relevant. Estimate the recoverable milliseconds at both ends of the scaling interval before implementing a change. Record the result, including failed trials, in this handoff.
+
+## bbserv run layout
+
+Keep the sealed reference and recovery kits as inputs. For new experiments use private subdirectories under `/home/kevlahan/wavetrisk-legacy-reference/runs/<campaign>/`. Put source packages, builds, fixtures, scripts, Slurm output, checkpoints, profiles and result receipts inside the campaign tree. Submit from that directory with the job working directory and log paths there. Create a fresh attempt directory per job. Never stage test files or submit test jobs directly in `/home/kevlahan`. Launch campaigns when the user authorizes them.
+
 ## Control and qualification
 
 The three qualified settings are `WT_BOUNDARY_CACHE=cached`, `WT_FLUX_969=candidate` and `WT_VELOCITY_SWEEP=single`. Keep floating-point contraction disabled. The packager substitutes the qualification driver for the climate driver in its output archive. The checked-out production driver is separate. See [the source audit](control-and-j7-audit.md), [packager](../test/climate/control160/package.py) and [56949 receipt](../test/climate/control160/56949.json).
