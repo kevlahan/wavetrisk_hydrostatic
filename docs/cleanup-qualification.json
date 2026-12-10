@@ -1,0 +1,101 @@
+{
+  "legacy": {
+    "job": 57312,
+    "states": 6560,
+    "hashes": {
+      "test_checkpoint_9901.bin.zst": "9d29cb9c115301cf41a3a5b8b1c0ba2c04a3bcfb372117748eec61957637153a",
+      "thresholds.txt": "018bf58e7e4ab3699e22dbd368347b5e8079b6c6e31d9eff41095d2bcd5b61f6"
+    },
+    "halves": [
+      {
+        "first": 21,
+        "last": 30,
+        "mean_ms": 273.34165579995897,
+        "ordinary_ms": 269.88367337503405,
+        "remap_ms": 287.17358549965866
+      },
+      {
+        "first": 31,
+        "last": 40,
+        "mean_ms": 302.5259490000735,
+        "ordinary_ms": 299.25715387508944,
+        "remap_ms": 315.60112950000985
+      }
+    ]
+  },
+  "blocks": {
+    "adaptive": [
+      {
+        "name": "check-160",
+        "endpoint": "70bd7c5f972421ac5545904b41038f4dc6fa826a8ad1dda8cdf286005021598e",
+        "binary": "0da2bb1851508186418756bae86a7b3ae18d1985dfb4d02c9e91445b3cfbb1b2",
+        "hashes": {
+          "test_checkpoint_9901.bin.zst": "9d29cb9c115301cf41a3a5b8b1c0ba2c04a3bcfb372117748eec61957637153a",
+          "thresholds.txt": "018bf58e7e4ab3699e22dbd368347b5e8079b6c6e31d9eff41095d2bcd5b61f6"
+        },
+        "ranks": 160
+      },
+      {
+        "name": "check-320",
+        "endpoint": "70bd7c5f972421ac5545904b41038f4dc6fa826a8ad1dda8cdf286005021598e",
+        "binary": "0da2bb1851508186418756bae86a7b3ae18d1985dfb4d02c9e91445b3cfbb1b2",
+        "hashes": {
+          "test_checkpoint_9901.bin.zst": "9d29cb9c115301cf41a3a5b8b1c0ba2c04a3bcfb372117748eec61957637153a",
+          "thresholds.txt": "018bf58e7e4ab3699e22dbd368347b5e8079b6c6e31d9eff41095d2bcd5b61f6"
+        },
+        "ranks": 320
+      }
+    ],
+    "dense": [
+      {
+        "name": "live160",
+        "endpoint": "ea7942d0d309684299c757cf50c3241aa38a29e9e84ebcc30fe9dbb889250867",
+        "binary": "c7e760d8927d518197aebd7e9ec86c43f38fc334cb0194ba2c494f892e456da3",
+        "hashes": {
+          "test_checkpoint_9901.bin.zst": "61b5026444681e153e57686083891c93ee6c463cef739527ec9453ba1de49d15",
+          "thresholds.txt": "8b8025c8ff35cbd4a47cb15685a3ef74f467d707e20553f1d15b7935b776beeb"
+        },
+        "ranks": 160
+      },
+      {
+        "name": "live320",
+        "endpoint": "ea7942d0d309684299c757cf50c3241aa38a29e9e84ebcc30fe9dbb889250867",
+        "binary": "c7e760d8927d518197aebd7e9ec86c43f38fc334cb0194ba2c494f892e456da3",
+        "hashes": {
+          "test_checkpoint_9901.bin.zst": "61b5026444681e153e57686083891c93ee6c463cef739527ec9453ba1de49d15",
+          "thresholds.txt": "8b8025c8ff35cbd4a47cb15685a3ef74f467d707e20553f1d15b7935b776beeb"
+        },
+        "ranks": 320
+      },
+      {
+        "name": "live-probe320",
+        "endpoint": "ea7942d0d309684299c757cf50c3241aa38a29e9e84ebcc30fe9dbb889250867",
+        "binary": "c7e760d8927d518197aebd7e9ec86c43f38fc334cb0194ba2c494f892e456da3",
+        "hashes": {
+          "test_checkpoint_9901.bin.zst": "61b5026444681e153e57686083891c93ee6c463cef739527ec9453ba1de49d15",
+          "thresholds.txt": "8b8025c8ff35cbd4a47cb15685a3ef74f467d707e20553f1d15b7935b776beeb"
+        },
+        "ranks": 320
+      }
+    ]
+  },
+  "replay": [
+    "chain.txt: OK",
+    "one.txt: OK",
+    "probe.txt: OK",
+    "opaque.txt: OK",
+    "reuse-one.txt: OK",
+    "reuse-probe.txt: OK",
+    "split.txt: OK",
+    "sensitivity-one.txt: OK",
+    "sensitivity-probe.txt: OK"
+  ],
+  "accounting": [
+    "57312|COMPLETED|0:0",
+    "57313|COMPLETED|0:0",
+    "57314|COMPLETED|0:0",
+    "57315|COMPLETED|0:0",
+    "57316|COMPLETED|0:0",
+    "57317|COMPLETED|0:0"
+  ]
+}

@@ -11,7 +11,7 @@ import sys
 ROOT = Path.cwd()
 SOURCE = ROOT / 'source'
 RUN = ROOT / 'run'
-ARCHIVES = Path('/home/kevlahan')
+ARCHIVES = Path(__file__).resolve().parent / 'inputs'
 KIT = ARCHIVES / 'adaptive-mode1-Gdrv1nz6/kit'
 MATCHED = ARCHIVES / 'legacy-native-40.BimVyK/bb07-11.4Jd6SO/kit'
 FIXTURE = ARCHIVES / 'legacy-rhs-bounded/attempt-56924'
