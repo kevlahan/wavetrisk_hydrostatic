@@ -1,0 +1,19 @@
+# Optimized legacy performance
+
+This checkout starts from `c45e7115287c5103e83e68298edd0c3aff7f0034`, the independent job 56949 reconstruction of the optimized 160-rank control. The development objective is to reduce elapsed time to advance the native Domain solver. The first reference problem is adaptive J5–J7 at 160 MPI ranks, one physical core and thread per rank, Simple Physics, 30 layers, area-integrated L2 tolerance 0.05 and fixed dt 103.56320214342861 s. Normal remaps occur at steps 5, 10, 15, 20, 25, 30, 35 and 40.
+
+## Control and qualification
+
+The three qualified settings are `WT_BOUNDARY_CACHE=cached`, `WT_FLUX_969=candidate` and `WT_VELOCITY_SWEEP=single`. Keep floating-point contraction disabled. The packager substitutes the qualification driver for the climate driver in its output archive. The checked-out production driver is separate. See [the source audit](control-and-j7-audit.md), [packager](../test/climate/control160/package.py) and [56949 receipt](../test/climate/control160/56949.json).
+
+The sealed source hash is `8a828baf439cf230b22d6f73e8a7b80780a2a3df298f5c4238081089c4a7e3ea`. Compare the complete trajectory of 160 Domains at 41 states, all flux work, the threshold stream and terminal compressed checkpoint. Check actual rank placement and linked libraries. The fixed initial checkpoint hashes to `8c7b651c2d6bc6f481838163591565771e1f9a95fd54ec9adf0ce9b74a117e2d`. The threshold and endpoint hashes are `018bf58e7e4ab3699e22dbd368347b5e8079b6c6e31d9eff41095d2bcd5b61f6` and `9d29cb9c115301cf41a3a5b8b1c0ba2c04a3bcfb372117748eec61957637153a`.
+
+The bbserv reference lives in `/home/kevlahan/wavetrisk-legacy-reference`. Its `sealed` directory holds the original qualification kit. Its `inputs` directory holds local copies of the helpers, fixtures, library fingerprints, placement and oracle the relocated verifier uses. To run it in a new private directory after authorization, copy `qualify.py`, `run.sbatch` and the sealed source tarball there, and link the verified `inputs` directory alongside them. Submit `sbatch run.sbatch` from that new directory. Keep the compiler, placement, build and qualification receipts in the job's attempt directory. Stage candidate sources privately through the packager and check them against their intended modifications.
+
+Jobs 56901 and 56902 measured 299.903/317.932 ms and 308.758/322.411 ms in steps 21–30/31–40, respectively. The equal-weight pooled mean is 312.251 ms. For a performance claim, use a fresh matched control on the same allocation, rank maxima through the final communication, both late windows, remap/ordinary results, and trial variability. The rebuild check is a numerical acceptance test. Its timing is placement dependent.
+
+## Starting a new investigation
+
+Use the controls already obtained for redundant flux publication, cached generic boundaries, the single parent tendency sweep, single-allocation growth and unused send-list removal. The latter two are separate experiments, outside the qualified starting commit. Profile the native solver before selecting a new repair and price any opportunity against the current whole-step baseline. The former blocks project's 160→320 target applied to a different architecture. [Prior results and failed experiments](blocks-project-closeout.md) · [Verified compact evidence including the sealed legacy source](blocks-closeout-evidence.zip)
+
+Local historical Git bundle, exact dirty worktree snapshots and restore records live under `/Users/kevlahan/wavetrisk-codex-archive-20261210`. The bbserv campaign inventory, release ledger and recovery checks live under `/home/kevlahan/wavetrisk-recovery-20261210`. Use the recovery ledger before relying on any pre-cleanup path in historical handoffs.
