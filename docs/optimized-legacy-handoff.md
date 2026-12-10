@@ -23,3 +23,7 @@ Local historical Git bundle, exact dirty worktree snapshots and restore records 
 ## Recovery qualification on 10 December 2026
 
 The packager in this checkout reproduced the contents of all 202 sealed 56949 source members. The checked-in verifier looks for its reference data in an adjacent `inputs` directory and matches the relocated driver used for the rebuild. Job 57312 rebuilt the code, checked the Simple Physics objects and linked libraries, then matched the 160-Domain work trajectory, thresholds and checkpoint across all eight remaps. Mean full steps were 273.342 and 302.526 ms in the two late windows. This was a single restore run. The [machine-readable recovery receipt](cleanup-qualification.json) also records the successful blocks and replay checks for the paused project.
+
+## Loose RK historical records
+
+The bbserv recovery README at `/home/kevlahan/wavetrisk-recovery-20261210/README.md` indexes the retained kits, campaign manifest and restoration tools. Its `loose-rk/` subdirectory contains `home-rk.tar.gz` with all 120 former top-level RK records, including eight inactive lock files. They are optional for restarting blocks or optimizing legacy. The archive uses the original basenames. Its README gives restore instructions, `SHA256SUMS` lists every member, and `receipt.json` records successful test extraction and removal of the home copies. Archive SHA-256 is `64a5f33094b786328ff7832743d0568e17d417a82944e852ba12695ce436fe5c`.
