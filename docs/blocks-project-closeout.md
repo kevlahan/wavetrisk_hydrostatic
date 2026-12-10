@@ -1,5 +1,7 @@
 # WaveTRISK blocks project closeout and bbserv retention decision
 
+The [executed cleanup and recovery record](blocks-cleanup-result.md) gives the measured space recovery and validation jobs following this planning estimate.
+
 Prepared 10 December 2026. The project to run more MPI tasks than geometric Domains is paused. This document records what was achieved, what failed, which observations justify the decision, and how to preserve the optimized legacy project and a runnable blocks restart on the **existing bbserv filesystem**. The accompanying [evidence archive](blocks-closeout-evidence.zip) includes the detailed development handoffs as they stood at closure, compact numerical and timing receipts, and the measured storage inventory. Read this document first; use the archive for individual jobs and source provenance.
 
 ## Space decision

@@ -1,5 +1,7 @@
 # Optimized legacy performance
 
+See the [completed cleanup and restart record](blocks-cleanup-result.md) for the measured bbserv allocation, archived branches and restore locations.
+
 This checkout starts from `c45e7115287c5103e83e68298edd0c3aff7f0034`, the independent job 56949 reconstruction of the optimized 160-rank control. The development objective is to reduce elapsed time to advance the native Domain solver. The first reference problem is adaptive J5–J7 at 160 MPI ranks, one physical core and thread per rank, Simple Physics, 30 layers, area-integrated L2 tolerance 0.05 and fixed dt 103.56320214342861 s. Normal remaps occur at steps 5, 10, 15, 20, 25, 30, 35 and 40.
 
 ## Control and qualification

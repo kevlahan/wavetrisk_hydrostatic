@@ -1,0 +1,76 @@
+{
+  "storage": {
+    "start_KiB": 679854209,
+    "original_remaining_KiB": 30688613,
+    "new_recovery_and_legacy_KiB": 33427713,
+    "net_released_KiB": 615737883,
+    "remaining_original_roots": 70,
+    "retired_roots": 270,
+    "filesystem": "Filesystem                1024-blocks        Used   Available Capacity Mounted on\nss4-10g:/pool/host/bbserv 96636764160 55144596480 41492167680      58% /1\n"
+  },
+  "compaction": {
+    "selected_objects": 556,
+    "replaced_packs": 19,
+    "old_bytes": 81580010353,
+    "new_bytes": 30979936668,
+    "saved_bytes": 50600073685
+  },
+  "consolidation": {
+    "files": 6452,
+    "bytes_avoided": 4917177856
+  },
+  "final_checks": {
+    "accounting": [
+      "57312|COMPLETED|0:0",
+      "57313|COMPLETED|0:0",
+      "57314|COMPLETED|0:0",
+      "57315|COMPLETED|0:0",
+      "57316|COMPLETED|0:0",
+      "57317|COMPLETED|0:0",
+      "57320|COMPLETED|0:0",
+      "57321|COMPLETED|0:0",
+      "57322|COMPLETED|0:0",
+      "57323|COMPLETED|0:0"
+    ],
+    "protected_roots": 57,
+    "protected_root_allocation_differences_KiB": {
+      "legacy-rk320-timing.61mBivm7": 596142
+    },
+    "original_live_entries": 25729,
+    "archive_packs": 35,
+    "archive_physical_KiB": 32019045,
+    "retained_unique_digests": 995276,
+    "manifest_entries": {
+      "archive": 1507844,
+      "live": 25630,
+      "release": 66283
+    },
+    "release_entries_ledger": 283,
+    "pack_manifest_sha256": "4c2382e7ae392532654133a2d53ef361e51a151737b365fe7216755f2c5c62d9"
+  },
+  "protected_allocations": {
+    "combined_protected_KiB": 18839822,
+    "combined_original_protected_KiB": 18839822,
+    "combined_differences_KiB": {},
+    "individual_check_root": "legacy-rk320-timing.61mBivm7",
+    "shared_allocated_bytes_by_earlier_root": {
+      "legacy-phase320.B8ioRSh1": 610448896
+    },
+    "explained_KiB": 596141
+  },
+  "duplicate_release": {
+    "files": 320,
+    "allocated": 95634236416,
+    "logical": 95852595200,
+    "verified": {
+      "oracle": {
+        "bytes_per_layout": 60933120000,
+        "sha256_of_home_digests": "b1e0f8e6016577deaff30ced49be2de5837404e94e7f4d67c511cb062cdce1c0"
+      },
+      "seed": {
+        "bytes_per_layout": 34919475200,
+        "sha256_of_home_digests": "a5740958c01f069e4e21b0d771638dd6af6d1cd81fe438ca9f8291f43b5b28e7"
+      }
+    }
+  }
+}
