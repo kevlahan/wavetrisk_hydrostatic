@@ -36,3 +36,15 @@ Job 57320 archived 1,501,221 retained regular-file paths using 995,276 unique co
 The earlier 613 GiB estimate allowed 5 GiB beyond the selected live assets. You elected to keep the full verified historical archive on bbserv. It includes additional sources, unique checkpoints, original visualizations and numerical records from retired experiments. The final audit matched all surviving paths against the manifest and matched all 57 protected directory allocations in the original hard-link counting order. The separately counted legacy timing directory shares 610,448,896 bytes with its preserved phase-control neighbor. The final archive occupies 30.54 GiB, with a verified manifest and restoration tool on bbserv. No external device is needed. The project allocation is measured with one deduplicated set of `du` inputs. The new focused branch and tested verifier are also preserved in `/home/kevlahan/wavetrisk-legacy-reference/optimized-legacy-start.bundle`, which builds on the historical bundle. The shared filesystem's total free space also reflects other jobs and users.
 
 Original numerical checks, the nine replay outputs, restore extraction and terminal job states are recorded in the [recovery qualification](cleanup-qualification.json) and [cleanup receipt](cleanup-result.json). The full exact-file release and retention ledgers remain in the bbserv recovery directory.
+
+
+## Final retirement of the two nested historical worktrees
+
+On 10 December 2026 the two branches retained in the initial cleanup were retired after fresh checksum comparisons of both live worktrees with their complete snapshots. The commit IDs, staged and unstaged binary patches, index entries and Git status matched the independent restore checkouts. The main checkout's branch, commit, status and diffs matched their pre-retirement values. The active repository now has two local branches, `main` and `codex/optimized-legacy`.
+
+| Former branch | Archived tip | Directory in the local development archive |
+|---|---|---|
+| `codex/archive/stage325-locality-qualification` | `dab0bfb6b` | `archive--stage325-locality-qualification/` |
+| `codex/block-architecture-restart` | `73e8eed21` | `block-architecture-restart/` |
+
+The archive is at `/Users/kevlahan/wavetrisk-codex-archive-20261210`. Use the named directory's `restore-check/` to inspect the saved working state. Follow the archive README to reconstruct a fresh working copy. The final path and commit receipt is `final-two-retirement.json`.
