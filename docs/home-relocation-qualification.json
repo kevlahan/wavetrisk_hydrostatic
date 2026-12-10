@@ -1,0 +1,79 @@
+{
+  "legacy": {
+    "job": 57324,
+    "states": 6560,
+    "hashes": {
+      "test_checkpoint_9901.bin.zst": "9d29cb9c115301cf41a3a5b8b1c0ba2c04a3bcfb372117748eec61957637153a",
+      "thresholds.txt": "018bf58e7e4ab3699e22dbd368347b5e8079b6c6e31d9eff41095d2bcd5b61f6"
+    }
+  },
+  "adaptive": {
+    "job": 57325,
+    "checks": [
+      {
+        "path": "blocks/j5-rhs-batch.XL3qY99T/attempt-57325/check-160/verified.json",
+        "sha256": "a9c11530a03476188d3f3a1a7f9904e0f81c6d347ebdb58a7454dcc338ae6fb6",
+        "endpoint": "70bd7c5f972421ac5545904b41038f4dc6fa826a8ad1dda8cdf286005021598e"
+      },
+      {
+        "path": "blocks/j5-rhs-batch.XL3qY99T/attempt-57325/check-320/verified.json",
+        "sha256": "21d38f9cbde127e82b1ff97ff84a98c78d7e2bf07b12dca0628c2b04b288cd7d",
+        "endpoint": "70bd7c5f972421ac5545904b41038f4dc6fa826a8ad1dda8cdf286005021598e"
+      }
+    ]
+  },
+  "dense": {
+    "job": 57326,
+    "checks": [
+      {
+        "path": "blocks/j5-dense-feas.IC7zg18w/attempt-57326/live160/verified.json",
+        "sha256": "ea1b01f5d1ceeb7147a5088c4ed0ec18593979042f2fb590523872c215eaf833",
+        "endpoint": "ea7942d0d309684299c757cf50c3241aa38a29e9e84ebcc30fe9dbb889250867"
+      },
+      {
+        "path": "blocks/j5-dense-feas.IC7zg18w/attempt-57326/live320/verified.json",
+        "sha256": "6dc832d6ace631dd5872a270bad64240c592545e57544e521fa267dfb686bf47",
+        "endpoint": "ea7942d0d309684299c757cf50c3241aa38a29e9e84ebcc30fe9dbb889250867"
+      },
+      {
+        "path": "blocks/j5-dense-feas.IC7zg18w/attempt-57326/live-probe320/verified.json",
+        "sha256": "ccd646c76c76e831c8383216d23b9a0876a7d886fefe1a89a550eda07769d5d2",
+        "endpoint": "ea7942d0d309684299c757cf50c3241aa38a29e9e84ebcc30fe9dbb889250867"
+      }
+    ]
+  },
+  "replay": {
+    "job": 57327,
+    "outputs": [
+      "chain.txt: OK",
+      "one.txt: OK",
+      "probe.txt: OK",
+      "opaque.txt: OK",
+      "reuse-one.txt: OK",
+      "reuse-probe.txt: OK",
+      "split.txt: OK",
+      "sensitivity-one.txt: OK",
+      "sensitivity-probe.txt: OK"
+    ]
+  },
+  "accounting": [
+    "57324|COMPLETED|0:0",
+    "57325|COMPLETED|0:0",
+    "57326|COMPLETED|0:0",
+    "57327|COMPLETED|0:0"
+  ],
+  "moved": 77,
+  "updated_symlinks": 33,
+  "home_directories": [
+    "SHTOOLS-4.7.1",
+    "bbserv-campaign-history-through-321",
+    "bbserv-cleanup-20261102-165308",
+    "charm",
+    "globus-personal",
+    "hydro",
+    "wavetrisk-kits",
+    "wavetrisk-legacy-reference",
+    "wavetrisk-recovery-20261210",
+    "wavetrisk_hydrostatic"
+  ]
+}
