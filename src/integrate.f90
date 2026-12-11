@@ -17,7 +17,7 @@ module integrate_mod
 
   private
   public :: active_level, pre_levelout, post_levelout, save_tri
-  public :: integrate_hex, integrate_tri
+  public :: integrate_hex, integrate_tri, integrate_tri3
 
   
   real(dp)                                  :: integral
@@ -26,6 +26,17 @@ module integrate_mod
 
 
   procedure (fun3), pointer :: hex_fun => null ()
+
+  ! Three integrands evaluated together by integrate_tri3
+  real(dp), dimension(3)    :: integral3
+
+  ! Integrand values cached per node by integrate_tri3 (the integrands depend only on the node)
+  type Node_Memo
+     real(dp), dimension(:,:), allocatable :: val
+     logical,  dimension(:),   allocatable :: set
+  end type Node_Memo
+  type(Node_Memo), dimension(:), allocatable :: memo
+  procedure (fun3), pointer :: tri_fun1 => null (), tri_fun2 => null (), tri_fun3 => null ()
 
   
 contains
@@ -133,6 +144,113 @@ contains
   end function integrate_tri
 
   
+  subroutine integrate_tri3 (fun1, fun2, fun3_, zlo, zhi, vals)
+    ! Integrate three functions over the complete adaptive triangular grid on layers zlo..zhi.
+    !
+    ! Gives the same result, bit for bit, as calling integrate_tri for each layer and then
+    ! each function in turn: the triangle mask is built once instead of once per call, the
+    ! three integrands share one traversal, and each integrand is evaluated once per node
+    ! and layer instead of once per adjacent triangle pair. The integrands must depend only
+    ! on the node (as the L2 norm integrands do). Each integral keeps its own accumulation
+    ! order and its own global sum, issued in the same sequence.
+    implicit none
+    procedure(fun3)                              :: fun1, fun2, fun3_
+    integer,                         intent(in)  :: zlo, zhi
+    real(dp), dimension(3, zlo:zhi), intent(out) :: vals
+
+    integer :: d, k, l, n
+
+    tri_fun1 => fun1; tri_fun2 => fun2; tri_fun3 => fun3_
+
+    call pre_levelout
+
+    allocate (memo(size(grid)))
+    do d = 1, size(grid)
+       allocate (memo(d)%val(3, grid(d)%node%length), memo(d)%set(grid(d)%node%length))
+    end do
+
+    do k = zlo, zhi
+       do d = 1, size(grid)
+          memo(d)%set = .false.
+       end do
+       integral3 = 0.0_dp
+       do l = level_start, level_end
+          call apply_onescale (fdA_tri3, l, k, 0, 1)
+       end do
+       do n = 1, 3
+          vals(n,k) = sum_real (integral3(n))
+       end do
+    end do
+
+    call post_levelout
+
+    deallocate (memo)
+
+    nullify (tri_fun1, tri_fun2, tri_fun3)
+  end subroutine integrate_tri3
+
+
+  subroutine fdA_tri3 (dom, i, j, zlev, offs, dims)
+    ! fdA_tri for the three integrands of integrate_tri3
+    implicit none
+
+    type (Domain),                  intent(inout) :: dom
+    integer,                        intent(in)    :: i, j, zlev
+    integer, dimension(N_BDRY+1),   intent(in)    :: offs
+    integer, dimension(2,N_BDRY+1), intent(in)    :: dims
+
+    integer                        :: d, id, idE, idN, idNE, m, n
+    integer, dimension(0:EDGE)     :: ids, ii, jj
+    logical                        :: keep_lort, keep_uplt
+    real(dp), dimension(LORT:UPLT) :: FdTri, tri_area
+    real(dp), dimension(2*EDGE)    :: hex_area
+    real(dp), dimension(0:EDGE)    :: val
+
+    d = dom%id + 1
+
+    id   = idx(i,   j,   offs, dims)
+
+    idE  = idx(i+1, j,   offs, dims)
+    idNE = idx(i+1, j+1, offs, dims)
+    idN  = idx(i,   j+1, offs, dims)
+
+    tri_area(LORT) = dom%triarea%elts(TRIAG*id+LORT+1)
+    tri_area(UPLT) = dom%triarea%elts(TRIAG*id+UPLT+1)
+
+    hex_area(1) = dom%areas%elts(id+1  )%part(1)
+    hex_area(2) = dom%areas%elts(id+1  )%part(2)
+    hex_area(3) = dom%areas%elts(idE+1 )%part(3)
+    hex_area(4) = dom%areas%elts(idNE+1)%part(4)
+    hex_area(5) = dom%areas%elts(idNE+1)%part(5)
+    hex_area(6) = dom%areas%elts(idN+1 )%part(6)
+
+    keep_lort = save_tri(LORT)%data(d)%elts(id+1)
+    keep_uplt = save_tri(UPLT)%data(d)%elts(id+1)
+
+    ! Nodes of val(0), val(RT+1), val(DG+1) and val(UP+1), as in fdA_tri
+    ids = [id, idE, idNE, idN]
+    ii  = [i,  i+1, i+1,  i  ]
+    jj  = [j,  j,   j+1,  j+1]
+    do m = 0, EDGE
+       if (.not. memo(d)%set(ids(m)+1)) then
+          memo(d)%val(1,ids(m)+1) = tri_fun1 (dom, ii(m), jj(m), zlev, offs, dims)
+          memo(d)%val(2,ids(m)+1) = tri_fun2 (dom, ii(m), jj(m), zlev, offs, dims)
+          memo(d)%val(3,ids(m)+1) = tri_fun3 (dom, ii(m), jj(m), zlev, offs, dims)
+          memo(d)%set(ids(m)+1)   = .true.
+       end if
+    end do
+
+    do n = 1, 3
+       val = memo(d)%val(n, ids+1)
+
+       FdTri = hex2tri3 (val, hex_area, tri_area)
+
+       if (keep_lort) integral3(n) = integral3(n) + FdTri(LORT)
+       if (keep_uplt) integral3(n) = integral3(n) + FdTri(UPLT)
+    end do
+  end subroutine fdA_tri3
+
+
   subroutine fdA_tri (dom, i, j, zlev, offs, dims)
     ! Integrate over adaptive triangle grid.
 
