@@ -359,6 +359,62 @@ The merge needs the user's explicit approval.
 
 **Result.** With adaptive timestep, the merged optimized build is byte-identical to legacy from `main` at both tolerances, with the same speedup as with fixed dt. Nothing found here blocks the merge.
 
+## Pre-merge checks: other test cases, production flags and Simple Physics (11 December 2026)
+
+All runs used bbserv, GCC 13.2, MVAPICH 4.0, `param_J5`, 160 tasks on five nodes with single-core pins. Sources were `all/main` (legacy) and the merge tree `7450c64aa` (optimized). Campaign `runs/claude-other-cases.EL6RB5/` (builds 57539 and 57556, runs 57540–57541 and 57557–57559) and `runs/claude-phys-opt.7DpIZF/` (build 57552, runs 57553–57555). The first build attempts (57529, 57534, 57544, 57548) failed on harness errors: parallel `make`, a source archive without `test/drake`, a missing build argument and the kit's pin on the Simple Physics object hashes. Their dependent jobs were cancelled.
+
+### Production compiler flags: results are not byte-identical
+
+Every earlier identity result used `-ffp-contract=off`. The repository Makefile does not set it, and GCC then defaults to `-ffp-contract=fast`, which fuses multiplies and adds. Built with the plain Makefile:
+
+- **Climate J5–J7, 0.025 (job 57540):** legacy and optimized agree on all canonical Domain records (`24f6866c…`) and the rank-state stream (`feb7f81e…`). They differ in thresholds (`7255cafa…` against `f34b5ac4…`) and checkpoint (`bc07a0b1…` against `e67ad5f9…`). Legacy itself differs from its contraction-off checkpoint `8cb42948…`. Step times were 633.1 / 645.6 ms against 323.7 / 327.6 ms.
+- **Drake d1 (job 57541):** the initial checkpoint and the step log agree. Later checkpoints differ, although drake does not select any optimized path.
+
+With contraction off the same sources are identical (below), so the code is equivalent. The difference comes from which operations the compiler fuses, which LTO inlining and the restructured loops change. No optimized build can be expected to reproduce legacy's contracted arithmetic bit for bit.
+
+**Decision needed before merging.** Byte identity holds only if production builds disable contraction, in both `main` and the optimized branch. That changes `main`'s production results relative to its current builds. The rough cost of disabling contraction, across different allocations, is a few percent of step time.
+
+**Decision (user, 11 December 2026): add `-ffp-contract=off` to the release flags.** `claude/optimized-lto` now passes it in the `DEBUG=false` block at compile and link, alongside LTO; the Simple Physics package already had it. `main` is not edited; the flag reaches it through the merge.
+
+**Verification, campaign `runs/claude-release-flags.N5zUNt/`.** Build 57560 used the plain Makefile with an empty `flags.mk`; its log shows `-march=native -ffp-contract=off -flto=auto` on compiles and `-ffp-contract=off` at link.
+
+- **Climate 0.025 (job 57561):** matched the sealed reference, checkpoint `8cb42948…`. One start ran at 329.49 / 330.60 ms.
+- **Climate 0.05 (job 57562):** matched threshold `018bf58e…` and checkpoint `9d29cb9c…`.
+- **Drake d1 (job 57563), production driver:** all seven outputs matched the contraction-off legacy start of job 57557. It ran at 300.8 ms per step on drake's single-rank timer.
+
+Release builds of the optimized branch therefore reproduce the contraction-off legacy results with no extra flags.
+
+### Drake and spherical_harmonics with contraction off
+
+Drake ran three builds: legacy, optimized with its driver unchanged (original paths), and optimized with the drake driver calling the four `configure_*` routines with `prefer=.true.` (cached boundaries, flux 969 skip, single velocity sweep, layer-batched RHS). Every start was compared with the first on all decompressed checkpoints, the step log without its timing column, and the uncompressed VTK archives. Times are drake's per-step `cpu` column, a single rank's elapsed time rather than the maximum across ranks, so they are indicative.
+
+| Case | Job | Starts | Records | Legacy, ms | Optimized, ms | Optimized with paths on, ms |
+|---|---:|---|---|---:|---:|---:|
+| d1: J7, 6 layers, `tol 1e-2`, 111 steps | 57557 | L, O, On, On, O, L | all 7 outputs identical, checkpoint 0002 `3fabe9d9…` | 327.7 / 323.1 | 303.0 / 303.4 | 273.0 / 271.4 |
+| d2: J7, 30 layers, `tol 0`, 28 steps | 57558 | L, O, On, L | all 7 outputs identical | 6018 / 6100 | 5958 | 5839 |
+
+The optimized paths are byte-identical in drake's incompressible, elliptic-solver configuration. In the adaptive case they save about 16% against legacy. In the uniform 30-layer case the saving is 3–4%. The drake driver currently does not select them; enabling them there is a one-line-per-routine change.
+
+spherical_harmonics (job 57559) processed the 0.025 and 0.05 climate checkpoints (`max_level 7`, 30 layers, `level_fill 7`, `N 512`). The spectrum archive `test_spec.tgz` and the filtered stdout were identical between legacy and optimized.
+
+### Remaining targets: load balancing reviewed, Simple Physics build kept
+
+**Load balancing.** Codex's campaigns already priced static and dynamic options at 160 tasks:
+
+- **Whole-Domain reassignment:** with one Domain per rank there is nothing to reassign. At 80 tasks a trained minimax regrouping reduced peak compute but projected a 140–172 ms slower step.
+- **Cost-based placement across nodes:** modelled at 46–50 ms slower.
+- **Node-local work sharing of step1, the scalar sweep and physics:** at most 1.2 ms.
+- **Persistent J7 ownership across RK stages:** saves at most about 15 ms even with free transfers, and several hundred ms are lost once transfers are charged.
+
+Rebalancing after remap needs a decomposition finer than one Domain per rank, which is the blocks architecture. It is not pursued for this merge.
+
+**Simple Physics build.** The physics package Makefile compiled with only `-std=f2003`, that is without optimization, in both legacy and optimized. Item 3 above had assumed the hash-pinned objects. `claude/optimized-lto` now passes `-std=f2003 -O2 -g -march=native -ffp-contract=off` to it (no `-O3`). Gate, set before timing: byte-identical at both tolerances and at least 5 ms saved in both windows.
+
+- **Identity:** 0.025 (job 57553) matched checkpoint `8cb42948…`. 0.05 (job 57554) matched threshold `018bf58e…` and checkpoint `9d29cb9c…`. All eight timing starts were identical.
+- **Timing (job 57555), control `f431ffdd2`:** control, phys, phys, control, phys, control, control, phys. Control mean 333.91 / 339.05 ms, physics build 327.00 / 332.97 ms, saving 6.91 / 6.07 ms (about 2%). The first and second blocks of four gave 6.1 / 5.2 and 7.7 / 6.9 ms.
+
+The change passes its gate and is kept. With it, the optimized step is about 327 / 333 ms against legacy's 643 / 656 ms from the merge comparison.
+
 ### Parked, unchanged
 
 The following stay closed unless new evidence meets their reopening conditions:
