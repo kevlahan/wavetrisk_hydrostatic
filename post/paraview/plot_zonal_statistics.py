@@ -180,8 +180,15 @@ def fixed_reference_weights(lat, sigma, pressure_path, *, allow_projected_ps=Fal
         raise ValueError(f"{pressure_path}: expected a zonal VTI with dimensions (1, nlat, nz).")
     origin, spacing, extent = image.GetOrigin(), image.GetSpacing(), image.GetExtent()
     source_lat = origin[1] + spacing[1] * (extent[2] + np.arange(ny))
-    if not np.all(np.diff(source_lat) > 0) or not np.allclose(source_lat[[0, -1]], [-90, 90]):
-        raise ValueError(f"{pressure_path}: reference latitudes must increase from -90 to 90 degrees.")
+    native = image.GetFieldData().GetArray("NativeRingDiagnosticsVersion")
+    if native is not None:
+        expected = -90 + (np.arange(ny) + 0.5) * (180 / ny)
+        valid_lat = (native.GetNumberOfValues() == 1 and native.GetTuple1(0) == 1
+                     and np.allclose(source_lat, expected, rtol=0, atol=1e-6))
+    else:
+        valid_lat = np.all(np.diff(source_lat) > 0) and np.allclose(source_lat[[0, -1]], [-90, 90])
+    if not valid_lat:
+        raise ValueError(f"{pressure_path}: invalid global latitude grid for reference pressure.")
     if nz > 1 and spacing[2] <= 0:
         raise ValueError(f"{pressure_path}: reference levels must increase from top to bottom.")
     profile = surface_pressure_profile(image, pressure_path, allow_projected_ps=allow_projected_ps)
