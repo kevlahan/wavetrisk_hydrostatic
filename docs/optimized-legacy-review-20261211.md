@@ -340,7 +340,24 @@ Over 30 layers and 4 RK stages that gives 2,760 rounds per step, plus four whole
 
 At 0.025, each block gave 48.3% / 48.2% and 48.3% / 48.1%. The optimized build ran 1.93× as fast as legacy.
 
-The merge needs the user's explicit approval. One merged production default needs checking: the optimized paths are selected only when `Laplace_divu = 2`, `min_level = 5` and `max_level = 7`. `main`'s production driver now sets `adapt_dt = .true.`, which this comparison (fixed dt) did not exercise. The optimized paths do not depend on the timestep, but no adaptive-dt run has been checked against legacy.
+The merge needs the user's explicit approval.
+
+### Adaptive timestep (campaign `runs/claude-adapt-dt.DqURII/`)
+
+`main`'s production driver now sets `adapt_dt = .true.`, which the fixed-dt comparison above did not exercise.
+
+**Setup.**
+
+- **Builds (57526):** the same two sources as the merge comparison. In both drivers `adapt_dt = .true.` and the fixed-dt assertion was removed.
+- **Acceptance:** there is no sealed reference for adaptive dt, so every start had to match the first legacy start on all four records.
+- **Adaptivity confirmed:** dt varied during the runs, from 92.5 to 95.3 s at 0.025 and from 94.7 to 103.6 s at 0.05.
+
+| Tolerance | Job | Starts | Records (all starts identical) | Legacy (main), ms | Optimized (merged), ms | Saved |
+|---|---:|---|---|---:|---:|---:|
+| 0.025 | 57527 | legacy, optimized, optimized, legacy | checkpoint `003d9706…`, threshold `9125d104…` | 636.25 / 647.17 | 328.76 / 335.84 | 48.3% / 48.1% |
+| 0.05 | 57528 | legacy, optimized, optimized, legacy | checkpoint `0cd99870…`, threshold `a74f8561…` | 415.24 / 442.10 | 189.18 / 205.50 | 54.4% / 53.5% |
+
+**Result.** With adaptive timestep, the merged optimized build is byte-identical to legacy from `main` at both tolerances, with the same speedup as with fixed dt. Nothing found here blocks the merge.
 
 ### Parked, unchanged
 
