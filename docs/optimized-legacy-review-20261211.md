@@ -516,6 +516,23 @@ The review covered every source file in the regular-timestep path against the 0.
 
 **Numerical note, not an optimization: Simple Physics at fine levels.** `physics_simple_step` updates every node on every level, but nothing recomputes wavelets afterwards. The post-adaptation `inverse_wavelet_transform` then rebuilds levels above J5, except FROZEN nodes, from the J5 values plus wavelets computed before physics. Fine-level physics therefore reaches the solution only through the threshold norms, which `cal_lnorm` computes before the inverse. The Held–Suarez path differs: `Euler` calls `WT_after_step` after the physics trend. Adding a transform after Simple Physics, or skipping fine-level physics, would each change results, so this needs the model owner's judgement rather than a byte-identical change.
 
+## Hybrid MPI–OpenMP and intra-node shared memory: not pursued
+
+This is a saved-evidence review; no jobs were run. Sources are Codex's archived legacy OpenMP handoff (`wavetrisk-codex-archive-20261210/legacy-openmp/snapshot/docs/legacy-openmp-handoff.md`) and the persistent J7 ownership section of `optimized-legacy-handoff.md`.
+
+**Faster intra-node transport at 160 ranks.** MVAPICH already carries same-node messages through shared memory, and 32 of the 160 ranks share each node. At 0.025 the 41–55 ms of exchange time in the RK transforms is mostly waiting for slower ranks to finish the RHS, which faster transport does not shorten. Codex measured about 10 µs per receiving visit to complete site 968 (job 57434). Deleting exclusive tail receive waits saved 0.282 ms after rank reselection (56830). A node relay (56650) and a bitwise MPI restriction offload (56633, 885 → 1293 ms) both regressed.
+
+**Hybrid MPI + OpenMP at 320 or 640 cores.** This is a scaling project rather than an optimization of the 160-rank solver.
+- The only live hybrid test, threading the restriction before site 968 (56891), was slower: 377.2 ms at one thread, 383.7 ms at two. A two-thread J7 producer build was prepared but never submitted. No 320-core acceptance run exists.
+- Against Codex's 312.25 ms planning baseline, the 80% target at 320 cores is 195.16 ms. Halving every rank's inclusive RHS, waits included, gives 234.7 ms (66.5%).
+- A broader package with ideal 2× on all named work (RHS ownership, diffusion and gradient producers, RK transforms, Simple Physics, adaptation) still misses by at least 37 ms in each late window, even after erasing every recorded layer wait.
+- Within-node persistent J7 ownership saves about 15 ms at 160 only with free transfers. With calibrated transfer costs, the model is 60–580 ms slower.
+- Codex's cross-project decision names a two-rank shared Domain layout as the only candidate worth screening. It estimates 3–5 engineer-weeks to a go/no-go screen and 10–18 weeks to a complete comparison if the screen passes.
+
+Against the current optimized solver (319.17 / 325.81 ms at 0.025), 80% at 320 cores requires about 199.5 / 203.6 ms. Codex's budget leaves about 39 ms above perfect halving for everything that does not scale plus all new synchronization. No measured result shows that this budget can be met. Threaded reductions would also need a fixed summation order to stay byte-identical.
+
+**Decision.** Not pursued within the legacy optimization project. Reopen only as a separate scaling project that starts from Codex's shared-layout screen, with fresh optimized 160-rank controls as the reference.
+
 ### Parked, unchanged
 
 The following stay closed unless new evidence meets their reopening conditions:
