@@ -592,3 +592,21 @@ The following stay closed unless new evidence meets their reopening conditions:
 - node-local work sharing
 - persistent J7 ownership
 - whole-Domain reassignment at 160
+
+## Production drivers on the merge candidate
+
+**Merge candidate.** Branch `claude/wavetrisk-2.6` (worktree `/Users/kevlahan/wavetrisk-2.6`): `b8874338d` (solver; `src/`, `Makefile` and `test/` equal to the tested merge tree `54b7f85a`, apart from one comment) and the docs commit. Fast-forward from `all/main` `3dac99199`.
+
+**Gap.** Every earlier climate check used the qualification driver, which stops if a save occurs inside its 40-step window. A save during a production run (`write_checkpoint` → `dump_adapt_mpi` → `restart`, then `write_and_export`) had not run on the final tree, and the production drivers of `drake` and `spherical_harmonics` had not been run since the cleanup.
+
+**Gate, set before the runs.** Each case runs legacy (`main`) and 2.6 from their own unmodified drivers, built with `-ffp-contract=off`. Pass: both runs finish and every output file is byte-identical; climate and drake each cross at least two in-run saves. No timing gate.
+
+Campaign `runs/claude-prod.YAY64H/`, 160 tasks on five nodes:
+
+| Case | Build / run | Input | Result |
+|---|---|---|---|
+| climate, adaptive dt | 57595 / 57596 | fixture checkpoint 3 (day 0.30086), `tol 0.05`, `dt_write 0.01`, `time_end 0.325` | 21 steps, saves at days 0.31 and 0.32, 3 restarts. Checkpoints 0004–0005, VTK 0003–0005 and the step log identical |
+| drake, `PARAM=param_J6` | 57597 / 57598 | default `test_case.in` (J8, 6 layers, `tol 2e-2`), `dt_write 0.01`, `time_end 0.025` | 278 steps, checkpoints 0000–0002, VTK 0000–0002 and the step log identical |
+| spherical_harmonics | 57601 / 57602 | `cp_0025`, `cp_0050` as job 57559 | Spectra archive and filtered stdout identical, and equal to job 57559 |
+
+**Result: pass.** Climate stdout differs only by 2.6's `Optimized solver paths: on`; the harness compared raw stdout and marked job 57596 failed on that line, which was reviewed and is intended. Build 57599 failed on a harness error (the `shtools` and `fftw` modules were not loaded); its run 57600 was cancelled and the corrected build was 57601.
