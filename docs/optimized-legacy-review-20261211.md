@@ -493,6 +493,31 @@ Legacy was `main` at `3dac99199`, unchanged since the first comparison. Optimize
 
 Against the first comparison (57524/57525: 332.70 / 339.88 and 191.29 / 206.01 ms optimized), the optimized step is 13.5 / 14.1 ms faster at 0.025 and 11.0 / 10.6 ms faster at 0.05. This matches the optimized Simple Physics build and the single-pass threshold norm, given the variation between allocations.
 
+## Adaptive timestep and 20 tasks with the current build (campaign `runs/claude-final.530jhz/`)
+
+These runs close two identity gaps left by the repeated merge comparison: adaptive dt, which `main`'s production driver uses, and a rank count other than 160. They also update the 20→160 strong-scaling figure. Sources are the same as the repeated merge comparison: legacy is `main` at `3dac99199`, optimized is the merge tree `7ecafaa7`. Every start was checked against an earlier reference on Domain records, rank state, thresholds and checkpoint.
+
+- **Build 57585:** legacy (`ff592713…`) and optimized (`d4122dbd…`) with the adaptive-dt drivers from campaign `claude-adapt-dt.DqURII`.
+- **20-task run:** reused the fixed-dt binaries from build 57582, on one node with alternating sockets, as in job 57500.
+
+| Case | Job | Starts | Reference matched by every start | Legacy, ms | Optimized, ms | Speedup |
+|---|---:|---|---|---:|---:|---:|
+| Adaptive dt, 0.025, 160 tasks | 57586 | L, O | 57527: checkpoint `003d9706…`, threshold `9125d104…` | 616.83 / 628.91 | 299.95 / 308.72 | 2.06× / 2.04× |
+| Adaptive dt, 0.05, 160 tasks | 57587 | L, O | 57528: checkpoint `0cd99870…`, threshold `a74f8561…` | 414.30 / 433.49 | 179.21 / 194.39 | 2.31× / 2.23× |
+| Fixed dt, 0.025, 20 tasks | 57588 | L, O, O, L | 57500: checkpoint `c864681c…`, threshold `205d85c1…` | 3053.39 / 3342.18 | 1886.65 / 2062.39 | 1.62× / 1.62× |
+
+**Identity.** The current build is byte-identical to legacy with adaptive dt at both tolerances and at 20 tasks. It also reproduces the earlier references, so these results come from the same numerical trajectory checked before the Simple Physics and threshold changes. Still untested: runs longer than 40 steps, other test drivers and physics, other toolchains and machines, and production builds of `main` with contraction left on.
+
+**Strong scaling, 20→160 at 0.025.** These are T20 / (8 × T160), with T160 from job 57583 and T20 from job 57588, which were different allocations.
+
+| Build | Efficiency, 21–30 / 31–40 | Earlier (job 57500 at 20, job 57498 at 160) |
+|---|---:|---:|
+| Legacy | 59.4% / 63.9% | 58.6% / 64.5% |
+| Codex `f4cedca28` | — | 58.5% / 63.0% |
+| Current optimized | **73.9% / 79.1%** | — |
+
+The speedup over legacy is 1.62× at 20 tasks against 2.01× at 160. Against Codex's version at 20 (1976.84 / 2166.27 ms in job 57500, a different allocation), the current build is only about 5% faster, against about 24% at 160. The difference fits the source of the gains. LTO saves time at any task count. The two layer-batching changes removed per-round exchange costs, which dominate as the number of ranks grows. The optimizations therefore raised strong-scaling efficiency as well as absolute speed. This is a practical figure from one allocation per task count; repeatability across allocations was not measured.
+
 ## Final review for remaining targets above 5 ms
 
 The review covered every source file in the regular-timestep path against the 0.025 phase profile (job 57575, adjusted for the kept threshold change), Codex's replays and the current source. Files outside that path for the climate case were excluded: checkpoint and VTK I/O, initialization, coarse grid, topography, `lin_solve` and `barotropic_2d` (drake's elliptic solver), and `vert_diffusion`. Values are ms per step on the endpoint rank, steps 21–30 / 31–40.
