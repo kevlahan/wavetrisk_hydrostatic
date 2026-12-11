@@ -415,6 +415,26 @@ Rebalancing after remap needs a decomposition finer than one Domain per rank, wh
 
 The change passes its gate and is kept. With it, the optimized step is about 327 / 333 ms against legacy's 643 / 656 ms from the merge comparison.
 
+### Single-pass threshold norm: parked (campaign `runs/claude-lnorm.NjWeVV/`)
+
+**Lead.** Every step, `set_thresholds_case` calls `cal_lnorm("2")`, which calls `integrate_tri` 90 times (3 variables × 30 layers). Each call rebuilds the same triangle mask (`pre_levelout`: three field allocations and two interscale sweeps over all levels), traverses all levels for one integrand, does a scalar `MPI_Allreduce`, and frees the mask. Codex measured threshold setting at 11.3 / 11.5 ms per step at 0.05.
+
+**Candidate.** A new `integrate_tri3` builds the mask once and evaluates mass, temperature and velocity in one traversal per layer. Each integral keeps its own accumulator, its accumulation order and its scalar Allreduce, issued in the same sequence, so the result is byte-identical by construction. Drake uses the same path.
+
+**Gate, set before timing:** byte-identical at both tolerances and on drake, and at least 5 ms saved in both windows. After the first timing job, a replicate rule was set before its results: keep only if the replicate alone saves at least 5 ms in both windows.
+
+- **Identity:** build 57564. 0.025 (job 57565) matched checkpoint `8cb42948…`. 0.05 (job 57566) matched threshold `018bf58e…` and checkpoint `9d29cb9c…`. Drake d1 (job 57567) matched all seven outputs of job 57557. All 16 timing starts were identical.
+- **Timing against the committed release build (`69b6b64a8`, build 57560), control, candidate, candidate, control, candidate, control, control, candidate:**
+
+| Job | Control, ms | Candidate, ms | Saving, ms | First / second block of four, ms |
+|---:|---:|---:|---:|---|
+| 57568 | 326.69 / 324.61 | 319.36 / 323.06 | 7.33 / 1.56 | 8.18 / −3.38, 6.48 / 6.49 |
+| 57569 (replicate) | 324.65 / 330.81 | 320.76 / 327.05 | 3.89 / 3.76 | 1.75 / 1.49, 6.04 / 6.03 |
+
+In 57568 the first control ran at 307.2 ms in steps 31–40, about 22 ms below the other three controls, with remap steps faster than ordinary ones. In 57569 the first candidate was the slowest start. Across both jobs the saving is about 4–7 ms, roughly 1–2%, and the replicate failed the gate.
+
+**Decision: parked.** The change is reverted from `claude/optimized-lto`. The patch is saved as `runs/claude-lnorm.NjWeVV/threshold-norm.patch` (SHA-256 `6fa3fa28…`). Reopen it if the bar is lowered to a few ms, or bundle it with other adaptation changes into one candidate that clears the gate.
+
 ### Parked, unchanged
 
 The following stay closed unless new evidence meets their reopening conditions:
