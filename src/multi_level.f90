@@ -1,8 +1,5 @@
 module multi_level_mod
-  use mpi_f08, only : MPI_Wtime
-  use iso_fortran_env, only : int64, error_unit
-  use arch_mod, only : rank, abort_run
-
+  use arch_mod,   only : rank
   use kind_mod,   only : dp
   use shared_mod, only : bfly_no2, nghb_pt, hex_sides, hex_s_offs, N_VARIABLE, zlevels, N_BDRY,  N_CHDRN, &
        LORT, UPLT, TRIAG, &
@@ -10,7 +7,7 @@ module multi_level_mod
        level_end, level_start, max_level, min_level, NONE,RT, DG, UP, z_null, RESTRCT, S_MASS, S_TEMP, S_VELO, S_DIVU, S_ROTU, &
        Laplace_divu, Laplace_rotu, Laplace_sclr, AT_EDGE, AT_NODE, scalars, eps, radius
 
-  use comm_mpi_mod,    only : update_bdry, update_bdry__start, update_bdry__finish, send_lengths
+  use comm_mpi_mod,    only : configure_boundary_cache, update_bdry, update_bdry__start, update_bdry__finish
   use diagnostics_mod, only : cal_div, cal_surf_press, integrate_pressure_up, post_vort
   use domain_ops_mod,  only : apply_interscale_to_patch, apply_interscale_to_patch3, apply_onescale_to_patch, apply_to_penta_d 
   use init_mod,        only : u_source    
@@ -28,21 +25,14 @@ module multi_level_mod
   implicit none
 
   private
-  public :: cpt_or_restr_flux, trend_ml, cal_divu_ml
-  public :: rhs_seconds, scalar_seconds, rhs_calls
-  real(dp) :: rhs_seconds = 0.0_dp, scalar_seconds = 0.0_dp
-  integer :: rhs_calls = 0
-  logical :: single_velocity_sweep = .false.
-  public :: configure_velocity_sweep
-  integer, parameter :: keep_969 = 0, check_969 = 1, skip_969 = 2
-  integer :: flux_mode = keep_969
-  integer(int64), public :: flux_stats(5) = 0_int64
-  public :: configure_flux_exchange
-  ! Layer-batched Laplacian pre-pass and fused flux/rot(vorticity) publication
-  logical :: batch_rhs = .false., batch_layers = .false.
-  public :: configure_rhs_batch
+  public :: cpt_or_restr_flux, trend_ml, cal_divu_ml, configure_solver_paths
+
+  ! Optimized solver paths (see configure_solver_paths): RHS exchanges batched over layers,
+  ! with the repeated flux exchange (site 969) skipped, and a single parent velocity-source sweep
+  logical :: optimized_paths = .false.
+
+  ! Per-layer storage for the layer-batched RHS
   type(Float_Field), allocatable, target :: layer_flux(:,:), layer_lap(:,:), layer_lapdivu(:), layer_divu(:)
-  ! Per-layer storage for the main level loop when it is also batched over layers
   type(Float_Field), allocatable, target :: layer_rotu(:), layer_bern(:), layer_ke(:), layer_vort(:), layer_qe(:)
 
   type :: restriction_edge
@@ -72,11 +62,7 @@ contains
     type(Float_Field), intent(inout), target :: q(1:N_VARIABLE,1:zlevels), dq(1:N_VARIABLE,1:zlevels)
 
     integer :: k, l
-    logical :: batched, flux_published
-    real(dp) :: started
 
-    started = MPI_Wtime()
-    rhs_calls = rhs_calls + 1
     call update_bdry (q, NONE, 967)
 
     ! Initialize trends
@@ -88,37 +74,28 @@ contains
     ! Topology and restriction masks are fixed throughout this RHS evaluation.
     allocate(rhs_plan(size(grid),level_start:level_end))
 
-    ! The batched pre-pass computes the Laplacian terms of all layers level by level, so each
-    ! level exchanges all layers in one round. Each layer's results are swapped into the shared
-    ! fields before its trend evaluation.
-    batched = batch_rhs .and. Laplace_sclr == 2 .and. Laplace_divu == 2
-    if (batched) call laplacian_prepass (q)
-
-    if (batched .and. batch_layers .and. Laplace_rotu == 2 .and. level_start /= level_end) then
+    if (optimized_paths .and. level_start /= level_end) then
+       ! Same arithmetic, in the same order per layer, with each exchange made for all layers at once
+       call laplacian_prepass (q)
        call layered_trend (q, dq)
        deallocate(rhs_plan)
        dq%bdry_uptodate = .false.
-       rhs_seconds = rhs_seconds + (MPI_Wtime() - started)
        return
     end if
 
     ! Compute each vertical level starting from surface
     do k = 1, zlevels
-       if (batched) then
-          call swap_layer (k)
-       else
-          if (Laplace_divu /= 0) call cal_divu_ml (q(S_VELO,k))
-          if (Laplace_sclr == 2) call cal_Laplacian_scalars (q, k)
-          if (Laplace_divu == 2) call cal_Laplacian_divu ! requires divu
-       end if
+       if (Laplace_divu /= 0) call cal_divu_ml (q(S_VELO,k))
+       if (Laplace_sclr == 2) call cal_Laplacian_scalars (q, k)
+       if (Laplace_divu == 2) call cal_Laplacian_divu ! requires divu
 
        ! Calculate trend on all scales, from fine to coarse
        do l = level_end, level_start, -1
           ! Finish non-blocking communication of dq from level (l+1)
           if (l < level_end) call update_bdry__finish (dq(scalars(1):scalars(2),k),l+1) 
 
-          call basic_operators (q, dq, k, l, flux_published)
-          call cal_scalar_trend (q, dq, k, l, flux_published)
+          call basic_operators  (q, dq, k, l)
+          call cal_scalar_trend (q, dq, k, l, exchange_flux=.true.)
 
           ! Start non-blocking communication of dq for use at next level (l-1)
           if (level_start /= level_end .and. l > level_start) call update_bdry__start (dq(scalars(1):scalars(2),k),l) 
@@ -129,7 +106,6 @@ contains
     end do
     deallocate(rhs_plan)
     dq%bdry_uptodate = .false.
-    rhs_seconds = rhs_seconds + (MPI_Wtime() - started)
   end subroutine trend_ml
 
   
@@ -137,13 +113,12 @@ contains
     ! The level loop of trend_ml with every layer processed at each level. Each layer keeps its
     ! own scratch (swapped in around each use), so per-element arithmetic and its order per layer
     ! are unchanged; each level exchanges fluxes, rot(vorticity) and scalar trends of all layers
-    ! in one round each.
+    ! in one round each. The fluxes are current after publish_all_layers, so cal_scalar_trend
+    ! does not exchange them again.
     type(Float_Field), target, intent(inout) :: q(1:N_VARIABLE,1:zlevels), dq(1:N_VARIABLE,1:zlevels)
     integer :: k, l
-    logical :: flux_published
 
     call fit_main_scratch
-    flux_published = .true.
     do l = level_end, level_start, -1
        if (l < level_end) call update_bdry__finish (dq(scalars(1):scalars(2),:), l+1)
        do k = 1, zlevels
@@ -156,7 +131,7 @@ contains
        do k = 1, zlevels
           call swap_context (k)
           call cal_rot_rot_vorticity (l)
-          call cal_scalar_trend (q, dq, k, l, flux_published)
+          call cal_scalar_trend (q, dq, k, l, exchange_flux=.false.)
           call swap_context (k)
        end do
        if (l > level_start) call update_bdry__start (dq(scalars(1):scalars(2),:), l)
@@ -242,7 +217,7 @@ contains
     Laplacian_vector(S_ROTU)%bdry_uptodate = .false.
   end subroutine swap_context
 
-  subroutine basic_operators (q, dq, k, l, flux_published)
+  subroutine basic_operators (q, dq, k, l)
     ! Evaluates basic operators on grid level l and computes/restricts Bernoulli, Exner and fluxes
     
     implicit none
@@ -250,19 +225,10 @@ contains
     type(Float_Field), target, intent(inout) :: q(1:N_VARIABLE,1:zlevels), dq(1:N_VARIABLE,1:zlevels)
     integer,                   intent(in)    :: k, l
 
-    logical, intent(out) :: flux_published
-
     call basic_compute (q, dq, k, l)
-    flux_published = level_start /= level_end
-    if (batch_rhs .and. flux_published .and. Laplace_rotu == 2) then
-       ! rot(vorticity) needs only local vorticity, so it is published with the fluxes
-       call cal_rot_vorticity (l)
-       call publish_flux_and_rotu (l)
-       call cal_rot_rot_vorticity (l)
-    else
-       if (flux_published) call update_bdry (horiz_flux, l, 968)
-       if (Laplace_rotu == 2) call cal_Laplacian_vector_rot (l) ! requires vorticity
-    end if
+    if (level_start /= level_end) call update_bdry (horiz_flux, l, 968)
+
+    if (Laplace_rotu == 2) call cal_Laplacian_vector_rot (l) ! requires vorticity
   end subroutine basic_operators
 
   subroutine basic_compute (q, dq, k, l)
@@ -311,66 +277,6 @@ contains
     end do
     horiz_flux%bdry_uptodate = .false.
   end subroutine basic_compute
-
-  subroutine publish_flux_and_rotu (l)
-    ! One exchange round for the scalar fluxes (site 968) and rot(vorticity) (site 973)
-    integer, intent(in) :: l
-    type(Float_Field) :: both(3)
-    integer :: v
-
-    do v = scalars(1), scalars(2)
-       both(v-scalars(1)+1)%pos = horiz_flux(v)%pos
-       call move_alloc (horiz_flux(v)%data, both(v-scalars(1)+1)%data)
-    end do
-    both(3)%pos = Laplacian_vector(S_ROTU)%pos
-    call move_alloc (Laplacian_vector(S_ROTU)%data, both(3)%data)
-    both%bdry_uptodate = .false.
-
-    call update_bdry (both, l, 968)
-
-    do v = scalars(1), scalars(2)
-       call move_alloc (both(v-scalars(1)+1)%data, horiz_flux(v)%data)
-       horiz_flux(v)%bdry_uptodate = both(v-scalars(1)+1)%bdry_uptodate
-       horiz_flux(v)%bdry_tag      = both(v-scalars(1)+1)%bdry_tag
-    end do
-    call move_alloc (both(3)%data, Laplacian_vector(S_ROTU)%data)
-    Laplacian_vector(S_ROTU)%bdry_uptodate = both(3)%bdry_uptodate
-    Laplacian_vector(S_ROTU)%bdry_tag      = both(3)%bdry_tag
-  end subroutine publish_flux_and_rotu
-
-  subroutine configure_rhs_batch (prefer_batch)
-    ! Select layer batching of the RHS exchanges. 'batched': Laplacian pre-pass over all layers
-    ! and the fused 968/973 exchange. 'layers': also the main level loop over all layers.
-    ! WT_RHS_BATCH overrides the default, which is original unless the caller prefers layers.
-    logical, intent(in), optional :: prefer_batch
-
-    character(16) :: mode
-    integer :: status
-
-    call get_environment_variable('WT_RHS_BATCH', mode, status=status)
-    if (status == 1) then
-       mode = 'original'
-       if (present(prefer_batch)) then
-          if (prefer_batch) mode = 'layers'
-       end if
-    else if (status /= 0) then
-       error stop 'cannot read WT_RHS_BATCH'
-    end if
-    select case (trim(mode))
-    case ('original')
-       batch_rhs = .false.
-       batch_layers = .false.
-    case ('batched')
-       batch_rhs = .true.
-       batch_layers = .false.
-    case ('layers')
-       batch_rhs = .true.
-       batch_layers = .true.
-    case default
-       error stop 'unknown WT_RHS_BATCH mode'
-    end select
-    if (rank == 0) write(*,'(a,a)') 'rhs batch mode: ', trim(mode)
-  end subroutine configure_rhs_batch
 
   subroutine fit_scratch (f, template, pos)
     ! Give scratch field f per-Domain storage of the template's size and length.
@@ -450,7 +356,7 @@ contains
 
   subroutine laplacian_prepass (q)
     ! cal_divu_ml, cal_Laplacian_scalars and cal_Laplacian_divu for all layers. Each chain keeps
-    ! its native per-layer order of operations and storage; only the exchanges are batched.
+    ! its per-layer order of operations and storage; only the exchanges are batched.
     type(Float_Field), target, intent(inout) :: q(1:N_VARIABLE,1:zlevels)
     integer :: d, j, k, l, v
 
@@ -564,30 +470,19 @@ contains
   end subroutine laplacian_prepass
 
   
-  subroutine cal_scalar_trend (q, dq, k, l, flux_published)
-    ! Evaluate scalar trends at level l
+  subroutine cal_scalar_trend (q, dq, k, l, exchange_flux)
+    ! Evaluate scalar trends at level l. exchange_flux is false when the fluxes were already
+    ! exchanged on this level.
     
     implicit none
     
     type(Float_Field), target, intent(inout) :: q(1:N_VARIABLE,1:zlevels), dq(1:N_VARIABLE,1:zlevels)
     integer,                   intent(in)    :: k, l
+    logical,                   intent(in)    :: exchange_flux
 
-    logical, intent(in) :: flux_published
     integer :: d, j, v
-    real(dp) :: started
 
-    flux_stats(1) = flux_stats(1) + 1
-    if (flux_published .and. flux_mode == skip_969) then
-       flux_stats(3) = flux_stats(3) + 1
-    else
-       flux_stats(2) = flux_stats(2) + 1
-       if (flux_published .and. flux_mode == check_969) then
-          call check_flux_exchange(k, l)
-       else
-          call update_bdry (horiz_flux, l, 969)
-       end if
-    end if
-    started = MPI_Wtime()
+    if (exchange_flux) call update_bdry (horiz_flux, l, 969)
     
     do d = 1, size(grid)
        do v = scalars(1), scalars(2)
@@ -600,87 +495,7 @@ contains
        end do
     end do
     dq(S_MASS:S_TEMP,k)%bdry_uptodate = .false.
-    scalar_seconds = scalar_seconds + (MPI_Wtime() - started)
   end subroutine cal_scalar_trend
-
-  subroutine configure_flux_exchange (prefer_skip)
-    ! Select whether site 969 repeats a flux exchange already published at site 968.
-    ! WT_FLUX_969 overrides the default, which keeps 969 unless the caller prefers to skip it.
-    logical, intent(in), optional :: prefer_skip
-
-    character(16) :: mode
-    integer :: status
-
-    call get_environment_variable('WT_FLUX_969', mode, status=status)
-    if (status == 1) then
-       mode = 'control'
-       if (present(prefer_skip)) then
-          if (prefer_skip) mode = 'candidate'
-       end if
-    else if (status /= 0) then
-       error stop 'cannot read WT_FLUX_969'
-    end if
-    select case (trim(mode))
-    case ('control')
-       flux_mode = keep_969
-    case ('verify')
-       flux_mode = check_969
-    case ('candidate')
-       flux_mode = skip_969
-    case default
-       error stop 'unknown WT_FLUX_969 mode'
-    end select
-    if (present(prefer_skip) .and. rank == 0) write(*,'(a,a)') 'flux 969 mode: ', trim(mode)
-  end subroutine configure_flux_exchange
-
-  subroutine check_flux_exchange(k, l)
-    ! Compare all live field slots, including signed and local boundary aliases.
-    integer, intent(in) :: k, l
-    integer :: d, v, n, lo, hi, entries
-    integer(int64), allocatable :: before(:)
-    integer :: tags(scalars(1):scalars(2))
-    logical :: fresh(scalars(1):scalars(2))
-
-    entries = 0
-    do v = scalars(1), scalars(2)
-       entries = entries + sum(horiz_flux(v)%data%length)
-    end do
-    allocate(before(entries))
-    tags = horiz_flux%bdry_tag
-    fresh = horiz_flux%bdry_uptodate
-    if (all(fresh)) error stop 'site 969 would bypass the observed exchange'
-
-    lo = 1
-    do v = scalars(1), scalars(2)
-       do d = 1, size(grid)
-          n = horiz_flux(v)%data(d)%length
-          hi = lo + n - 1
-          before(lo:hi) = transfer(horiz_flux(v)%data(d)%elts(1:n), 0_int64, n)
-          lo = hi + 1
-       end do
-    end do
-
-    call update_bdry (horiz_flux, l, 969)
-
-    if (any(tags /= horiz_flux%bdry_tag) .or. any(fresh .neqv. horiz_flux%bdry_uptodate)) then
-       write(error_unit,*) 'site 969 changed halo metadata: rank, layer, level', rank, k, l
-       call abort_run
-    end if
-    lo = 1
-    do v = scalars(1), scalars(2)
-       do d = 1, size(grid)
-          n = horiz_flux(v)%data(d)%length
-          hi = lo + n - 1
-          if (any(before(lo:hi) /= transfer(horiz_flux(v)%data(d)%elts(1:n), 0_int64, n))) then
-             write(error_unit,*) 'site 969 changed flux bits: rank, layer, level, field, Domain', rank, k, l, v, d
-             call abort_run
-          end if
-          lo = hi + 1
-       end do
-    end do
-    flux_stats(4) = flux_stats(4) + 1
-    flux_stats(5) = flux_stats(5) + sum(int(send_lengths, int64))
-  end subroutine check_flux_exchange
 
   
   subroutine velocity_trend_source (q, dq, k, l)
@@ -712,7 +527,7 @@ contains
        end if
 
        if (l < level_end) then
-          if (single_velocity_sweep) then
+          if (optimized_paths) then
              call once_velocity_sweep(grid(d), k, l)
           else
              call cpt_or_restr_u_source (grid(d), k, l)
@@ -973,37 +788,22 @@ contains
   end subroutine scalar_cpt_restr
 
   
-  subroutine configure_velocity_sweep (prefer_single)
-    ! Select the parent velocity-source sweep. WT_VELOCITY_SWEEP overrides the default.
-    ! Without it the original sweep is used, unless the caller prefers the single sweep
-    ! and the configuration is the checked one (J5-J7 with Laplace_divu = 2).
-    logical, intent(in), optional :: prefer_single
+  subroutine configure_solver_paths
+    ! Select the optimized solver paths for the configuration they were qualified on: J5-J7 with
+    ! all three Laplacians of order 2. They give byte-identical results there (when built without
+    ! floating-point contraction). Other configurations use the original paths.
+    !   - boundary exchanges use route plans cached between grid adaptations
+    !   - RHS exchanges are made for all layers at once, and the scalar fluxes are not exchanged twice
+    !   - the parent velocity source is computed in a single sweep
+    implicit none
 
-    character(16) :: mode
-    integer :: status
-    logical :: checked
+    optimized_paths = Laplace_sclr == 2 .and. Laplace_divu == 2 .and. Laplace_rotu == 2 &
+         .and. min_level == 5 .and. max_level == 7
 
-    checked = Laplace_divu == 2 .and. min_level == 5 .and. max_level == 7
-    call get_environment_variable('WT_VELOCITY_SWEEP', mode, status=status)
-    if (status == 1) then
-       mode = 'original'
-       if (present(prefer_single)) then
-          if (prefer_single .and. checked) mode = 'single'
-       end if
-    else if (status /= 0) then
-       error stop 'cannot read WT_VELOCITY_SWEEP'
-    end if
-    select case (trim(mode))
-    case ('original')
-       single_velocity_sweep = .false.
-    case ('single')
-       if (.not. checked) error stop 'single velocity sweep outside checked configuration'
-       single_velocity_sweep = .true.
-    case default
-       error stop 'unknown WT_VELOCITY_SWEEP mode'
-    end select
-    if (rank == 0) write(*,'(a,a)') 'velocity sweep mode: ', trim(mode)
-  end subroutine configure_velocity_sweep
+    call configure_boundary_cache (optimized_paths)
+
+    if (rank == 0) write (6,'(a,a)') "Optimized solver paths: ", trim (merge ("on ", "off", optimized_paths))
+  end subroutine configure_solver_paths
 
   subroutine once_velocity_sweep(dom, zlev, l)
     type(Domain), intent(inout) :: dom
@@ -1112,7 +912,7 @@ contains
              p_chd = dom%patch%elts(p_par+1)%children(c)
              if (p_chd <= 0) cycle
              if (pass == 2) call get_offs_Domain(dom, p_chd, offs_chd, dims_chd)
-             ! The native traversal excludes child coordinates >= PATCH_SIZE on both axes.
+             ! The original traversal excludes child coordinates >= PATCH_SIZE on both axes.
              do j = 0, PATCH_SIZE/2-1
                 do i = 0, PATCH_SIZE/2-1
                    parent = EDGE*idx(i+chd_offs(1,c), j+chd_offs(2,c), offs_par, dims_par)+1

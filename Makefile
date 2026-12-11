@@ -111,15 +111,15 @@ FFLAGS += -O2 -g \
               -march=native \
               -ffp-contract=off
 
+# -ffp-contract=off stops the compiler from fusing multiplies and adds.
+# Without it, results depend on inlining and loop structure, so builds of
+# equivalent source are not byte-identical.
+
 # Link-time optimization lets the compiler inline the index helpers in
 # domain.f90 into callers in other files. The link step repeats the
 # optimization flags because code generation happens there.
 FFLAGS  += -flto=auto
 LDFLAGS += -flto=auto -O2 -march=native -ffp-contract=off
-
-# -ffp-contract=off stops the compiler from fusing multiplies and adds.
-# Without it, results depend on inlining and loop structure, so builds of
-# equivalent source are not byte-identical.
 
 else
 

@@ -40,7 +40,7 @@ contains
     end select
 
     if (order == "2") then
-       ! All layers and variables in one pass; identical to integrate_tri per layer and variable
+       ! All layers and variables in one pass (same result as integrate_tri per layer and variable)
        allocate (l2_sums(3, zmin:zmax))
        call integrate_tri3 (l2_mass_fun, l2_temp_fun, l2_velo_fun, zmin, zmax, l2_sums)
        do k = zmin, zmax
@@ -57,10 +57,6 @@ contains
           lnorm(S_MASS, k) = integrate_tri (l1_mass_fun, k) / Area
           lnorm(S_TEMP, k) = integrate_tri (l1_temp_fun, k) / Area
           lnorm(S_VELO, k) = integrate_tri (l1_velo_fun, k) / Area
-       case ("2")
-          lnorm(S_MASS, k) = sqrt (integrate_tri (l2_mass_fun, k) / Area)
-          lnorm(S_TEMP, k) = sqrt (integrate_tri (l2_temp_fun, k) / Area)
-          lnorm(S_VELO, k) = sqrt (integrate_tri (l2_velo_fun, k) / Area)
        case ("inf")
           call apply_bdry (linf_scalar, k, 0, 1)
           call apply_bdry (linf_velo,   k, 0, 0)
