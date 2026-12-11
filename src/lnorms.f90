@@ -19,14 +19,15 @@ contains
     use shared_mod,     only : MATH_PI, radius, zmin, zmax
     use comm_mpi_mod,   only : sum_int, sum_real, sync_max_real, sync_min_real
     use domain_ops_mod, only : apply, apply_bdry
-    use integrate_mod,  only : integrate_tri
+    use integrate_mod,  only : integrate_tri, integrate_tri3
     
     implicit none
 
     character(len=*), intent(in) :: order
 
-    integer  :: k
-    real(dp) :: Area
+    integer                               :: k
+    real(dp)                              :: Area
+    real(dp), dimension(:,:), allocatable :: l2_sums
     
     Area = 4.0_dp*MATH_PI*radius**2
 
@@ -38,16 +39,24 @@ contains
        lnorm = 1.0e16_dp
     end select
 
+    if (order == "2") then
+       ! All layers and variables in one pass (same result as integrate_tri per layer and variable)
+       allocate (l2_sums(3, zmin:zmax))
+       call integrate_tri3 (l2_mass_fun, l2_temp_fun, l2_velo_fun, zmin, zmax, l2_sums)
+       do k = zmin, zmax
+          lnorm(S_MASS, k) = sqrt (l2_sums(1,k) / Area)
+          lnorm(S_TEMP, k) = sqrt (l2_sums(2,k) / Area)
+          lnorm(S_VELO, k) = sqrt (l2_sums(3,k) / Area)
+       end do
+       return
+    end if
+
     do k = zmin, zmax
        select case (order)
        case ("1")
           lnorm(S_MASS, k) = integrate_tri (l1_mass_fun, k) / Area
           lnorm(S_TEMP, k) = integrate_tri (l1_temp_fun, k) / Area
           lnorm(S_VELO, k) = integrate_tri (l1_velo_fun, k) / Area
-       case ("2")
-          lnorm(S_MASS, k) = sqrt (integrate_tri (l2_mass_fun, k) / Area)
-          lnorm(S_TEMP, k) = sqrt (integrate_tri (l2_temp_fun, k) / Area)
-          lnorm(S_VELO, k) = sqrt (integrate_tri (l2_velo_fun, k) / Area)
        case ("inf")
           call apply_bdry (linf_scalar, k, 0, 1)
           call apply_bdry (linf_velo,   k, 0, 0)

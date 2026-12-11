@@ -108,7 +108,18 @@ FFLAGS += -O2 -g \
               -Wno-unused-dummy-argument \
               -Wno-trampolines \
               -fbacktrace \
-              -march=native
+              -march=native \
+              -ffp-contract=off
+
+# -ffp-contract=off stops the compiler from fusing multiplies and adds.
+# Without it, results depend on inlining and loop structure, so builds of
+# equivalent source are not byte-identical.
+
+# Link-time optimization lets the compiler inline the index helpers in
+# domain.f90 into callers in other files. The link step repeats the
+# optimization flags because code generation happens there.
+FFLAGS  += -flto=auto
+LDFLAGS += -flto=auto -O2 -march=native -ffp-contract=off
 
 else
 
@@ -355,9 +366,14 @@ $(BUILD_DIR)/test.o: $(TEST_SRC)
 # =========================
 # Optional helper targets
 # =========================
+# The physics package was built with its own default flags (-std=f2003, i.e. unoptimized).
+# Optimize it without floating-point contraction, so that its arithmetic matches the
+# unoptimized build exactly.
+PHYS_F90FLAGS ?= -std=f2003 -O2 -g -march=native -ffp-contract=off
+
 phys_package:
 	$(MAKE) -C $(SRC_DIR)/physics/simple_physics/phyparam \
-		F90=$(MPIF90)
+		F90=$(MPIF90) F90FLAGS="$(PHYS_F90FLAGS)"
 
 clean:
 	rm -rf $(BUILD_DIR) \
