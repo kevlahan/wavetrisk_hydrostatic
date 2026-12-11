@@ -18,6 +18,7 @@ module multi_level_mod
   use patch_mod,       only : PATCH_SIZE
   use utils_mod,       only : zero_float
   
+  use dyn_arrays, only : Float_Array
   use domain_mod, only : Domain, Float_Field, grid, bernoulli, exner, exner_fun, ke, qe, mean_m, mean_t, sol, sol_mean, &
        horiz_flux, h_mflux, h_flux, divu, dvelo, mass, temp, velo, scalar, vort, &
        Laplacian_scalar, Laplacian_vector, dscalar, Laplacian, &
@@ -37,6 +38,10 @@ module multi_level_mod
   integer :: flux_mode = keep_969
   integer(int64), public :: flux_stats(5) = 0_int64
   public :: configure_flux_exchange
+  ! Layer-batched Laplacian pre-pass and fused flux/rot(vorticity) publication
+  logical :: batch_rhs = .false.
+  public :: configure_rhs_batch
+  type(Float_Field), allocatable, target :: layer_flux(:,:), layer_lap(:,:), layer_lapdivu(:), layer_divu(:)
 
   type :: restriction_edge
      integer :: stencil(20), center, mz, pz, mp, pp, pm, mm, mm2, pm2, pp2, mp2
@@ -65,7 +70,7 @@ contains
     type(Float_Field), intent(inout), target :: q(1:N_VARIABLE,1:zlevels), dq(1:N_VARIABLE,1:zlevels)
 
     integer :: k, l
-    logical :: flux_published
+    logical :: batched, flux_published
     real(dp) :: started
 
     started = MPI_Wtime()
@@ -81,11 +86,21 @@ contains
     ! Topology and restriction masks are fixed throughout this RHS evaluation.
     allocate(rhs_plan(size(grid),level_start:level_end))
 
+    ! The batched pre-pass computes the Laplacian terms of all layers level by level, so each
+    ! level exchanges all layers in one round. Each layer's results are swapped into the shared
+    ! fields before its trend evaluation.
+    batched = batch_rhs .and. Laplace_sclr == 2 .and. Laplace_divu == 2
+    if (batched) call laplacian_prepass (q)
+
     ! Compute each vertical level starting from surface
     do k = 1, zlevels
-       if (Laplace_divu /= 0) call cal_divu_ml (q(S_VELO,k))
-       if (Laplace_sclr == 2) call cal_Laplacian_scalars (q, k)
-       if (Laplace_divu == 2) call cal_Laplacian_divu ! requires divu
+       if (batched) then
+          call swap_layer (k)
+       else
+          if (Laplace_divu /= 0) call cal_divu_ml (q(S_VELO,k))
+          if (Laplace_sclr == 2) call cal_Laplacian_scalars (q, k)
+          if (Laplace_divu == 2) call cal_Laplacian_divu ! requires divu
+       end if
 
        ! Calculate trend on all scales, from fine to coarse
        do l = level_end, level_start, -1
@@ -160,10 +175,261 @@ contains
     end do
     horiz_flux%bdry_uptodate = .false.
     flux_published = level_start /= level_end
-    if (flux_published) call update_bdry (horiz_flux, l, 968)
-
-    if (Laplace_rotu == 2) call cal_Laplacian_vector_rot (l) ! requires vorticity
+    if (batch_rhs .and. flux_published .and. Laplace_rotu == 2) then
+       ! rot(vorticity) needs only local vorticity, so it is published with the fluxes
+       call cal_rot_vorticity (l)
+       call publish_flux_and_rotu (l)
+       call cal_rot_rot_vorticity (l)
+    else
+       if (flux_published) call update_bdry (horiz_flux, l, 968)
+       if (Laplace_rotu == 2) call cal_Laplacian_vector_rot (l) ! requires vorticity
+    end if
   end subroutine basic_operators
+
+  subroutine publish_flux_and_rotu (l)
+    ! One exchange round for the scalar fluxes (site 968) and rot(vorticity) (site 973)
+    integer, intent(in) :: l
+    type(Float_Field) :: both(3)
+    integer :: v
+
+    do v = scalars(1), scalars(2)
+       both(v-scalars(1)+1)%pos = horiz_flux(v)%pos
+       call move_alloc (horiz_flux(v)%data, both(v-scalars(1)+1)%data)
+    end do
+    both(3)%pos = Laplacian_vector(S_ROTU)%pos
+    call move_alloc (Laplacian_vector(S_ROTU)%data, both(3)%data)
+    both%bdry_uptodate = .false.
+
+    call update_bdry (both, l, 968)
+
+    do v = scalars(1), scalars(2)
+       call move_alloc (both(v-scalars(1)+1)%data, horiz_flux(v)%data)
+       horiz_flux(v)%bdry_uptodate = both(v-scalars(1)+1)%bdry_uptodate
+       horiz_flux(v)%bdry_tag      = both(v-scalars(1)+1)%bdry_tag
+    end do
+    call move_alloc (both(3)%data, Laplacian_vector(S_ROTU)%data)
+    Laplacian_vector(S_ROTU)%bdry_uptodate = both(3)%bdry_uptodate
+    Laplacian_vector(S_ROTU)%bdry_tag      = both(3)%bdry_tag
+  end subroutine publish_flux_and_rotu
+
+  subroutine configure_rhs_batch (prefer_batch)
+    ! Select the layer-batched Laplacian pre-pass and fused 968/973 exchange.
+    ! WT_RHS_BATCH overrides the default, which is original unless the caller prefers batched.
+    logical, intent(in), optional :: prefer_batch
+
+    character(16) :: mode
+    integer :: status
+
+    call get_environment_variable('WT_RHS_BATCH', mode, status=status)
+    if (status == 1) then
+       mode = 'original'
+       if (present(prefer_batch)) then
+          if (prefer_batch) mode = 'batched'
+       end if
+    else if (status /= 0) then
+       error stop 'cannot read WT_RHS_BATCH'
+    end if
+    select case (trim(mode))
+    case ('original')
+       batch_rhs = .false.
+    case ('batched')
+       batch_rhs = .true.
+    case default
+       error stop 'unknown WT_RHS_BATCH mode'
+    end select
+    if (rank == 0) write(*,'(a,a)') 'rhs batch mode: ', trim(mode)
+  end subroutine configure_rhs_batch
+
+  subroutine fit_scratch (f, template, pos)
+    ! Give scratch field f per-Domain storage of the template's size and length.
+    type(Float_Field), intent(inout) :: f
+    type(Float_Array), intent(in)    :: template(:)
+    integer,           intent(in)    :: pos
+    integer :: d, n
+
+    if (.not. allocated(f%data)) then
+       allocate (f%data(size(template)))
+       f%pos = pos
+    end if
+    f%bdry_uptodate = .false.
+    do d = 1, size(template)
+       n = size(template(d)%elts)
+       if (allocated(f%data(d)%elts)) then
+          if (size(f%data(d)%elts) /= n) deallocate (f%data(d)%elts)
+       end if
+       if (.not. allocated(f%data(d)%elts)) then
+          allocate (f%data(d)%elts(n))
+          f%data(d)%elts = 0.0_dp
+       end if
+       f%data(d)%length = template(d)%length
+    end do
+  end subroutine fit_scratch
+
+  subroutine fit_layer_scratch
+    integer :: d, k, v
+    type(Float_Array), allocatable :: divu_template(:)
+
+    if (.not. allocated(layer_flux)) &
+         allocate (layer_flux(scalars(1):scalars(2),zlevels), layer_lap(scalars(1):scalars(2),zlevels), &
+         layer_lapdivu(zlevels), layer_divu(zlevels))
+    allocate (divu_template(size(grid)))
+    do d = 1, size(grid)
+       allocate (divu_template(d)%elts(size(grid(d)%divu%elts)))
+       divu_template(d)%length = grid(d)%divu%length
+    end do
+    do k = 1, zlevels
+       do v = scalars(1), scalars(2)
+          call fit_scratch (layer_flux(v,k), horiz_flux(v)%data,       horiz_flux(v)%pos)
+          call fit_scratch (layer_lap(v,k),  Laplacian_scalar(v)%data, Laplacian_scalar(v)%pos)
+       end do
+       call fit_scratch (layer_lapdivu(k), Laplacian_vector(S_DIVU)%data, Laplacian_vector(S_DIVU)%pos)
+       call fit_scratch (layer_divu(k),    divu_template,                 AT_NODE)
+    end do
+  end subroutine fit_layer_scratch
+
+  subroutine swap_array (a, b)
+    type(Float_Array), intent(inout) :: a, b
+    real(dp), allocatable :: t(:)
+    integer :: n
+
+    call move_alloc (a%elts, t)
+    call move_alloc (b%elts, a%elts)
+    call move_alloc (t, b%elts)
+    n = a%length; a%length = b%length; b%length = n
+  end subroutine swap_array
+
+  subroutine swap_layer (k)
+    ! Install layer k's pre-pass results in the shared fields used by the trend evaluation
+    integer, intent(in) :: k
+    integer :: d, v
+
+    do d = 1, size(grid)
+       do v = scalars(1), scalars(2)
+          call swap_array (horiz_flux(v)%data(d),       layer_flux(v,k)%data(d))
+          call swap_array (Laplacian_scalar(v)%data(d), layer_lap(v,k)%data(d))
+       end do
+       call swap_array (Laplacian_vector(S_DIVU)%data(d), layer_lapdivu(k)%data(d))
+       call swap_array (grid(d)%divu,                     layer_divu(k)%data(d))
+    end do
+    horiz_flux%bdry_uptodate = .false.
+    Laplacian_scalar%bdry_uptodate = .false.
+    Laplacian_vector(S_DIVU)%bdry_uptodate = .false.
+  end subroutine swap_layer
+
+  subroutine laplacian_prepass (q)
+    ! cal_divu_ml, cal_Laplacian_scalars and cal_Laplacian_divu for all layers. Each chain keeps
+    ! its native per-layer order of operations and storage; only the exchanges are batched.
+    type(Float_Field), target, intent(inout) :: q(1:N_VARIABLE,1:zlevels)
+    integer :: d, j, k, l, v
+
+    call fit_layer_scratch
+
+    ! Divergence of velocity
+    do l = level_end, level_start, -1
+       do k = 1, zlevels
+          do d = 1, size(grid)
+             h_flux => layer_flux(S_MASS,k)%data(d)%elts
+             velo   => q(S_VELO,k)%data(d)%elts
+             do j = 1, grid(d)%lev(l)%length
+                call step1 (dom=grid(d), p=grid(d)%lev(l)%elts(j), itype=5)
+             end do
+             nullify (velo)
+             if (l < level_end) then
+                dscalar => layer_divu(k)%data(d)%elts
+                call cpt_or_restr_flux (grid(d), l)
+                nullify (dscalar)
+             end if
+             nullify (h_flux)
+          end do
+       end do
+       layer_flux(S_MASS,:)%bdry_uptodate = .false.
+       call update_bdry (layer_flux(S_MASS,:), l, 977)
+       do k = 1, zlevels
+          do d = 1, size(grid)
+             dscalar => layer_divu(k)%data(d)%elts
+             h_flux  => layer_flux(S_MASS,k)%data(d)%elts
+             do j = 1, grid(d)%lev(l)%length
+                call apply_onescale_to_patch (cal_div, grid(d), grid(d)%lev(l)%elts(j), z_null, 0, 1)
+             end do
+             nullify (dscalar, h_flux)
+          end do
+       end do
+    end do
+
+    ! Laplacian of scalars
+    do l = level_end, level_start, -1
+       do k = 1, zlevels
+          do d = 1, size(grid)
+             do v = scalars(1), scalars(2)
+                scalar => q(v,k)%data(d)%elts
+                h_flux => layer_flux(v,k)%data(d)%elts
+                do j = 1, grid(d)%lev(l)%length
+                   call step1 (dom=grid(d), p=grid(d)%lev(l)%elts(j), itype=1)
+                end do
+                nullify (scalar, h_flux)
+             end do
+             if (l < level_end) then
+                do v = scalars(1), scalars(2)
+                   dscalar => layer_lap(v,k)%data(d)%elts
+                   h_flux  => layer_flux(v,k)%data(d)%elts
+                   call cpt_or_restr_flux (grid(d), l)
+                   nullify (dscalar, h_flux)
+                end do
+             end if
+          end do
+       end do
+       layer_flux%bdry_uptodate = .false.
+       call update_bdry (layer_flux, l, 971)
+       do k = 1, zlevels
+          do d = 1, size(grid)
+             do v = scalars(1), scalars(2)
+                dscalar => layer_lap(v,k)%data(d)%elts
+                h_flux  => layer_flux(v,k)%data(d)%elts
+                do j = 1, grid(d)%lev(l)%length
+                   call apply_onescale_to_patch (cal_div, grid(d), grid(d)%lev(l)%elts(j), z_null, 0, 1)
+                end do
+                nullify (dscalar, h_flux)
+             end do
+          end do
+       end do
+       layer_lap%bdry_uptodate = .false.
+       call update_bdry (layer_lap, l, 972)
+    end do
+
+    ! Laplacian of divergence
+    do l = level_end, level_start, -1
+       do k = 1, zlevels
+          do d = 1, size(grid)
+             scalar => layer_divu(k)%data(d)%elts
+             h_flux => layer_flux(S_MASS,k)%data(d)%elts
+             do j = 1, grid(d)%lev(l)%length
+                call step1 (dom=grid(d), p=grid(d)%lev(l)%elts(j), itype=1)
+             end do
+             nullify (scalar, h_flux)
+             if (l < level_end) then
+                dscalar => layer_lapdivu(k)%data(d)%elts
+                h_flux  => layer_flux(S_MASS,k)%data(d)%elts
+                call cpt_or_restr_flux (grid(d), l)
+                nullify (dscalar, h_flux)
+             end if
+          end do
+       end do
+       layer_flux(S_MASS,:)%bdry_uptodate = .false.
+       call update_bdry (layer_flux(S_MASS,:), l, 974)
+       do k = 1, zlevels
+          do d = 1, size(grid)
+             dscalar => layer_lapdivu(k)%data(d)%elts
+             h_flux  => layer_flux(S_MASS,k)%data(d)%elts
+             do j = 1, grid(d)%lev(l)%length
+                call apply_onescale_to_patch (cal_div, grid(d), grid(d)%lev(l)%elts(j), z_null, 0, 1)
+             end do
+             nullify (dscalar, h_flux)
+          end do
+       end do
+       layer_lapdivu%bdry_uptodate = .false.
+       call update_bdry (layer_lapdivu, l, 975)
+    end do
+  end subroutine laplacian_prepass
 
   
   subroutine cal_scalar_trend (q, dq, k, l, flux_published)
@@ -419,7 +685,14 @@ contains
     implicit none
     
     integer, intent(in) :: l
-    
+
+    call cal_rot_vorticity (l)
+    call update_bdry (Laplacian_vector(S_ROTU), l, 973)
+    call cal_rot_rot_vorticity (l)
+  end subroutine cal_Laplacian_vector_rot
+
+  subroutine cal_rot_vorticity (l)
+    integer, intent(in) :: l
     integer :: d, j
 
     ! Compute rot(vorticity)
@@ -432,8 +705,12 @@ contains
        nullify (vort, Laplacian)
     end do
     Laplacian_vector(S_ROTU)%bdry_uptodate = .false.
-    call update_bdry (Laplacian_vector(S_ROTU), l, 973)
-        
+  end subroutine cal_rot_vorticity
+
+  subroutine cal_rot_rot_vorticity (l)
+    integer, intent(in) :: l
+    integer :: d, j
+
     ! Compute rot(rot(vorticity)) using previous result for rot(vorticity)
     !!! grid(d)%vort is now rot(rot(vorticity)), not vorticity !!!
     do d = 1, size(grid)
@@ -445,7 +722,7 @@ contains
        call apply_to_penta_d (post_vort, grid(d), l, z_null)
        nullify (velo, vort)
     end do
-  end subroutine cal_Laplacian_vector_rot
+  end subroutine cal_rot_rot_vorticity
 
   
   subroutine cal_Laplacian_divu
