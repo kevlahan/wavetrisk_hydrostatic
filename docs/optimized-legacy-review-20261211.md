@@ -493,6 +493,29 @@ Legacy was `main` at `3dac99199`, unchanged since the first comparison. Optimize
 
 Against the first comparison (57524/57525: 332.70 / 339.88 and 191.29 / 206.01 ms optimized), the optimized step is 13.5 / 14.1 ms faster at 0.025 and 11.0 / 10.6 ms faster at 0.05. This matches the optimized Simple Physics build and the single-pass threshold norm, given the variation between allocations.
 
+## Final review for remaining targets above 5 ms
+
+The review covered every source file in the regular-timestep path against the 0.025 phase profile (job 57575, adjusted for the kept threshold change), Codex's replays and the current source. Files outside that path for the climate case were excluded: checkpoint and VTK I/O, initialization, coarse grid, topography, `lin_solve` and `barotropic_2d` (drake's elliptic solver), and `vert_diffusion`. Values are ms per step on the endpoint rank, steps 21–30 / 31–40.
+
+| Area | Current cost | Evidence on what is recoverable | Verdict |
+|---|---:|---|---|
+| RHS (`multi_level`, `ops`, `diagnostics`) | 166–182 | Exchanges are batched over layers and the restriction cache is in place. `step1` already uses hand-indexed loops. Codex's replay at 0.025 gave at most 8 ms for a 25% cut of any single kernel and 13 ms for all Laplacians jointly. No repeated computation was found: `cal_surf_press` and the pressure integration change with every RHS. | No pilot without a new mechanism (see traversal below) |
+| RK transforms (`wavelet`, `adapt`) | 41–55 exchange, 5–13 compute | Exchange time is mostly waiting for the RHS imbalance. Eliding 802 is worth about 2 ms (Codex). | No pilot |
+| Post-adaptation inverse | 10–13 | Compute 1–3. | No pilot |
+| Simple Physics (`physics_simple`) | 4–9, mean 12–14, max 25–27 | Imbalance appears as 10–15 ms of waiting in the soil transform's 904 exchange. A fivefold package speedup would be needed for 5% (Codex), and work sharing modelled negative. | No byte-identical pilot; see the numerical note below |
+| Threshold setting (`lnorms`, `integrate`) | about 12–18 after the kept change | Remaining: the traversal and 90 Allreduces. | Done |
+| Refinement (`refine_patch`, `mask`) | 10–13 | Halving local work saves 3.5 ms; perfect balance at zero redistribution cost saves 6.6 ms (Codex). | Parked |
+| Masks, compression, update | 4–5 | Small. | No pilot |
+| Minimum mass and remap (`main`, `remap`) | 7–13 | One column loop and one Allreduce per step; local remap work is at most 1.7 ms per step on average (Codex). The rest is waiting. | No pilot |
+| Communication (`comm_mpi`, `comm`) | inside the above | Audited; layer batching done; mask Alltoallv preparation 0.1 ms. | No pilot |
+| Index helpers (`domain`) | — | At most 12 ms even if removed for free on the LTO build (Codex attribution). | Parked |
+
+**One open lead: per-node indirect calls in the traversal (`domain_ops`).** Every `apply_*` traversal calls its per-node routine through a procedure argument. In the optimized binary, `apply_onescale_to_patch` still makes an indirect call (`callq *%r13`) for each node, so the per-node routines are never inlined into the loops. Only `step1` avoids this with its own loop. A heavy rank makes an estimated 10–20 million such calls per step, so the overhead could be several ms or more. It has not been measured, and the attributions above do not price it. The cheapest test is a single compiler flag, `-fipa-cp-clone`, which lets GCC specialize the traversals for each constant routine. It is one of the passes `-O3` enables, so it needs the user's agreement. Without contraction or fast-math it should not change floating-point results, and the identity checks would verify that. Rewriting the hottest traversals as dedicated loops is the flag-free alternative, at much greater cost.
+
+**Decision (user, 11 December 2026): do not test `-fipa-cp-clone`.** The lead stays parked, unmeasured. Reopen it with a measurement of per-node call overhead, or a flag-free rewrite of the hottest traversals, if further single-rank speed is needed.
+
+**Numerical note, not an optimization: Simple Physics at fine levels.** `physics_simple_step` updates every node on every level, but nothing recomputes wavelets afterwards. The post-adaptation `inverse_wavelet_transform` then rebuilds levels above J5, except FROZEN nodes, from the J5 values plus wavelets computed before physics. Fine-level physics therefore reaches the solution only through the threshold norms, which `cal_lnorm` computes before the inverse. The Held–Suarez path differs: `Euler` calls `WT_after_step` after the physics trend. Adding a transform after Simple Physics, or skipping fine-level physics, would each change results, so this needs the model owner's judgement rather than a byte-identical change.
+
 ### Parked, unchanged
 
 The following stay closed unless new evidence meets their reopening conditions:
