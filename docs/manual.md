@@ -1,6 +1,6 @@
-# WAVETRISK 2.5 
+# WAVETRISK 2.6
 ## Users manual and code description
-2026-08-10
+2026-12-11
 
 **Nicholas Kevlahan** 															 
 
@@ -35,6 +35,15 @@ There are two basic sub-models:
 * Dubos, T & Kevlahan, NK-R 2013 A conservative adaptive wavelet method for the shallow-water equations on staggered grids.  *Q J R Meteorol Soc* **139**, 1997-2020 [doi:10.1002/qj.2097](http:doi.org/10.1002/qj.2097).
 
 ### Version history
+##### WAVETRISK 2.6
+Faster regular timestep for the native domain solver, with byte-identical results (see `docs/wavetrisk-2.6-notes.md` and [Section 2.2](#markdown-header-22-optimization)). At 160 MPI tasks the adaptive J5–J7 `climate` case with Simple Physics and 30 layers runs 2.0× faster at tolerance 0.025 and 2.3× faster at 0.05.
+
+- Boundary exchange routes are cached between grid adaptations instead of being recomputed for every exchange.
+- RHS boundary exchanges are made for all vertical layers at once, so each grid level needs one communication round rather than one per layer, and the repeated exchange of the scalar fluxes is removed.
+- The parent velocity source is computed in a single sweep, and flux restriction indices are computed once per RHS evaluation.
+- The L2 norms used to set the adaptive thresholds are computed in one pass over all layers and variables (new routine `integrate_tri3`).
+- The optimized solver paths are selected by `configure_solver_paths` for the configuration they have been qualified on (J5–J7 with all horizontal Laplacians of order 2); other configurations use the original paths.
+- Release builds use link-time optimization and disable floating-point contraction (`-ffp-contract=off`), so that results do not depend on how the compiler inlines code. The Simple Physics package is now compiled with optimization.
 ##### WAVETRISK 2.5
 The adaptive checkpoint implementation was significantly revised to improve scalability, robustness, and storage efficiency.
 
@@ -83,7 +92,7 @@ Consolidated common communication interfaces by reusing shared abstract interfac
 ##### WAVETRISK 1.0
 - 2D shallow water equations on the sphere. 
 - Implemented in `fortran 2003` and parallelized using `mpi`.  
-- Hybrid tree-patch data structure where the patch size is can be chosen to optimize performance (`4x4` is typical).
+- Hybrid tree-patch data structure where the patch size can be chosen to optimize performance (`4x4` is typical).
 - Includes load balancing at each checkpoint write.
 
 ##### WAVETRISK 0.1
@@ -93,7 +102,7 @@ Consolidated common communication interfaces by reusing shared abstract interfac
 [1. Standard test cases](#markdown-header-1-standard-test-cases)
 >[1.1 climate](#markdown-header-11-climate)   
 >[1.2 DCMIP2008c5](#markdown-header-12-dcmip2008c5)  
->[1.3 DCMIP1012c4](#markdown-header-13-dcmip1012c4)  
+>[1.3 DCMIP2012c4](#markdown-header-13-dcmip2012c4)  
 >[1.4 drake](#markdown-header-14-drake)  
 >[1.5 flat projection data](#markdown-header-15-flat-projection-data)     
 >[1.6 jet](#markdown-header-16-jet)  
@@ -175,15 +184,15 @@ Climate simulation for global atmosphere using Held and Suarez (1994) or Simple 
 <a id="markdown-header-12-dcmip2008c5"></a>
 ### 1.2 DCMIP2008c5  
 DCMIP 2008 test case 5: mountain-induced Rossby wave
-<a id="markdown-header-13-dcmip1012c4"></a>
-### 1.3 DCMIP1012c4  
+<a id="markdown-header-13-dcmip2012c4"></a>
+### 1.3 DCMIP2012c4  
 DCMIP 2012 test case 4: baroclinic instability (Jablonowski and Williamson 2006, QJR Meteorol Soc 2006, 132, 2943–2975).
 <a id="markdown-header-14-drake"></a>
 ### 1.4 drake 
 Simplified Drake passage test case on a small planet (inspired by [Ferreira, Marshall and Rose (2011)](https://doi.org/10.1175/2010JCLI3580.1). Used to investigate western boundary current generated turbulence ([Kevlahan and Poulin 2022](http:doi.org/10.1175/JPO-D-21-0318.1)). 
 <a id="markdown-header-15-flat-projection-data"></a>
 ### 1.5 flat projection data   
-Post-processing of checkpoint data to calculate flat projection to longitude-latitude grid and compute various diagnostics and statistics. Deprecated in favour of python scripts processing vtk data files.
+No longer included. Use the python scripts that process the vtk data files instead (see [Section 4.2](#markdown-header-42-data-analysis-of-vtk-files-using-python-scripts)).
 <a id="markdown-header-16-jet"></a>
 ### 1.6 jet  
 Baroclinic jet test case based on the beta plane configuration in Soufflet et al (Ocean Modelling 98, 36-50, 2016). Used in [Kevlahan and Lemarié (2022)](http:doi.org/10.5194/gmd-15-6521-2022).   
@@ -212,7 +221,7 @@ The compile options and their default values are given at the start of the `Make
 
 The standard compiler is `gfortran`. 
 
-`netcdf`, `lapack` and `mpi` are also required (e.g. `openmpi` or `mpich`). `fftw` is required for the analysis test case `spherical_harmonics`.
+`netcdf`, `lapack` and `mpi` are also required (e.g. `openmpi`, `mpich` or `mvapich`). `fftw` is required for the analysis test case `spherical_harmonics`. At run time `zstd` is required for checkpoints and GNU tar (`gtar`) for the compressed vtk archives (`pigz` is used for parallel compression if it is available).
 
 <a id="markdown-header-21-load-balancing"></a>
 ### 2.1 Load balancing   
@@ -220,7 +229,16 @@ WAVETRISK automatically rebalances the computational load statically at each che
 
 <a id="markdown-header-22-optimization"></a>
 ### 2.2 Optimization  
-Default is optimized, with `OPTIM=2` and `arch=native`.  There are two debug options: `DEBUG=check` provides extensive debugging checks on generic machines. `DEBUG=asan` includes `-fsanitize=address`, which is adss an Address Sanitizer to catch runtime memory errors like out-of-bounds array access, stack/heap overflows, and use-after-free bugs with detailed reports and line numbers.
+The default, `DEBUG=false`, is an optimized release build: `-O2 -g -march=native -ffp-contract=off` with link-time optimization (`-flto=auto`) at compile and link. There are two debug options: `DEBUG=check` provides extensive debugging checks on generic machines. `DEBUG=asan` includes `-fsanitize=address`, which adds an Address Sanitizer to catch runtime memory errors like out-of-bounds array access, stack/heap overflows, and use-after-free bugs with detailed reports and line numbers.
+
+`-ffp-contract=off` stops the compiler from fusing multiplies and adds. With fusion, results depend on inlining and loop structure, so equivalent code compiled differently would not give byte-identical results. Avoid `-O3`, which has caused incorrect results and crashes in WAVETRISK.
+
+The Simple Physics package is compiled with `PHYS_F90FLAGS` (default `-std=f2003 -O2 -g -march=native -ffp-contract=off`). Test cases that use it (`climate` and `spherical_harmonics`) build it automatically before the main program, and `make clean` removes it. Because the library is rebuilt only when its sources change, do `make clean` after changing `PHYS_F90FLAGS`.
+
+**Optimized solver paths.** The subroutine `configure_solver_paths` (module `multi_level_mod`) selects faster versions of the boundary exchange and of the RHS (trend) computation. These give byte-identical results and are switched on only for the configuration on which this has been checked: `min_level = 5`, `max_level = 7` and `Laplace_sclr = Laplace_divu = Laplace_rotu = 2`. In other configurations the original paths are used. The `climate` test case calls `configure_solver_paths` before `initialize` and prints `Optimized solver paths: on` (or `off`). Other test cases do not call it and always use the original paths. With the optimized paths:
+- boundary exchange routes are cached and reused until the communication structure changes after grid adaptation;
+- the horizontal diffusion pre-pass and the fine-to-coarse level loop of `trend_ml` are evaluated for all vertical layers together, so that each level exchanges the data of all layers in one round (the arithmetic for each layer is unchanged);
+- the parent velocity source is computed in a single sweep.
 
 <a id="markdown-header-23-coarsest-grid"></a>
 ### 2.3 Coarsest grid  
@@ -276,7 +294,7 @@ Initial steps (using test case climate as an example).
 </code>
 </pre>
 
-The optimized grids are provided in compressed format in `data/grids.xz`.
+The optimized grids are provided in compressed format in `data/grids.tar.xz`.
 
 4. Copy input parameters file and edit as appropriate:
 <pre>
@@ -313,10 +331,10 @@ Data is written for post processing in `.vtk` format by the routine `io_vtk_mod/
 
 <a id="markdown-header-33-Running-a-test-case"></a>
 ### 3.3 Running a test case
-1. To run test case climate with input file `climate.in` on a local machine with shared memory 160 cores
+1. To run test case climate with input file `test_case.in` on a local machine with shared memory 160 cores
 <pre>
 <code>
-    mpirun -n 160 ./climate HS.in
+    mpirun -n 160 ./climate test_case.in
 </code>
 </pre>
 Example slurm script for an mpi job (save in a file, such as up_job.sh):   
@@ -329,10 +347,10 @@ Example slurm script for an mpi job (save in a file, such as up_job.sh):
 #SBATCH --time=30-00:00                                                                                                            
 #SBATCH --output=climate-%j.out                                                 
 module purge; module load gcc mpich netlib-lapack netcdf-fortran
-srun ./climateJ5 climate.in
+srun ./climate test_case.in
 </code>
 </pre>
-Submit using `sbatch up_job.sh` (where `up_sh.sh` is the name of the slurm script file)   
+Submit using `sbatch up_job.sh` (where `up_job.sh` is the name of the slurm script file)   
 
 <a id="markdown-header-4-post-processing"></a>
 ## 4. Post-processing  
@@ -340,7 +358,7 @@ Submit using `sbatch up_job.sh` (where `up_sh.sh` is the name of the slurm scrip
 ### 4.1 Viewing spherical data with paraview  
 WAVETRISK saves prognostic variables and some diagnostic variables for each vertical layer on a single triangular cell adaptive grid in *.vtk format. For each data export, vtk files for all layers are compressed into a single `*.vtk.tgz` file. Once uncompressed the vtk data for each layer can be viewed directly in `(x,y,z)` coordinates on paraview as a spherical shell. 
 
-See ~/post/paraview/paraview_notes for tips for visualizing data and making movies using [paraview.org](https://paraview.org).
+See [Section 8](#markdown-header-8-paraview-visualization) for tips for visualizing data and making movies using [paraview.org](https://paraview.org).
 <a id="markdown-header-42-data-analysis-of-vtk-files-using-python-scripts"></a>
 ### 4.2 Data analysis of vtk files using python scripts 
 In addition to visualization of the spherical data, vtk files are used for data analysis, either using the built-in paraview filters, or by using python code. Some python codes are included in `~/post/paraview`:  
@@ -414,7 +432,21 @@ In addition to visualization of the spherical data, vtk files are used for data 
     statistics.py   : Taking the difference of two data sets in paraview using the python shell.
 </code>   
 </pre>
-More information about the python codes, including input variables and output, is in included in each script.  
+Other scripts in `~/post/paraview`:
+<pre>
+<code>
+    xyz2lonlat_layers.py          : xyz2lonlat for all layers of a *.vtk.tgz archive (serial or mpi).
+    lonlat_to_pressure_level.py   : Time-averaged lon-lat fields interpolated to a pressure level.
+    native_zonal_statistics.py    : Zonal climatologies computed directly from the spherical triangular layers.
+    plot_zonal_statistics.py      : Plots pooled zonal statistics from a vti file or statistics archive.
+    average_vti_vtp_vtk_data.py   : Averages all .vtk, .vti or .vtp files in a directory.
+    diff_vti_vtp_vtk_data.py      : Difference of two .vtk, .vti or .vtp data sets.
+    integrate_vti_vert.py         : Vertical integration of .vti data.
+    vtp2vti.py                    : Converts .vtp data to .vti image data.
+    count_triangles.py            : Counts the triangular cells in *.vtk.tgz archives.
+</code>
+</pre>
+More information about the python codes, including input variables and output, is included in each script.  
 
 The `matlab` script `post/matlab/plot_vertical_profile.m` plots vertical profiles of diagnostic variables averaged over the sphere using the `.csv` file generated by `lonlat_to_3D.py`.
 
@@ -432,7 +464,7 @@ An example matlab m-file `spherical_harmonic_analysis.m` is also provided for vi
  
 <a id="markdown-header-5-atmosphere-model-specifics"></a>
 ## 5. Atmosphere model specifics
-The default time integrator is `RK4` and the default adjustment is set to `cfl_num = 0.95`. If `adapt_dt = .true.` the time step is determined based on the smallest value over the grid of `cfl_num * dx / (1/A sum_e(F_e))` w `A` is the hexagon (or pentagon) cell area and `F_e = (|u| + c_s) l_e` is the flux through cell edges, u is the velocity and c_s is the local acoustic wave speed.
+The default time integrator is `RK4` and the default safety factor is `cfl_safety = 0.9`. If `adapt_dt = .true.` the time step is determined based on the smallest value over the grid of `cfl_safety * dx / (1/A sum_e(F_e))` w `A` is the hexagon (or pentagon) cell area and `F_e = (|u| + c_s) l_e` is the flux through cell edges, u is the velocity and c_s is the local acoustic wave speed.
 <a id="markdown-header-51-physics-models-for-the-atmosphere"></a>
 ### 5.1 Physics models for the atmosphere
 Physics submodels for the atmosphere (e.g. turbulent vertical diffusion of temperature and momentum, seasons, orbit, radiation, convection ) are defined in the directory `~/wavetrisk_hydrostatic/src/physics`.  The atmosphere physics model is turned by including the following line in the test case (see [Section 1.1](#markdown-header-11-climate)):
@@ -441,7 +473,7 @@ Physics submodels for the atmosphere (e.g. turbulent vertical diffusion of tempe
     physics_model = .true.
 </code>
 </pre>
-which adds an implicit Euler physics time step. There are currently two atmosphere physics models included: `physics/physics_Held_Suarez.f90` (a basic relaxation model defined by Held & Suarez 1995) and `physics/physics_simple.f90` (Hourdin 1992's simple dry physics model). These models are selected using
+which adds an implicit Euler physics time step. There are currently two atmosphere physics models included: `physics/physics_Held_Suarez.f90` (a basic relaxation model defined by Held & Suarez 1994) and `physics/physics_simple.f90` (Hourdin 1993's simple dry physics model). These models are selected using
 <pre>
 <code>
     physics_type = "Simple"   or
@@ -502,7 +534,7 @@ The `netcdf` library in `~/wavetrisk_hydrostatic/Makefile` must also be set.
 An example base NCAR topography file for a 3 km resolution cubed sphere is provided in 
 <pre>
 <code>
-   ~/wavetrisk_hydrostatic/data/NCAR_topo/gmted2010_bedmachine-ncube0540-220518.tgz
+   ~/wavetrisk_hydrostatic/data/gmted2010_bedmachine-ncube0540-220518.nc.tar.gz
 </code>
 </pre>
 It is helpful to add symbolic links to the required data files and executables:
@@ -617,9 +649,9 @@ The data structure on each domain `d` is selected as `grid(d)` or `dom=grid(d)`,
 </code>
 </pre>
 
-The domains are the basic unit of parallelization, and domains are distributed over cores for load balancing. See Sections [2.2](#markdown-header-24-coarsest-grid) and [2.4](#markdown-header-24-coarsest-grid) for details of how the mpi parallelization uses the domain and patch hybrid data structure. 
+The domains are the basic unit of parallelization, and domains are distributed over cores for load balancing. See [Section 2.3](#markdown-header-23-coarsest-grid) for details of how the mpi parallelization uses the domain and patch hybrid data structure. 
 
-If <code>optmize_grid = NONE</code> the coarsest grid is just the grid produced by bisecting the icosahedron the `MIN_LEVEL` times. The size of patches is PATCH_LEVEL (e.g. if <code>PATCH_LEVEL = 2</code> then the patches are `4x4`).  The larger <code>PATCH_LEVEL</code> is the fewer levels of tree structure must be 
+If <code>optimize_grid = NO_OPTIM</code> the coarsest grid is just the grid produced by bisecting the icosahedron the `MIN_LEVEL` times. The size of patches is PATCH_LEVEL (e.g. if <code>PATCH_LEVEL = 2</code> then the patches are `4x4`).  The larger <code>PATCH_LEVEL</code> is the fewer levels of tree structure must be 
 traversed before reaching a uniform grid (which will in general contain inactive nodes).  Each computation patch element is made up of one node for scalars and three edges for vectors
 <code>U, V, W</code> (see also [Section 7.7](#markdown-header-77-grid-elements)).
 <a id="markdown-header-76-basic-grid-data-types"></a>
@@ -806,7 +838,7 @@ This means that some operations on the entire grid could produce intermediate ov
 ### 7.11 Diagnostic variables
 Diagnostic variables are derived from the prognostic variables defined in [Section 7.1](#markdown-header-71-prognostic-variables). Diagnostic variables (or quantities) include temperature, zonal velocity, meridional velocity, `OMEGA` (vertical velocity `D_t P = OMEGA [Pa/s]`), vorticity, eddy kinetic energy, eddy momentum flux. Many of these diagnostics are computed in provided routines (e.g. in the data saving routines `write_tri`, or dedicated routines such as `omega_velocity`). Routines for test case specific diagnostic variables are usually provided in the file `test_case_module.f90` for that test case. You can also compute diagnostic quantities from vtk files during post-processing in paraview, python, or matlab (see [Section 4](#markdown-header-4-post-processing)).
 
-For computing quantities integrated over the entire adapted grid, you should use `integrate_tri` (`fun, zlev`), which integrates the function defined by the routine fun over the entire adaptive triangular grid at vertical level `zlev`.  The routine integrate_hex (`fun, zlev, level`) integrates fun on the grid defined at scale level and vertical level `zlev`.  Note that the triangular cells are not overlapping, but the hexagonal cells overlap between levels.  To compute over a portion of the grid, modify fun by including the appropriate mask.
+For computing quantities integrated over the entire adapted grid, you should use `integrate_tri` (`fun, zlev`), which integrates the function defined by the routine fun over the entire adaptive triangular grid at vertical level `zlev`. `integrate_tri3` (`fun1, fun2, fun3, zlo, zhi, vals`) integrates three functions on all layers `zlo` to `zhi` in one pass, with the same result as calling `integrate_tri` for each; the functions must depend only on the node value (as for the L2 norms used to set the adaptive thresholds).  The routine integrate_hex (`fun, zlev, level`) integrates fun on the grid defined at scale level and vertical level `zlev`.  Note that the triangular cells are not overlapping, but the hexagonal cells overlap between levels.  To compute over a portion of the grid, modify fun by including the appropriate mask.
 <a id="markdown-header-712-horizontal-diffusion"></a>
 ### 7.12 Horizontal diffusion
 Although WAVETRISK is stable without horizontal diffusion when run non-adaptively, horizontal diffusion of the prognostic variables is required for adaptive runs for both atmosphere and ocean modes.  It is also recommended for non-adaptive runs to remove grid scale vorticity noise.  
@@ -1022,4 +1054,4 @@ To load a saved state:
 
 <a id="markdown-header-9-VTK-data-analysis"></a>
 ## 9. VTK data analysis
-An extensive set of python codes are provided in `~/post/paraview` for performing various conversions (e.g., from `vtk` to `vti` or `vtp` format), for constructing a 3D data set from the layer data and performing statistical analysis using the `vtk` data files. For example, `xyz2lonlat.py` computes the longitude-latitude projection from the spherical data, while `xyz2lonlat_layers.py` is a parallel version to do the conversion for all layers.
+An extensive set of python codes are provided in `~/post/paraview` for performing various conversions (e.g., from `vtk` to `vti` or `vtp` format), for constructing a 3D data set from the layer data and performing statistical analysis using the `vtk` data files. For example, `xyz2lonlat.py` computes the longitude-latitude projection from the spherical data, while `xyz2lonlat_layers.py` is a parallel version to do the conversion for all layers. The scripts are listed in [Section 4.2](#markdown-header-42-data-analysis-of-vtk-files-using-python-scripts).
