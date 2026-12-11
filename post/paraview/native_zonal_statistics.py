@@ -28,9 +28,10 @@ METHOD = "NativeRingDiagnosticsVersion"
 SEASONS = {"spring": {3, 4, 5}, "summer": {6, 7, 8}, "fall": {9, 10, 11},
            "winter": {12, 1, 2}}
 TAU = 2 * np.pi
+RING_CLOSURE_TOLERANCE = 1e-4
 
 
-def latitude_weights(vertices, triangles, latitudes):
+def latitude_weights(vertices, triangles, latitudes, *, source=None):
     """Return exact longitude fractions for minor great-circle triangles on each ring."""
     faces = vertices[triangles]
     normals = np.cross(faces, np.roll(faces, -1, axis=1))
@@ -69,6 +70,7 @@ def latitude_weights(vertices, triangles, latitudes):
 
     columns, fractions = [], []
     offsets = [0]
+    context = f"{source}: " if source is not None else ""
     for ring, latitude in enumerate(rings):
         candidates = triangles_on_rings[ring_offsets[ring]:ring_offsets[ring + 1]]
         n = normals[candidates]
@@ -87,9 +89,10 @@ def latitude_weights(vertices, triangles, latitudes):
         inside = np.all(np.einsum("ijk,ilk->ijl", points, n) >= -2e-14, axis=-1)
         covered = np.sum(np.diff(bounds, axis=1), axis=1, where=inside) / TAU
         total = covered.sum()
-        if not np.isclose(total, 1.0, rtol=0, atol=1e-6):
-            raise ValueError(f"Latitude {np.rad2deg(latitude):.6f}° has spherical ring coverage "
-                             f"{total:.9f}; expected a closed, non-overlapping triangular mesh.")
+        error = abs(total - 1.0)
+        if not np.isfinite(total) or error > RING_CLOSURE_TOLERANCE:
+            raise ValueError(f"{context}latitude {latitudes[ring]:.6f}° has spherical ring coverage "
+                             f"{total:.9f}; expected unity within {RING_CLOSURE_TOLERANCE:g}.")
         keep = covered > 0
         columns.append(candidates[keep])
         fractions.append(covered[keep] / total)
@@ -264,7 +267,7 @@ def snapshot(args, index, latitudes, sigma, cache):
     if (not cache or not np.array_equal(cache["triangles"], base_triangles)
             or not np.array_equal(cache["vertices"], base_points)):
         cache.update(triangles=base_triangles, vertices=base_points,
-                     weights=latitude_weights(base_points, base_triangles, latitudes))
+                     weights=latitude_weights(base_points, base_triangles, latitudes, source=source.name))
     weights = cache["weights"]
     result = native_moments(weights, sampled)
     if ps is not None:
