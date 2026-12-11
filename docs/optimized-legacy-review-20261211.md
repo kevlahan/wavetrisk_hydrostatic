@@ -435,6 +435,53 @@ In 57568 the first control ran at 307.2 ms in steps 31–40, about 22 ms below t
 
 **Decision: parked.** The change is reverted from `claude/optimized-lto`. The patch is saved as `runs/claude-lnorm.NjWeVV/threshold-norm.patch` (SHA-256 `6fa3fa28…`). Reopen it if the bar is lowered to a few ms, or bundle it with other adaptation changes into one candidate that clears the gate.
 
+## Phase profile at tolerance 0.025 (campaign `runs/claude-profile.TFAVmA/`)
+
+A private observer build (57574) of the committed release source `69b6b64a8` added `MPI_Wtime` marks that partition each step on every rank into phases. Job 57575 ran bare (release build 57560), observer, observer, bare at 0.025 on 160 tasks. All four starts matched the reference (checkpoint `8cb42948…`). Observer cost was negligible: 320.88 / 328.07 and 322.98 / 330.57 ms observed against 321.54 / 326.05 and 323.90 / 330.60 ms bare. An earlier, abandoned profiling directory `runs/claude-profile.q1hcAz/` (jobs 57570–57573) is not used.
+
+"Endpoint rank" is the rank with the longest step, whose phases sum to the step time; "mean" is the rank mean. Values are ms per step for steps 21–30 / 31–40, as the range over the two observer starts.
+
+| Phase | Endpoint rank | Rank mean | Rank max |
+|---|---:|---:|---:|
+| RHS, 4 calls | 166–172 / 178–182 | 165 / 168–169 | 188–189 / 195 |
+| RK transforms, 4 calls: exchange 904 | 10–13 / 13 | 10 / 11 | 31 / 26–27 |
+| RK transforms: compression (exchange 901 plus zeroing) | 11–14 / 13–15 | 11 / 11 | 23 / 23 |
+| RK transforms: inverse entry exchanges 802/803 | 8–9 / 8–10 | 8 / 8 | 19–20 / 20 |
+| RK transforms: inverse level exchanges | 15–19 / 7–14 | 20 / 20–21 | 42 / 44 |
+| RK transforms: local compute (restrict, forward, inverse) | 11–13 / 5–8 | 18 / 21 | — |
+| Simple Physics | 8–9 / 4–6 | 12 / 14 | 25–26 / 26–27 |
+| Soil transform (mostly exchange 904 after physics) | 24 / 29–31 | 20 / 18–19 | 37 / 37–38 |
+| Adaptation: thresholds | 17–20 / 21–23 | 16 / 16 | 31 / 26–28 |
+| Adaptation: refine and post-refine | 13 / 10 | 12–13 / 10 | 13 / 10 |
+| Adaptation: masks, compression, update | 4–5 / 4–5 | 5–6 / 6 | — |
+| Post-adaptation inverse: 802/803 | 4–5 / 4–5 | 5 / 5 | 8 / 8–9 |
+| Post-adaptation inverse: local compute | 3 / 1–2 | 4 / 5 | 9 / 9 |
+| Post-adaptation inverse: level exchanges | 3–5 / 2–4 | 5 / 5 | 12 / 12 |
+| Minimum mass and remap | 7–10 / 13 | 6 / 5 | 19 / 18–19 |
+
+**Transforms and post-adaptation inverse.** Together they occupy about 60–70 ms of the endpoint rank's step, but local computation is only 11–13 / 5–8 ms in the RK transforms and 1–3 ms in the post-adaptation inverse. The rest is exchange time: 904, 901, 802/803 and the level-by-level start/finish pairs. Much of it is waiting for ranks delayed by the RHS and physics imbalance (rank max several times the mean). A 50% cut of all transform computation would be worth at most 3–7 ms before any of it is absorbed by waits, and Codex's replay at 0.05 found that eliding 802 saves 2.5 / 1.9 ms because the wait moves to the next dependency. **No transform or post-inverse pilot is proposed.**
+
+**Soil transform.** Its 18–31 ms is almost entirely its first exchange (904), the first synchronization after Simple Physics. It measures physics load imbalance (rank max 25–27 ms against a mean of 12–14 ms), not soil work: forward and inverse computation take about 0.4 and 1.2 ms.
+
+**Threshold setting** is larger at 0.025 than Codex measured at 0.05: 17–23 ms on the endpoint rank and 16 ms on average. Beyond the 90 mask rebuilds removed by the parked patch, each of the 90 integrals evaluates its integrand four times per cell (once for each corner of the triangle pair). For velocity, that integrand (`u_mag`) gathers three edge velocities and lengths and takes a square root. This is the largest remaining lead: the parked patch combined with a single evaluation per node is a candidate that could clear 5 ms, still byte-identical by construction.
+
+### Threshold setting with per-node evaluation: kept (campaign `runs/claude-threshold-memo.v8N7B1/`)
+
+**Candidate.** The parked single-pass patch, plus a per-node cache in `fdA_tri3`. The L2 integrands depend only on the node, so each node's three values are computed once per layer and reused by every adjacent triangle pair, instead of about four times. Each integral keeps its accumulation order and scalar Allreduce, in the same sequence, so the result is byte-identical by construction.
+
+**Rule, set before any result:** byte-identical at both tolerances and on drake, and a pooled saving of at least 5 ms in both windows over two timing jobs in separate allocations (8 control and 8 candidate starts). Control is the committed release build (`69b6b64a8`, build 57560).
+
+- **Identity:** build 57576. 0.025 (job 57577) matched checkpoint `8cb42948…`. 0.05 (job 57578) matched threshold `018bf58e…` and checkpoint `9d29cb9c…`. Drake d1 (job 57579) matched all seven outputs of job 57557. All 16 timing starts were identical.
+- **Timing (control, candidate, candidate, control, candidate, control, control, candidate):**
+
+| Job | Saving, ms | First / second block of four, ms |
+|---:|---:|---|
+| 57580 | 6.88 / 5.70 | 4.58 / 3.52, 9.19 / 7.89 |
+| 57581 | 4.47 / 5.24 | 3.94 / 5.35, 4.98 / 5.13 |
+| **Pooled** | **5.67 / 5.47** (control 326.89 / 333.33, candidate 321.22 / 327.86) | |
+
+The candidate passes, narrowly. In both jobs the seventh start, a control, was the slowest control (332–335 / 339–342 ms). In 57581 the last start, a candidate, was also slow. The paired saving is about 5–6 ms, roughly 1.7%.
+
 ### Parked, unchanged
 
 The following stay closed unless new evidence meets their reopening conditions:
