@@ -1,0 +1,329 @@
+# Optimized legacy review, 11 December 2026
+
+Review of the `codex/optimized-legacy` project at `f4cedca28`. The legacy reference is current main (`3dac99199`). Main's solver, Makefile and climate tests are identical to the earlier comparison baseline `5ca6de1d8`; the four intervening commits change only `post/paraview`.
+
+## Recomputed performance on bbserv
+
+The campaign directory is `/home/kevlahan/wavetrisk-legacy-reference/runs/claude-review.XujYDf/`. Build 57496 compiled both solvers with the qualified toolchain: GCC 13.2.0, MVAPICH 4.0, netlib LAPACK 3.11.0 and NetCDF-Fortran 4.6.1. Flags were `-O2 -g -march=native -ffp-contract=off`. Simple Physics object and linked-library hashes matched the qualification manifest.
+
+| Build | Executable SHA-256 |
+|---|---|
+| Legacy | `6e447e0eba524f77b34cd777f66c5e1aa4520bd1290b996d5f9c8674aa4889a6` |
+| Optimized | `189ebbfde4782b920d1bdd9a2783477746e540dd59c46ee237af1dcb9034ce44` |
+
+Both builds used the 40-step qualification driver from Codex's strong-scaling campaign (`strong-j5-20261210.r60ptV`). The tolerance assertion was widened to accept 0.05 and 0.025, and the driver echoes the effective tolerance. The optimized driver selects `WT_BOUNDARY_CACHE=cached`, `WT_FLUX_969=candidate` and `WT_VELOCITY_SWEEP=single`. The test case was the adaptive `param_J5` J5–J7 climate case from restart 0003, with 30 layers, Simple Physics, fixed dt 103.56320214342861 s and eight remaps.
+
+Each allocation ran legacy, optimized, optimized, legacy. Each rank had one thread on a verified singleton physical core. The 160-task runs used 32 ranks per node on even CPUs 0–62 across bb01–05. The 20-task run used bb06 with interleaved sockets. Times are means over steps of the maximum elapsed step time across ranks, averaged over the two starts per build. The 20-task job 57500 partly overlapped 57498 on separate nodes.
+
+### Mean whole step (ms), steps 21–30 / 31–40
+
+| Tolerance | Tasks | Job | Legacy | Optimized | Time saved | Speedup |
+|---|---:|---:|---:|---:|---:|---:|
+| 0.05 | 160 | 57497 | 417.22 / 444.61 | 258.07 / 286.60 | 38.1% / 35.5% | 1.62× / 1.55× |
+| 0.025 | 160 | 57498 | 645.80 / 657.54 | 422.35 / 430.13 | 34.6% / 34.6% | 1.53× / 1.53× |
+| 0.025 | 20 | 57500 | 3027.84 / 3392.69 | 1976.84 / 2166.27 | 34.7% / 36.1% | 1.53× / 1.57× |
+
+| Tolerance 0.025 | Legacy | Optimized |
+|---|---:|---:|
+| 20→160 strong-scaling efficiency, T20 / (8 × T160) | 58.6% / 64.5% | 58.5% / 63.0% |
+
+At 160 tasks the two starts of each build differed by at most 5 ms. The legacy repeats at 20 differed by 45 / 97 ms. Ordinary and remap means are in each attempt's `summary.json`.
+
+### Numerical checks
+
+Within each job, all four starts produced identical canonical Domain work, rank-state stream, threshold file and compressed checkpoint, for both builds.
+
+- **0.05 at 160:** threshold and checkpoint matched the sealed reference (`018bf58e…`, `9d29cb9c…`).
+- **0.025 at 160:** checkpoint matched archived job 57434 (`8cb42948…`).
+- **0.025 at 20 vs 160:** the Domain work trajectory was identical. Thresholds and checkpoints differ between rank counts, as previously documented for reduction order.
+
+### Reading
+
+The optimized solver is about 35% faster than main on the 0.025 working case, at both 20 and 160 tasks. Strong-scaling efficiency is unchanged by the optimizations. The 0.025 speedups agree with Codex's latest controls: job 57493 measured 417.69 / 425.44 ms on the same nodes.
+
+Compared with the 57351 control (`c45e71152`, 0.05, 160 tasks: 267.42 / 300.13 ms), the restriction cache contributes about 9 / 14 ms at 0.05. At 0.025 it contributes about 35 ms (Codex job 57468).
+
+## Where the 160-task step goes at tolerance 0.025
+
+This table is from Codex job 57493, whose phase boundaries account for the observer step to within 0.06 ms.
+
+| Phase | ms per step, 21–30 / 31–40 | Share |
+|---|---:|---:|
+| Four RHS evaluations | 243.38 / 246.26 | 57% |
+| Four atmospheric RK transforms | 76.45 / 79.34 | 18% |
+| Grid adaptation | 37.07 / 36.45 | 9% |
+| Simple Physics | 35.07 / 35.74 | 8% |
+| Post-adaptation inverse | 17.72 / 17.67 | 4% |
+| RK state and scratch | 7.90 / 9.02 | 2% |
+| Soil transform | 5.70 / 5.81 | 1% |
+| Step entry/tail | 3.23 / 3.38 | 1% |
+
+At 160 tasks, 21–34% of ranks have no J7 work at this tolerance. Peak/mean local compute is about 2.0. The step therefore follows the heaviest Domain's local work plus the waits it causes.
+
+## Review findings
+
+### Strong scaling
+
+Keep the legacy strong-scaling project closed. Its losses come from giving each rank one indivisible Domain under concentrated refinement. Codex priced the available remedies with replay models and measured data-transfer costs:
+
+- whole-Domain reassignment
+- node-local helper ranks
+- persistent J7 patch ownership
+- column and patch work sharing
+
+Each fell short of its pilot threshold or slowed the step once transfers were charged. The tolerance sweep shows efficiency follows the workload: 72% / 80% at 0.0125 with no repair. `param_J5` cannot use more than 160 ranks. Scaling beyond that requires more Domains (`param_J6` is a different problem, with coarsest level 6 from the PATCH_LEVEL constraint) or the paused blocks architecture. No new evidence meets the reopening conditions recorded for those branches.
+
+### Production integration of the optimized solver
+
+These issues must be resolved before a merge proposal.
+
+1. **The optimized paths are off by default.** `WT_BOUNDARY_CACHE` defaults to `original`. The production climate driver `test/climate/climate.f90` calls neither `configure_flux_exchange` nor `configure_velocity_sweep`. Only the qualification driver selects the optimized paths. A production run on this branch gets the restriction cache, plus the boundary cache if the environment variable is set.
+2. **`configure_velocity_sweep` aborts when `WT_VELOCITY_SWEEP` is unset.** Its `single` mode also refuses anything except J5–J7 with `Laplace_divu == 2`. A production default needs a general guard, or a documented restriction with a fallback to the original sweep.
+3. **Timing counters are in the production solver.** `rhs_seconds`, `scalar_seconds` and `rhs_calls` sit in `trend_ml` and `cal_scalar_trend`, contrary to the handoff's rule that profiling code stays separate.
+4. **The restriction cache (`f4cedca28`) is sound.**
+   - It builds per-Domain, per-level index plans on first use in each RHS evaluation and releases them after the last layer.
+   - This relies on topology and restriction masks staying fixed within one RHS evaluation, as noted in the source.
+   - It preserves traversal and the RT, DG, UP write order.
+   - Its lifecycle cost is about 0.06–0.26 ms per step (job 57470).
+   - Keeping plans across RHS evaluations until the next adaptation would save at most that amount, so it is not worth pursuing now.
+
+#### Integration changes on `claude/optimized-lto`, qualified in jobs 57508–57510
+
+Not yet committed at the time of writing.
+
+1. **Production climate driver.** `test/climate/climate.f90` now calls `configure_boundary_cache`, `configure_flux_exchange` and `configure_velocity_sweep` before `initialize`. Each is given a preference that is true only in the qualified configuration (`Laplace_divu == 2`, `min_level == 5`, `max_level == 7`). Other configurations keep the original paths. `WT_BOUNDARY_CACHE`, `WT_FLUX_969` and `WT_VELOCITY_SWEEP` still override. Other test drivers are unchanged.
+2. **Velocity sweep.** `configure_velocity_sweep` no longer aborts when `WT_VELOCITY_SWEEP` is unset; it selects the original sweep. Its scope check now uses `min_level` and `max_level` instead of the current `level_start` and `level_end`. An explicit `single` request outside the qualified configuration still stops with an error.
+3. **Startup messages.** When called with a preference, the boundary and flux configuration print the selected mode on rank 0, as the velocity sweep already did.
+4. **Timing counters kept.** `rhs_calls`, `rhs_seconds` and `scalar_seconds` stay in the solver. The sealed verifier (`timing.trajectory`) requires four fields per step record, starting with the RK4 call count, and the cost is about 370 clock reads per step.
+
+**Qualification (campaign `runs/claude-integration.X3BKAN/`).**
+
+- **Build 57508:** compiled the production driver and a 40-step qualification driver. The qualification driver makes the same configuration calls in the same position.
+- **Runs 57509 and 57510:** 160 tasks with no `WT_*` variables in the environment. Both run logs reported `boundary exchange mode: cached`, `flux 969 mode: candidate` and `velocity sweep mode: single`.
+
+| Tolerance | Job | ms per step, 21–30 / 31–40 | Numerical result |
+|---|---:|---:|---|
+| 0.025 | 57509 | 390.98 / 398.34 | Byte-identical to the LTO pilot, checkpoint `8cb42948…` |
+| 0.05 | 57510 | 236.02 / 266.09 | Byte-identical to 57497 and to the sealed threshold and checkpoint (`018bf58e…`, `9d29cb9c…`) |
+
+This is also the first LTO run at tolerance 0.05. Against legacy in 57497 (417.22 / 444.61 ms), each is a single start, about 43% / 40% faster.
+
+### Why "no further targets" is premature for 160-task compute
+
+Codex judged each kernel separately against a 5% bar, using replay sensitivity. That method was well calibrated: it gave 9–10 ms for a 25% cut of the restriction routine, about 37 ms when extrapolated to full removal, and the cache measured 35–37 ms. But judging one kernel at a time misses improvements whose single mechanism acts on many kernels at once.
+
+## Proposed optimizations, in priority order
+
+### 1. Link-time optimization build
+
+- **Status:** never tested on the native solver. Compiler options do not appear in the handoff, the source audit or the blocks closeout evidence. Production builds with `-O2 -g -march=native`.
+- **Why it might help:** the index helpers `idx`, `idx2`, `ed_idx` and `id_edge` live in `src/domain.f90`. They are called per point from `ops.f90`, `multi_level.f90`, `wavelet.f90` and the climate test module. `Qperp` alone calls `idx` nine times and `get_weights` twice per evaluation. Without LTO, gfortran cannot inline across these files.
+- **Coverage:** LTO also covers the transforms and adaptation, without source changes.
+- **Upper bound:** Codex's free-removal ceilings for addressing and fixed stencil data were 20.5–21.4 ms in velocity source, gradient and diffusion, and 22.5–23.3 ms including primitive setup. LTO also reaches call overhead outside those scopes.
+- **Pilot:**
+  - Build `f4cedca28` with `-flto` added to compile and link flags, keeping the prebuilt Simple Physics objects unchanged.
+  - Optionally build a second variant with `-O3`.
+  - Run one 160-task, 0.025 allocation in counterbalanced order against the `f4cedca28` `-O2` control.
+- **Acceptance:** byte-identical results are a project requirement. The candidate must reproduce checkpoint `8cb42948…` and identical Domain, rank-state and threshold records. Floating-point contraction stays off and no fast-math flags are used, so bit identity is expected but must be shown.
+- **Stopping point:** adopt the flags if the results are byte-identical and the saving is repeated in both windows and exceeds the observed control spread of about 5 ms. A build that is not byte-identical fails; record the first differing step and field.
+- **Note:** this changes the production Makefile and needs approval to merge.
+
+#### Pilot result, jobs 57501 and 57502
+
+The campaign directory is `/home/kevlahan/wavetrisk-legacy-reference/runs/claude-lto.8TIVtM/`.
+
+- **Build 57501:** `f4cedca28` with `-ffp-contract=off -flto=auto` on every solver compile and `-flto=auto -O2 -march=native -ffp-contract=off` at link. The release Makefile's `-O2 -g -march=native` was unchanged. Simple Physics objects and linked libraries matched the qualification manifest. Executable SHA-256 `5c5a35cf2c1f870e2cf40d7c01cfcaba49b729c34d628640b766260abde0e514`.
+- **Control:** the `-O2` optimized executable from 57496 (`189ebbfd…`).
+- **Timing 57502:** 160 tasks at tolerance 0.025 on bb01–05, with the same pinning as 57498. Order was control, LTO, LTO, control, then LTO, control, control, LTO.
+
+**Numerics:** all eight starts had identical canonical Domain records, rank state, thresholds and compressed checkpoint (`8cb42948…`). The LTO build is byte-identical to the control.
+
+| Mean ms per step, steps 21–30 / 31–40 | Control | LTO | Saved | Reduction |
+|---|---:|---:|---:|---:|
+| All steps | 420.39 / 428.71 | 394.26 / 401.36 | 26.13 / 27.35 | 6.2% / 6.4% |
+| Ordinary | 417.02 / 425.87 | 391.39 / 399.12 | 25.63 / 26.74 | 6.1% / 6.3% |
+| Remap | 433.88 / 440.07 | 405.74 / 410.28 | 28.14 / 29.79 | 6.5% / 6.8% |
+
+The two counterbalanced blocks saved 26.52 / 27.53 ms and 25.74 / 27.17 ms. Every LTO start was faster than every control start in both windows. The slowest LTO start took 397.18 / 404.39 ms; the fastest control took 417.42 / 427.31 ms.
+
+The result passes the stopping rule: byte-identical, repeated in both windows, and well above the roughly 5 ms control spread. It also exceeds Codex's 5% bar. Against main at the same count and tolerance (57498), the combined optimized + LTO step is about 39% faster than legacy. That figure comes from separate allocations on the same nodes.
+
+Item 2 should now be re-priced on the LTO build, since LTO may already have captured part of the addressing cost.
+
+#### Branch qualification, jobs 57503 and 57504
+
+The LTO flags are committed as `634d8f75c` on `claude/optimized-lto`, on top of `f4cedca28`. They sit in the release block of `Makefile`: `FFLAGS += -flto=auto` and `LDFLAGS += -flto=auto -O2 -march=native`. Qualification builds also add `FFLAGS += -ffp-contract=off` and `LDFLAGS += -ffp-contract=off` through `flags.mk`.
+
+Build 57503 used the branch `Makefile` directly. Executable SHA-256 `435d6b311b872f7abb26305d3dec2647d4d1ee07d83de017e3302a99cf2c2d1a`. Run 57504 was one 160-task start at tolerance 0.025 on the pilot's placement. All four hashes were identical to the pilot (Domain `24f6866c…`, rank state `91e1caa1…`, thresholds `f5d7d554…`, checkpoint `8cb42948…`). The step took 391.68 / 400.88 ms. The campaign directory is `runs/claude-lto-qual.f3Tkmu/`.
+
+### 2. Index plans across the RHS and transform kernels
+
+- **What:** apply the restriction-cache mechanism to the remaining per-layer index recomputation.
+  - `Qperp` neighbor indices and fixed weights.
+  - The climate diffusion callback's edge addressing. It calls `id_edge` twice for the same RT/DG/UP triple.
+  - The final velocity gradient.
+  - The Laplacian loops.
+  - The inverse-transform reconstruction stencils.
+- **Size:** Codex's replay put free removal of addressing plus fixed stencil data at about 20–23 ms per step, or 5% of the cached control. Item 1 will show how much of this LTO already captures.
+- **When:** price this after item 1, using the instruction sampling from Codex's `velocity-stencil` and `primitive` campaigns on the LTO build.
+- **Decision needed:** whether the 5% bar applies to each change separately or to one mechanism applied across kernels.
+
+#### Re-pricing on the LTO build, jobs 57505–57507
+
+The campaign directory is `runs/claude-lto-stencil.l8s68j/`.
+
+- **Observer:** Codex's velocity-stencil observer source (`split.tar.gz` from `velocity-stencil.9GZeGu`), unchanged, built with the LTO flags in 57505. The C sampler stayed a non-LTO object, and `sample_tag` survived linking. The LTO binary keeps full line tables. Some `idx` and `get_weights` calls remain out of line (`idx.isra.0`, `get_weights.constprop.0.isra.0`); others are inlined.
+- **Timing 57506:** bare, observer, observer, bare at 160 tasks and tolerance 0.025 on bb01–05. The bare runs used the LTO pilot executable.
+- **Scoring 57507:** Codex's replay scorer and scenarios, unchanged.
+
+All four starts matched the LTO pilot on Domain records, rank state, thresholds and checkpoint `8cb42948…`. Bare runs took 392.12 / 399.97 and 394.82 / 401.92 ms. The observers took 405.61 / 411.62 and 402.79 / 410.48 ms, about 3% overhead.
+
+| Scenario, whole-step ms saved, 21–30 / 31–40 | `-O2` (57485) | LTO (57506) |
+|---|---:|---:|
+| Joint addresses, free removal | 14.67 / 14.96 | 8.39 / 8.46 |
+| Joint stencil (addresses, fixed `Qperp` weights, pure metric loads), 25% | 5.95 / 6.06 | 3.94 / 3.97 |
+| Joint stencil, 50% | 11.25 / 11.64 | 7.06 / 7.21 |
+| Joint stencil, free removal | 20.53 / 21.38 | 11.93 / 12.06 |
+| Joint stencil plus primitive non-diffusion addresses, free removal | 22.48 / 23.27 | 12.31 / 12.43 |
+| `Qperp` addresses and weights, 25% | 1.75 / 1.78 | 2.06 / 2.07 |
+| Diffusion-loop addresses, 25% | 1.38 / 1.37 | 1.21 / 1.25 |
+| Primitive diffusion addresses, 25% | 0.94 / 0.98 | 0.03 / 0.02 |
+
+Samples in the scored scopes fell by about 15% (385,551 → 326,559 per observer in steps 21–30), consistent with the faster bare step. As a share of scored samples:
+
+- **Primitive diffusion addresses:** 3.7% → 0.1%.
+- **Pure edge metric loads:** 3.7% → 0.3%.
+- **`Qperp` addresses and weights:** rose from 5.8% to 7.8%, because the code around them got faster.
+- **Diffusion-loop addresses:** unchanged at 6.2%.
+
+So LTO removed the duplicate `id_edge` addressing in the step1 diffusion callback that Codex had flagged. It did not remove the `Qperp` or Laplacian indexing.
+
+**Verdict.** On the LTO build, the ceiling for index plans across these kernels is 11.9–12.4 ms, or 3.0–3.1% of the 394 / 401 ms step, even with free removal. A plan that removes half the work would save about 7 ms (1.8%). That is below the 5% bar and only a little above the roughly 5 ms control spread. The restriction cache removed nearly all of its target, so the free-removal ceiling is a fair guide here.
+
+- **What remains:** `Qperp` neighbor indices and weights, and the Laplacian loops' `idx` calls, which mostly go through the out-of-line `idx.isra.0`.
+- **Decision:** park item 2 as a standalone pilot. Reopen it only if the 5% bar changes or a cheaper mechanism appears, such as an inlinable interior fast path in `idx`.
+- **Caveats:** the attribution rules are Codex's and classify by source line. With inlining, some addressing can land on lines that mix it with arithmetic, which the rules leave unbooked, so the LTO figures may slightly understate what remains. The scenarios are conditional replay estimates.
+
+### 3. Simple Physics column computation, at lower priority
+
+Physics is 35 ms per step. Longwave radiation is 41% of column samples, and 27% fall at unresolved addresses that may be math-library calls. A fivefold package speedup would be needed to reach 5% by itself. The prebuilt, hash-pinned objects and possible changes to math-library results make this costlier to qualify than items 1 and 2.
+
+### 4. Halo-exchange audit (`update_bdry`), desk review on 11 December 2026
+
+Source: `claude/optimized-lto` at `d9decd284`. Evidence: Codex's diffusion campaign `runs/diffuse.iNwW8z/` (tolerance 0.05, 160 tasks), transform campaign `runs/transform.GW6OAn/` and the observer campaigns. No new runs.
+
+**Exchange rounds per step.** With `Laplace_sclr = Laplace_divu = Laplace_rotu = 2` and levels 5–7, each layer of each RHS evaluation issues these rounds:
+
+| Part of the RHS | Sites per level | Rounds per layer |
+|---|---|---:|
+| Laplacian pre-pass | 977, 971, 972, 974, 975 | 15 |
+| Main level loop | 968, 973 | 6 |
+| Main level loop, interlevel `dq` pipeline | start and finish, overlapped | 2 |
+
+Over 30 layers and 4 RK stages that gives 2,760 rounds per step, plus four whole-`q` exchanges (967). The transform and adaptation exchanges (901, 904, 802 and the mask collectives) already carry all layers in one round.
+
+**Already no-ops or removed.**
+
+- 970 and 976 return immediately: `q` is marked current after 967, and nothing in `trend_ml` invalidates it.
+- 969 was removed by Codex (`WT_FLUX_969=candidate`).
+- 803 issues no posts.
+
+**Transport is not the lever.** The exposed wait after the last required send is under 1 ms per step at each of sites 968, 973, 904 and 901. At least 77–82% of wait time at 968 precedes the required send, so the waits come from late producers. The mask preparation and collectives total about 0.1 ms per step at 160 tasks. 802 elision would save 2.5 / 1.9 ms and needs a freshness guard. All of these stay parked.
+
+**What does cost time is the number of rounds.** Codex's paired timing of three-field rounds against two-plus-one rounds, replayed to the whole-step endpoint, priced removing 720 rounds per step (fusing 971/974 and 972/975) at 7.56 / 11.15 ms centrally and 4.77 / 7.14 ms with the higher-cost assumptions. That is about 10–15 µs per removed round on the critical path (7–10 µs with the higher-cost assumptions). The table extrapolates that rate to two candidates Codex did not price:
+
+| Candidate | Rounds removed per step | Central, ms | Higher-cost assumptions, ms |
+|---|---:|---:|---:|
+| Fuse 968 with 973 | 360 | 3.8 / 5.6 | 2.4 / 3.6 |
+| Batch the Laplacian pre-pass over all 30 layers (includes Codex's fusion) | 1,740 | 18.3 / 26.9 | 11.5 / 17.3 |
+| Both | 2,100 | 22.1 / 32.5 | 13.9 / 20.8 |
+
+- **Fuse 968 with 973.** Compute rot(vorticity) before publishing the level's fluxes, then exchange both in one round. Each needs only local inputs, so this only reorders independent arithmetic.
+- **Batch the Laplacian pre-pass.** The divergence and the two Laplacians depend only on `q`, which is current after 967. Computing them for all layers in each level's pass needs layer-indexed copies of `Laplacian_scalar`, `Laplacian_vector(S_DIVU)`, `divu` and the flux scratch: about 1,000 nodes per Domain at J7 for each of the 30 layers, which is small. The 977 → 974 → 975 chain keeps three dependent rounds per level, so this is the minimum.
+- **Batching the main level loop as well** would remove another 960 rounds. It would require layer-indexed `bernoulli`, `exner`, `ke`, `qe` and `vort` scratch and would move the interlevel `dq` pipeline. It is a larger restructuring and is not proposed now.
+
+**Caveats.**
+
+- These numbers are sensitivity estimates. The per-round rate comes from fusing fields at 0.05 and is extrapolated to fusing layers at 0.025.
+- Messages become 30 times larger and could change MPI protocol. The changed cache behaviour of the restructured loops is not priced.
+- Byte-identity is expected because each element keeps the same arithmetic and inputs, but it must be confirmed.
+
+**Proposed pilot.**
+
+- Implement both changes on `claude/optimized-lto`.
+- Require byte-identical results at 0.025 and 0.05.
+- Time against `d9decd284` at 160 tasks and 0.025, in counterbalanced blocks as in the LTO pilot.
+- Set the gate before timing: keep the change if it saves at least 10 ms per step (about 2.5%) in both windows; otherwise park it with the measured value.
+
+#### Pilot result: kept (campaign `runs/claude-rhs-batch.FCdTjl/`)
+
+**Implementation (uncommitted).** The change is on `claude/optimized-lto`, in `src/multi_level.f90` and `test/climate/climate.f90`.
+
+- `laplacian_prepass` runs the three Laplacian chains (divergence, scalar Laplacians, divergence Laplacian) for all layers at each level, using per-layer scratch. It keeps each chain's native order of operations and storage, so per-RHS exchange rounds fall from 450 to 15.
+- `swap_layer` moves each layer's results into the shared fields before that layer's trend evaluation. It uses `move_alloc` and copies nothing.
+- `publish_flux_and_rotu` publishes the scalar fluxes and rot(vorticity) in one round (site 968).
+- **Default.** The climate driver selects `configure_rhs_batch` only in the qualified configuration. `WT_RHS_BATCH` (`original` or `batched`) overrides it.
+- The first build (57511, in `claude-rhs-batch.bOKf8P/`) failed to compile. I cancelled its dependent jobs, fixed the code and resubmitted as 57515.
+
+**Numerical identity.** Each check reported all four records (canonical Domain records, rank-state stream, thresholds file, compressed checkpoint), and each had to match its reference exactly.
+
+- **0.025 (57516):** identical to the LTO pilot.
+- **0.05 (57517):** identical to 57497 and the sealed threshold and checkpoint.
+- **Timing starts (57518):** all eight identical, controls included.
+
+**Timing (57518).** 160 tasks, tolerance 0.025, bb01–05. Control is the `d9decd284` qualification build from 57508. Order: control, batched, batched, control, then batched, control, control, batched.
+
+| Build | ms per step, 21–30 / 31–40 |
+|---|---:|
+| Control, mean of 4 | 394.52 / 401.93 |
+| Batched, mean of 4 | 345.12 / 352.19 |
+| Saved | **49.40 / 49.74 (12.5% / 12.4%)** |
+
+- Block 1 saved 49.22 / 49.68 ms and block 2 saved 49.57 / 49.81 ms.
+- The slowest batched start (347.32 / 353.95 ms) was faster than the fastest control (392.27 / 400.68 ms).
+- The pre-set gate (at least 10 ms in both windows) is passed.
+- **Against the estimate.** The measured saving is larger than the 13.9–32.5 ms range estimated from Codex's per-round cost: the removed rounds cost about 24 µs each on the critical path. The extrapolation therefore underestimated the cost of separate small exchanges in this solver.
+- **Cumulative.** Against legacy in 57498 (645.80 / 657.54 ms), the batched build is 46.6% / 46.4% faster. This compares different allocations.
+- **Next lead.** Batching the main level loop too (another 960 rounds per step) is now worth reconsidering, given the measured cost per round.
+
+#### Main-loop layer batching: kept (campaign `runs/claude-rhs-layers.pnBz8T/`)
+
+**Implementation (uncommitted).** In `src/multi_level.f90` on `claude/optimized-lto`, `layered_trend` runs the level loop of `trend_ml` for all layers at each level.
+
+- **Per-layer scratch.** Each layer keeps its own `bernoulli`, `ke`, `vort`, `qe`, rot(vorticity), fluxes and Laplacians. `swap_context` swaps them in around each use with `move_alloc`.
+- **Shared accumulators.** The pressure and geopotential accumulators stay shared. At each level, each node still sees layers 1 to 30 in order.
+- **Rounds per level.** Fluxes and rot(vorticity) for all layers go in one round (site 968). The scalar trends `dq` of all layers go in one start/finish pair.
+- **End state.** After the loop the shared fields hold the top layer's values, as before.
+- **Effect.** About 580 rounds per step removed.
+- **Modes.** `WT_RHS_BATCH=layers` is the preferred default. `batched` selects the previous commit's behaviour.
+
+**Numerical identity.**
+
+- **Tolerance 0.025 (57520):** identical to the LTO pilot.
+- **Tolerance 0.05 (57521):** identical to 57497 and the sealed hashes.
+- **Timing (57522):** all eight starts identical.
+
+**Timing (57522).** 160 tasks, tolerance 0.025, bb01–05. Control is the `07534b64b` qualification build from 57515. Order: control, layers, layers, control, then layers, control, control, layers.
+
+| Build | ms per step, 21–30 / 31–40 |
+|---|---:|
+| Control, mean of 4 | 345.36 / 352.05 |
+| Layers, mean of 4 | 332.82 / 339.79 |
+| Saved | **12.54 / 12.26 (3.6% / 3.5%)** |
+
+- **By block.** The first block saved 11.15 / 11.59 ms and the second 13.94 / 12.94 ms. The slowest layers start (334.25 / 341.54 ms) was faster than the fastest control (341.64 / 349.63 ms).
+- **Gate.** The pre-set gate (at least 10 ms in both windows) is passed. The saving is about 21 µs per removed round, consistent with the pre-pass result.
+- **Cumulative.** Against legacy in 57498 (645.80 / 657.54 ms), the optimized build is now 48.5% / 48.3% faster. Those were different allocations.
+- **What remains.** Every RHS exchange now carries all layers. The transform and adaptation exchanges already did. No round-count lead of this kind remains.
+
+### Parked, unchanged
+
+The following stay closed unless new evidence meets their reopening conditions:
+
+- combined Laplacian exchanges
+- skipping exchange 802
+- adjacent-layer RHS scheduling
+- refinement and plan-cache changes
+- node-local work sharing
+- persistent J7 ownership
+- whole-Domain reassignment at 160
