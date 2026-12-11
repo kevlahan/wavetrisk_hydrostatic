@@ -20,7 +20,7 @@ module comm_mpi_mod
 
   private
   public :: cal_load_balance, check_alltoall_lengths, init_comm_mpi, init_comm_mpi_mod
-  public :: get_timing, start_timing, stop_timing
+  public :: get_timing, start_timing, stop_timing, configure_boundary_cache
   public :: comm_communication_mpi, comm_masks_mpi, comm_nodes3_mpi, comm_nodes9_mpi, comm_patch_conn_mpi
   public :: recv_lengths, send_lengths,recv_offsets, send_offsets, req
   public :: gather_int, gather_vec, sum_int, sync_array, sync_max_real, sync_max_int, sync_min_int, sync_min_real, sum_real
@@ -108,14 +108,22 @@ module comm_mpi_mod
 
 contains
 
-  subroutine configure_boundary_cache
+  subroutine configure_boundary_cache (prefer_cached)
+    ! Select the generic boundary exchange path. WT_BOUNDARY_CACHE overrides the default,
+    ! which is the original path unless the caller prefers the cached path.
+    logical, intent(in), optional :: prefer_cached
+
     character(16) :: setting
     integer :: status
 
+    call invalidate_boundary_plans
     call get_environment_variable('WT_BOUNDARY_CACHE', setting, status=status)
     select case (status)
     case (1)
        boundary_mode = boundary_original
+       if (present(prefer_cached)) then
+          if (prefer_cached) boundary_mode = boundary_cached
+       end if
     case (0)
        select case (trim(setting))
        case ('original')
@@ -130,6 +138,8 @@ contains
     case default
        error stop 'cannot read WT_BOUNDARY_CACHE'
     end select
+    if (present(prefer_cached) .and. rank == 0) &
+         write(*,'(a,a)') 'boundary exchange mode: ', trim(merge('original', 'cached  ', boundary_mode == boundary_original))
   end subroutine configure_boundary_cache
 
   subroutine invalidate_boundary_plans

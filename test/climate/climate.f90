@@ -9,24 +9,27 @@ program climate
   use shared_mod, only : DAY, JOULE, KELVIN, KG, KM, METRE, N_VARIABLE, RAD, SECOND, &
        Hdim, Ldim, Mudim, Pdim, Tdim, Tempdim, Thetadim, Udim, &
        adapt_dt, c_g, c_p, c_s, c_v, compressible, default_thresholds, gamma, grav_accel, &
-       kappa, level_start, log_min_mass, max_depth, omega, p_0, physics_model, physics_type, R_d, radius, &
+       kappa, Laplace_divu, level_start, log_min_mass, max_depth, max_level, min_level, omega, p_0, &
+       physics_model, physics_type, R_d, radius, &
        ref_density, ref_density_air, run_id, time, time_end, uniform, vtk_grid, wave_speed, zlevels
 
   use adapt_mod,           only : WT_after_step 
   use arch_mod,            only : finalize, init_arch_mod, rank
-  use comm_mpi_mod,        only : init_comm_mpi_mod, start_timing, stop_timing, write_load_conn
+  use comm_mpi_mod,        only : configure_boundary_cache, init_comm_mpi_mod, start_timing, stop_timing, write_load_conn
   use domain_mod,          only : sol, trend, wav_coeff
   use init_physics_mod,    only : convecAdj_model, diurnal, obliquity, radiation_model, soil_model, turbulence_model
   use checkpoint_mod,      only : dump_adapt_mpi 
   use io_vtk_mod,          only : write_and_export
   use main_mod,            only : initialize, time_step
-  use multi_level_mod,     only : trend_ml
+  use multi_level_mod,     only : configure_flux_exchange, configure_velocity_sweep, trend_ml
   use std_atm_profile_mod, only : std_surf_pres
 
   use test_case_mod,       only : assign_functions, dz, initialize_seed, print_log, print_test_case_parameters,  &
        read_test_case_parameters, T_0, topo_test, total_cpu_time, u_0
 
   implicit none
+
+  logical :: qualified_solver
 
   ! Initialize mpi, shared variables and domains
   call init_arch_mod 
@@ -100,6 +103,15 @@ program climate
   ! !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
   !    Initialization
   ! !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+  ! Solver paths. Cached boundary plans, skipping the repeated site-969 flux exchange and the
+  ! single parent velocity-source sweep give byte-identical results on the qualified J5-J7
+  ! configuration (Laplace_divu = 2). Other configurations keep the original paths until they
+  ! are qualified. WT_BOUNDARY_CACHE, WT_FLUX_969 and WT_VELOCITY_SWEEP override.
+  qualified_solver = Laplace_divu == 2 .and. min_level == 5 .and. max_level == 7
+  call configure_boundary_cache (prefer_cached=qualified_solver)
+  call configure_flux_exchange  (prefer_skip=qualified_solver)
+  call configure_velocity_sweep (prefer_single=qualified_solver)
+
   call assign_functions
   call initialize_seed
   call initialize (run_id)

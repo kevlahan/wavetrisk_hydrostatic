@@ -7,7 +7,7 @@ module multi_level_mod
   use shared_mod, only : bfly_no2, nghb_pt, hex_sides, hex_s_offs, N_VARIABLE, zlevels, N_BDRY,  N_CHDRN, &
        LORT, UPLT, TRIAG, &
        ADJZONE, EDGE, MM, MP, PM, PP, UMZ, UPZ, UZM, UZP, VMM, VMPP, VMP, VPM, VPMM, VPP, WMM, WMP, WPM, WPP, WMMM, WPPP, &
-       level_end, level_start, NONE,RT, DG, UP, z_null, RESTRCT, S_MASS, S_TEMP, S_VELO, S_DIVU, S_ROTU, &
+       level_end, level_start, max_level, min_level, NONE,RT, DG, UP, z_null, RESTRCT, S_MASS, S_TEMP, S_VELO, S_DIVU, S_ROTU, &
        Laplace_divu, Laplace_rotu, Laplace_sclr, AT_EDGE, AT_NODE, scalars, eps, radius
 
   use comm_mpi_mod,    only : update_bdry, update_bdry__start, update_bdry__finish, send_lengths
@@ -205,13 +205,23 @@ contains
     scalar_seconds = scalar_seconds + (MPI_Wtime() - started)
   end subroutine cal_scalar_trend
 
-  subroutine configure_flux_exchange
+  subroutine configure_flux_exchange (prefer_skip)
+    ! Select whether site 969 repeats a flux exchange already published at site 968.
+    ! WT_FLUX_969 overrides the default, which keeps 969 unless the caller prefers to skip it.
+    logical, intent(in), optional :: prefer_skip
+
     character(16) :: mode
     integer :: status
 
     call get_environment_variable('WT_FLUX_969', mode, status=status)
-    if (status == 1) return
-    if (status /= 0) error stop 'cannot read WT_FLUX_969'
+    if (status == 1) then
+       mode = 'control'
+       if (present(prefer_skip)) then
+          if (prefer_skip) mode = 'candidate'
+       end if
+    else if (status /= 0) then
+       error stop 'cannot read WT_FLUX_969'
+    end if
     select case (trim(mode))
     case ('control')
        flux_mode = keep_969
@@ -222,6 +232,7 @@ contains
     case default
        error stop 'unknown WT_FLUX_969 mode'
     end select
+    if (present(prefer_skip) .and. rank == 0) write(*,'(a,a)') 'flux 969 mode: ', trim(mode)
   end subroutine configure_flux_exchange
 
   subroutine check_flux_exchange(k, l)
@@ -553,17 +564,31 @@ contains
   end subroutine scalar_cpt_restr
 
   
-  subroutine configure_velocity_sweep
+  subroutine configure_velocity_sweep (prefer_single)
+    ! Select the parent velocity-source sweep. WT_VELOCITY_SWEEP overrides the default.
+    ! Without it the original sweep is used, unless the caller prefers the single sweep
+    ! and the configuration is the checked one (J5-J7 with Laplace_divu = 2).
+    logical, intent(in), optional :: prefer_single
+
     character(16) :: mode
     integer :: status
+    logical :: checked
+
+    checked = Laplace_divu == 2 .and. min_level == 5 .and. max_level == 7
     call get_environment_variable('WT_VELOCITY_SWEEP', mode, status=status)
-    if (status /= 0) error stop 'cannot read WT_VELOCITY_SWEEP'
+    if (status == 1) then
+       mode = 'original'
+       if (present(prefer_single)) then
+          if (prefer_single .and. checked) mode = 'single'
+       end if
+    else if (status /= 0) then
+       error stop 'cannot read WT_VELOCITY_SWEEP'
+    end if
     select case (trim(mode))
     case ('original')
        single_velocity_sweep = .false.
     case ('single')
-       if (Laplace_divu /= 2 .or. level_start /= 5 .or. level_end /= 7) &
-            error stop 'single velocity sweep outside checked configuration'
+       if (.not. checked) error stop 'single velocity sweep outside checked configuration'
        single_velocity_sweep = .true.
     case default
        error stop 'unknown WT_VELOCITY_SWEEP mode'
