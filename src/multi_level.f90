@@ -39,9 +39,11 @@ module multi_level_mod
   integer(int64), public :: flux_stats(5) = 0_int64
   public :: configure_flux_exchange
   ! Layer-batched Laplacian pre-pass and fused flux/rot(vorticity) publication
-  logical :: batch_rhs = .false.
+  logical :: batch_rhs = .false., batch_layers = .false.
   public :: configure_rhs_batch
   type(Float_Field), allocatable, target :: layer_flux(:,:), layer_lap(:,:), layer_lapdivu(:), layer_divu(:)
+  ! Per-layer storage for the main level loop when it is also batched over layers
+  type(Float_Field), allocatable, target :: layer_rotu(:), layer_bern(:), layer_ke(:), layer_vort(:), layer_qe(:)
 
   type :: restriction_edge
      integer :: stencil(20), center, mz, pz, mp, pp, pm, mm, mm2, pm2, pp2, mp2
@@ -92,6 +94,14 @@ contains
     batched = batch_rhs .and. Laplace_sclr == 2 .and. Laplace_divu == 2
     if (batched) call laplacian_prepass (q)
 
+    if (batched .and. batch_layers .and. Laplace_rotu == 2 .and. level_start /= level_end) then
+       call layered_trend (q, dq)
+       deallocate(rhs_plan)
+       dq%bdry_uptodate = .false.
+       rhs_seconds = rhs_seconds + (MPI_Wtime() - started)
+       return
+    end if
+
     ! Compute each vertical level starting from surface
     do k = 1, zlevels
        if (batched) then
@@ -123,6 +133,115 @@ contains
   end subroutine trend_ml
 
   
+  subroutine layered_trend (q, dq)
+    ! The level loop of trend_ml with every layer processed at each level. Each layer keeps its
+    ! own scratch (swapped in around each use), so per-element arithmetic and its order per layer
+    ! are unchanged; each level exchanges fluxes, rot(vorticity) and scalar trends of all layers
+    ! in one round each.
+    type(Float_Field), target, intent(inout) :: q(1:N_VARIABLE,1:zlevels), dq(1:N_VARIABLE,1:zlevels)
+    integer :: k, l
+    logical :: flux_published
+
+    call fit_main_scratch
+    flux_published = .true.
+    do l = level_end, level_start, -1
+       if (l < level_end) call update_bdry__finish (dq(scalars(1):scalars(2),:), l+1)
+       do k = 1, zlevels
+          call swap_context (k)
+          call basic_compute (q, dq, k, l)
+          call cal_rot_vorticity (l)
+          call swap_context (k)
+       end do
+       call publish_all_layers (l)
+       do k = 1, zlevels
+          call swap_context (k)
+          call cal_rot_rot_vorticity (l)
+          call cal_scalar_trend (q, dq, k, l, flux_published)
+          call swap_context (k)
+       end do
+       if (l > level_start) call update_bdry__start (dq(scalars(1):scalars(2),:), l)
+       do k = 1, zlevels
+          call swap_context (k)
+          call velocity_trend_source (q, dq, k, l)
+          call swap_context (k)
+       end do
+    end do
+    do k = 1, zlevels
+       call swap_context (k)
+       call velocity_trend_grad (q, dq, k)
+       if (k < zlevels) call swap_context (k)
+    end do
+    ! The shared fields keep the top layer's values, as after the per-layer loop.
+  end subroutine layered_trend
+
+  subroutine publish_all_layers (l)
+    ! Sites 968/973 for all layers: scalar fluxes and rot(vorticity) in one exchange round
+    integer, intent(in) :: l
+    type(Float_Field), allocatable :: pub(:,:)
+    integer :: k, v, n
+
+    n = scalars(2) - scalars(1) + 2
+    allocate (pub(n,zlevels))
+    do k = 1, zlevels
+       do v = scalars(1), scalars(2)
+          pub(v-scalars(1)+1,k)%pos = layer_flux(v,k)%pos
+          call move_alloc (layer_flux(v,k)%data, pub(v-scalars(1)+1,k)%data)
+       end do
+       pub(n,k)%pos = layer_rotu(k)%pos
+       call move_alloc (layer_rotu(k)%data, pub(n,k)%data)
+    end do
+    pub%bdry_uptodate = .false.
+
+    call update_bdry (pub, l, 968)
+
+    do k = 1, zlevels
+       do v = scalars(1), scalars(2)
+          call move_alloc (pub(v-scalars(1)+1,k)%data, layer_flux(v,k)%data)
+       end do
+       call move_alloc (pub(n,k)%data, layer_rotu(k)%data)
+    end do
+    layer_flux%bdry_uptodate = .false.
+    layer_rotu%bdry_uptodate = .false.
+  end subroutine publish_all_layers
+
+  subroutine fit_main_scratch
+    integer :: d, k
+    type(Float_Array), allocatable :: t_bern(:), t_ke(:), t_vort(:), t_qe(:)
+
+    if (.not. allocated(layer_rotu)) &
+         allocate (layer_rotu(zlevels), layer_bern(zlevels), layer_ke(zlevels), layer_vort(zlevels), layer_qe(zlevels))
+    allocate (t_bern(size(grid)), t_ke(size(grid)), t_vort(size(grid)), t_qe(size(grid)))
+    do d = 1, size(grid)
+       allocate (t_bern(d)%elts(size(grid(d)%bernoulli%elts))); t_bern(d)%length = grid(d)%bernoulli%length
+       allocate (t_ke(d)%elts(size(grid(d)%ke%elts)));          t_ke(d)%length   = grid(d)%ke%length
+       allocate (t_vort(d)%elts(size(grid(d)%vort%elts)));      t_vort(d)%length = grid(d)%vort%length
+       allocate (t_qe(d)%elts(size(grid(d)%qe%elts)));          t_qe(d)%length   = grid(d)%qe%length
+    end do
+    do k = 1, zlevels
+       call fit_scratch (layer_rotu(k), Laplacian_vector(S_ROTU)%data, Laplacian_vector(S_ROTU)%pos)
+       call fit_scratch (layer_bern(k), t_bern, AT_NODE)
+       call fit_scratch (layer_ke(k),   t_ke,   AT_NODE)
+       call fit_scratch (layer_vort(k), t_vort, AT_NODE)
+       call fit_scratch (layer_qe(k),   t_qe,   AT_NODE)
+    end do
+  end subroutine fit_main_scratch
+
+  subroutine swap_context (k)
+    ! Exchange the shared per-layer fields with layer k's storage; a second call restores them
+    integer, intent(in) :: k
+    integer :: d
+
+    call swap_layer (k)
+    do d = 1, size(grid)
+       call swap_array (Laplacian_vector(S_ROTU)%data(d), layer_rotu(k)%data(d))
+       call swap_array (grid(d)%bernoulli,                layer_bern(k)%data(d))
+       call swap_array (grid(d)%ke,                       layer_ke(k)%data(d))
+       call swap_array (grid(d)%vort,                     layer_vort(k)%data(d))
+       call swap_array (grid(d)%qe,                       layer_qe(k)%data(d))
+    end do
+    Laplacian_vector(S_ROTU)%bdry_uptodate = .false.
+  end subroutine swap_context
+
   subroutine basic_operators (q, dq, k, l, flux_published)
     ! Evaluates basic operators on grid level l and computes/restricts Bernoulli, Exner and fluxes
     
@@ -132,6 +251,23 @@ contains
     integer,                   intent(in)    :: k, l
 
     logical, intent(out) :: flux_published
+
+    call basic_compute (q, dq, k, l)
+    flux_published = level_start /= level_end
+    if (batch_rhs .and. flux_published .and. Laplace_rotu == 2) then
+       ! rot(vorticity) needs only local vorticity, so it is published with the fluxes
+       call cal_rot_vorticity (l)
+       call publish_flux_and_rotu (l)
+       call cal_rot_rot_vorticity (l)
+    else
+       if (flux_published) call update_bdry (horiz_flux, l, 968)
+       if (Laplace_rotu == 2) call cal_Laplacian_vector_rot (l) ! requires vorticity
+    end if
+  end subroutine basic_operators
+
+  subroutine basic_compute (q, dq, k, l)
+    type(Float_Field), target, intent(inout) :: q(1:N_VARIABLE,1:zlevels), dq(1:N_VARIABLE,1:zlevels)
+    integer,                   intent(in)    :: k, l
     integer :: d, j, v
 
     do d = 1, size(grid)
@@ -174,17 +310,7 @@ contains
        nullify (bernoulli, exner)
     end do
     horiz_flux%bdry_uptodate = .false.
-    flux_published = level_start /= level_end
-    if (batch_rhs .and. flux_published .and. Laplace_rotu == 2) then
-       ! rot(vorticity) needs only local vorticity, so it is published with the fluxes
-       call cal_rot_vorticity (l)
-       call publish_flux_and_rotu (l)
-       call cal_rot_rot_vorticity (l)
-    else
-       if (flux_published) call update_bdry (horiz_flux, l, 968)
-       if (Laplace_rotu == 2) call cal_Laplacian_vector_rot (l) ! requires vorticity
-    end if
-  end subroutine basic_operators
+  end subroutine basic_compute
 
   subroutine publish_flux_and_rotu (l)
     ! One exchange round for the scalar fluxes (site 968) and rot(vorticity) (site 973)
@@ -213,8 +339,9 @@ contains
   end subroutine publish_flux_and_rotu
 
   subroutine configure_rhs_batch (prefer_batch)
-    ! Select the layer-batched Laplacian pre-pass and fused 968/973 exchange.
-    ! WT_RHS_BATCH overrides the default, which is original unless the caller prefers batched.
+    ! Select layer batching of the RHS exchanges. 'batched': Laplacian pre-pass over all layers
+    ! and the fused 968/973 exchange. 'layers': also the main level loop over all layers.
+    ! WT_RHS_BATCH overrides the default, which is original unless the caller prefers layers.
     logical, intent(in), optional :: prefer_batch
 
     character(16) :: mode
@@ -224,7 +351,7 @@ contains
     if (status == 1) then
        mode = 'original'
        if (present(prefer_batch)) then
-          if (prefer_batch) mode = 'batched'
+          if (prefer_batch) mode = 'layers'
        end if
     else if (status /= 0) then
        error stop 'cannot read WT_RHS_BATCH'
@@ -232,8 +359,13 @@ contains
     select case (trim(mode))
     case ('original')
        batch_rhs = .false.
+       batch_layers = .false.
     case ('batched')
        batch_rhs = .true.
+       batch_layers = .false.
+    case ('layers')
+       batch_rhs = .true.
+       batch_layers = .true.
     case default
        error stop 'unknown WT_RHS_BATCH mode'
     end select
