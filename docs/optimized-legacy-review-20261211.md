@@ -482,6 +482,17 @@ A private observer build (57574) of the committed release source `69b6b64a8` add
 
 The candidate passes, narrowly. In both jobs the seventh start, a control, was the slowest control (332–335 / 339–342 ms). In 57581 the last start, a candidate, was also slow. The paired saving is about 5–6 ms, roughly 1.7%.
 
+## Merge comparison repeated with the current branch (campaign `runs/claude-merge2.d0AMSZ/`)
+
+Legacy was `main` at `3dac99199`, unchanged since the first comparison. Optimized was `claude/optimized-lto` at `53e0c50fa` merged with `main` in a scratch tree, `7ecafaa75e4c…`; the merge is clean and `main` was not modified. Build 57582 produced legacy (`175a6e8a…`), optimized (`0f3cf7da…`) and the merged production driver (`133a710d…`), which compiled. Both qualification builds used `-ffp-contract=off`, which legacy receives through `flags.mk` and the optimized tree now sets in its release flags. Optimized Simple Physics objects necessarily differ from the pinned legacy objects.
+
+| Tolerance | Job | Starts | Records (all starts identical) | Legacy, ms | Optimized, ms | Saving | Speedup |
+|---|---:|---|---|---:|---:|---:|---:|
+| 0.025 | 57583 | L, O, O, L, O, L, L, O | checkpoint `8cb42948…`, threshold stream `f5d7d554…` | 642.56 / 654.16 | 319.17 / 325.81 | 50.3% / 50.2% | 2.01× / 2.01× |
+| 0.05 | 57584 | L, O, O, L | threshold `018bf58e…`, checkpoint `9d29cb9c…` | 414.88 / 441.84 | 180.30 / 195.40 | 56.5% / 55.8% | 2.30× / 2.26× |
+
+Against the first comparison (57524/57525: 332.70 / 339.88 and 191.29 / 206.01 ms optimized), the optimized step is 13.5 / 14.1 ms faster at 0.025 and 11.0 / 10.6 ms faster at 0.05. This matches the optimized Simple Physics build and the single-pass threshold norm, given the variation between allocations.
+
 ### Parked, unchanged
 
 The following stay closed unless new evidence meets their reopening conditions:
