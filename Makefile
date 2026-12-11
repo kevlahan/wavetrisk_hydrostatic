@@ -110,6 +110,12 @@ FFLAGS += -O2 -g \
               -fbacktrace \
               -march=native
 
+# Link-time optimization lets the compiler inline the index helpers in
+# domain.f90 into callers in other files. The link step repeats the
+# optimization flags because code generation happens there.
+FFLAGS  += -flto=auto
+LDFLAGS += -flto=auto -O2 -march=native
+
 else
 
 $(error Unknown DEBUG='$(DEBUG)'; use false, asan, or check)
