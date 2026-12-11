@@ -316,6 +316,32 @@ Over 30 layers and 4 RK stages that gives 2,760 rounds per step, plus four whole
 - **Cumulative.** Against legacy in 57498 (645.80 / 657.54 ms), the optimized build is now 48.5% / 48.3% faster. Those were different allocations.
 - **What remains.** Every RHS exchange now carries all layers. The transform and adaptation exchanges already did. No round-count lead of this kind remains.
 
+## Merge comparison against current main (campaign `runs/claude-merge.6se4Yc/`)
+
+**Sources.**
+
+- **Legacy:** `main` at `3dac99199`. Since the branch point `7ccbc9089`, `main` changed only post-processing scripts and the production driver's `adapt_dt` default. The solver source and Makefile are unchanged.
+- **Optimized:** `claude/optimized-lto` at `f431ffdd2` merged with `main`. The merge is clean, built as a temporary tree `7450c64aa` without changing any branch.
+- **Drivers:** both use the 40-step qualification drivers with fixed dt. The optimized driver selects the production defaults and runs with no `WT_*` variables.
+
+**Build 57523.** Legacy `465d2f56…`, without LTO. Optimized `37154686…`, with LTO. The merged production `climate.f90` also compiled.
+
+**Numerical identity.** At each tolerance, every start (legacy and optimized) matched the reference on all four checks: canonical Domain records, rank-state stream, thresholds file and compressed checkpoint.
+
+- **0.025:** checkpoint `8cb42948…`.
+- **0.05:** threshold `018bf58e…`, checkpoint `9d29cb9c…`.
+
+**Timing.** 160 tasks on bb01–05; ms per step for steps 21–30 / 31–40.
+
+| Tolerance | Job | Starts | Legacy (main) | Optimized (merged) | Saved |
+|---|---:|---|---:|---:|---:|
+| 0.025 | 57524 | 4 + 4, two counterbalanced blocks | 643.23 / 655.78 | 332.70 / 339.88 | **48.3% / 48.2%** |
+| 0.05 | 57525 | 2 + 2, legacy-optimized-optimized-legacy | 413.67 / 443.60 | 191.29 / 206.01 | **53.8% / 53.6%** |
+
+At 0.025, each block gave 48.3% / 48.2% and 48.3% / 48.1%. The optimized build ran 1.93× as fast as legacy.
+
+The merge needs the user's explicit approval. One merged production default needs checking: the optimized paths are selected only when `Laplace_divu = 2`, `min_level = 5` and `max_level = 7`. `main`'s production driver now sets `adapt_dt = .true.`, which this comparison (fixed dt) did not exercise. The optimized paths do not depend on the timestep, but no adaptive-dt run has been checked against legacy.
+
 ### Parked, unchanged
 
 The following stay closed unless new evidence meets their reopening conditions:
