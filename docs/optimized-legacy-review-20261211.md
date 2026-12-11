@@ -518,6 +518,29 @@ These runs close two identity gaps left by the repeated merge comparison: adapti
 
 The speedup over legacy is 1.62× at 20 tasks against 2.01× at 160. Against Codex's version at 20 (1976.84 / 2166.27 ms in job 57500, a different allocation), the current build is only about 5% faster, against about 24% at 160. The difference fits the source of the gains. LTO saves time at any task count. The two layer-batching changes removed per-round exchange costs, which dominate as the number of ranks grows. The optimizations therefore raised strong-scaling efficiency as well as absolute speed. This is a practical figure from one allocation per task count; repeatability across allocations was not measured.
 
+## Production cleanup of the optimized source (campaign `runs/claude-clean.8p3TbX/`)
+
+The branch's source changes against `main` were reviewed for code that production runs do not need. Changes on `claude/optimized-lto`, not yet committed at the time of writing:
+
+- **One switch instead of four.** `configure_solver_paths` in `multi_level.f90` replaces `configure_boundary_cache`, `configure_flux_exchange`, `configure_velocity_sweep` and `configure_rhs_batch` in the drivers. It turns the optimized paths on only for the qualified configuration: J5–J7 with `Laplace_sclr`, `Laplace_divu` and `Laplace_rotu` all equal to 2. It prints one startup line, `Optimized solver paths: on/off`. The `WT_BOUNDARY_CACHE`, `WT_FLUX_969`, `WT_VELOCITY_SWEEP` and `WT_RHS_BATCH` environment overrides are gone.
+- **Diagnostics removed.** The boundary-cache and site-969 verify modes, the `flux_stats` counters, and the RHS timing counters (`rhs_seconds`, `scalar_seconds`, `rhs_calls`) with their `MPI_Wtime` calls.
+- **Intermediate mode removed.** The `batched` RHS mode (pre-pass only, with a fused 968/973 exchange per layer) is gone, along with `publish_flux_and_rotu`. The optimized RHS is now always the pre-pass plus the layer-batched level loop. The 969 skip is an explicit `exchange_flux` argument of `cal_scalar_trend` rather than a mode, and `basic_operators` is back to its `main` form.
+- **Simplified boundary exchange.** The three `update_bdry__start1_*` routines share one posting routine, `post_boundary_exchange`, for both the cached and original paths.
+- **Other tidying.** A dead `case ("2")` branch in `cal_lnorm` is gone, and stale comments are corrected. `test/climate/control160/` (Codex's qualification kit, the only user of the removed counters) is removed; it remains in the branch history and on bbserv.
+
+**First retest failed the timing gate.** Build 57589, then runs 57590 (0.025: old/new × 4, alternating), 57591 (0.05) and 57592 (drake d1, which takes the original paths). All three were byte-identical to their references. Before reading any timings the gates were fixed at identity on every start, and at most +3 ms new minus old in each half at 0.025. At 0.025 the cleaned build came out 3.35 / 4.32 ms slower, with the same sign in both counterbalanced blocks. The cause was in the cleanup: the cached finish routines passed `get_boundary_plan(...)` directly as an actual argument, which gfortran can deep-copy as an expression, plan and allocatable components included, on every exchange. Restoring the pointer variable fixed it.
+
+**Corrected retest: passes.** Build 57593 (optimized `ba892f67…`, production driver `8bff9901…`), run 57594, same order and gates.
+
+| Check | Result |
+|---|---|
+| 0.025, 8 starts (57594) | All identical to the sealed reference: checkpoint `8cb42948…`, threshold `f5d7d554…` |
+| 0.05, 4 starts (57591) | All identical: threshold `018bf58e…`, checkpoint `9d29cb9c…` |
+| Drake d1, original paths (57592) | All 7 outputs identical to legacy job 57557 |
+| Timing at 0.025, old (53e0c50fa merge, build 57582) against new | 318.33 / 324.55 ms against 320.08 / 326.41 ms: +1.75 / +1.36 ms, within the gate |
+
+The 0.05 and drake runs used build 57589. The correction changes only how the cached finish routines refer to the plan, not the arithmetic or the original path. The remaining +1.4–1.8 ms is within the gate but was not shown to be zero; it may come from code layout under LTO. The production driver compiled but was not run. A local macOS release build (gfortran with LTO) also compiled and linked without warnings in the changed files.
+
 ## Final review for remaining targets above 5 ms
 
 The review covered every source file in the regular-timestep path against the 0.025 phase profile (job 57575, adjusted for the kept threshold change), Codex's replays and the current source. Files outside that path for the climate case were excluded: checkpoint and VTK I/O, initialization, coarse grid, topography, `lin_solve` and `barotropic_2d` (drake's elliptic solver), and `vert_diffusion`. Values are ms per step on the endpoint rank, steps 21–30 / 31–40.
