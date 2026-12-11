@@ -1,16 +1,49 @@
 #!/usr/bin/env python3
 import argparse
 import csv
+from pathlib import Path, PurePosixPath
+import shutil
+import tarfile
+from tempfile import TemporaryDirectory
+
 import numpy as np
 import vtk
 from vtk.util.numpy_support import vtk_to_numpy
 
 
-def read_vti(path: str):
+def read_vti(path):
     r = vtk.vtkXMLImageDataReader()
-    r.SetFileName(path)
+    if not r.CanReadFile(str(path)):
+        raise ValueError(f"Cannot read VTI file: {path}")
+    r.SetFileName(str(path))
     r.Update()
+    if r.GetErrorCode():
+        raise ValueError(f"Cannot read VTI file: {path}")
     return r.GetOutput()
+
+
+def read_input(path):
+    if not path.name.lower().endswith((".tar.gz", ".tgz")):
+        return read_vti(path)
+
+    seasons = ("all", "spring", "summer", "fall", "winter")
+    with TemporaryDirectory(prefix="wavetrisk-vertical-") as directory:
+        pooled = Path(directory) / "pooled.vti"
+        with tarfile.open(path, "r|gz") as archive:
+            for member in archive:
+                parts = PurePosixPath(member.name).parts
+                if len(parts) != 3 or parts[1] != "pooled" or parts[0] in ("/", ".."):
+                    continue
+                run, _, name = parts
+                if name not in {f"{run}_statistics_zonal_{season}.vti" for season in seasons}:
+                    continue
+                if not member.isfile() or pooled.exists():
+                    raise ValueError(f"{path}: expected exactly one regular pooled zonal VTI.")
+                with archive.extractfile(member) as source, pooled.open("xb") as destination:
+                    shutil.copyfileobj(source, destination)
+        if not pooled.exists():
+            raise ValueError(f"{path}: no pooled zonal VTI found in the statistics archive.")
+        return read_vti(pooled)
 
 
 def point_dims(img):
@@ -70,12 +103,15 @@ def main():
     ap = argparse.ArgumentParser(
         description="PointData-only: integrate all fields over z (trapz) and save CSV vs latitude (y)."
     )
-    ap.add_argument("input_vti")
+    ap.add_argument("input_vti", type=Path, help="VTI file or .tar.gz/.tgz archive containing a pooled VTI")
     ap.add_argument("output_csv")
     ap.add_argument("--lat-name", default="latitude", help="Latitude column name in CSV.")
     args = ap.parse_args()
 
-    img = read_vti(args.input_vti)
+    try:
+        img = read_input(args.input_vti)
+    except (ValueError, OSError, EOFError, tarfile.TarError) as exc:
+        ap.error(str(exc))
 
     pd = img.GetPointData()
     if pd is None or pd.GetNumberOfArrays() == 0:
