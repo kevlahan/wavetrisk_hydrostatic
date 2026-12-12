@@ -695,3 +695,25 @@ Harness corrections (no solver change): 57620 (Laplace imports missing in the or
 **Testing rule (user, recorded).** Validation includes runs with fewer tasks than Domains through at least one restart.
 
 Commits on `main` (pushed to Bitbucket and GitHub; local `main` and fir updated): `6354a5840` (removal and fix), `9da9afda5` (manual and 2.6 notes).
+
+## Production configuration on fir (11 December 2026)
+
+**Question (user).** Is current `main` ready for the J5J7Z30 production run on fir (`/scratch/kevlahan/J5J7Z30_tol_5e-2`): `climate` J5–J7, Simple Physics, 30 layers, `tol 5e-2`, fresh start, 160 tasks on one node, through `climate_chain.sh`? With 160 Domains on 160 tasks every rank holds one Domain, so the restart defect fixed in `6354a5840` could not occur in this configuration.
+
+**Gaps closed.** Fir's toolchain (GCC 12.3, Open MPI 4.1.5, `StdEnv/2023`); the user's production executable; memory of the layer-batched RHS at 30 layers under the chain's `--mem` request.
+
+Gates, set before the run: every output and stdout byte-identical to legacy, at least 2 saves and 2 restarts; total memory within the 40G request then in the chain script.
+
+Interactive allocation 10095513 (node fc30669; batch partitions cannot target the interactive partition and `cc-debug` is refused for the account, so `salloc` from the login node). Builds of legacy `3dac99199` and `main` `82b2dcd87` with contraction off, `make -j1`, physics dependencies prepared first. The user's `climateJ5` was built from `9da9afda5` (same code). Production `climate.in` with `dt_write 0.01`, `time_end 0.025`, `resume -1`, `--cpu-bind=cores`.
+
+| Run | Steps / saves / restarts | Versus legacy | Total memory (sum of per-rank peaks) | Highest rank |
+|---|---|---|---|---|
+| Legacy | 23 / 3 / 3 | — | 27.4 GB | 1.56 GB |
+| `main` | 23 / 3 / 3 | 7 outputs and stdout identical | 30.5 GB | 1.64 GB |
+| Production `climateJ5` | 23 / 3 / 3 | 7 outputs and stdout identical | 30.4 GB | 1.59 GB |
+
+The batched RHS adds about 11% memory here. The window covers 0.025 days from rest; memory later in the run, as the adaptive grid fills, was not measured. Fir bills `MAX_TRES` (1000 per core or per 4 GB), so a 160-core job may request up to 640 GB at no extra fair-share cost.
+
+Harness failures, each within a minute of allocation: 10095374 (`make -j8`; the Makefile has no module dependencies), 10095423 (physics `Makefile.inc` not generated). Batch job 10095074 was cancelled while pending.
+
+**Production setup changes (user approved).** `climate_chain.sh`: `--mem` 40G → 160G; the successor name `climate_fir_nibi.sh`, which did not exist, → `climate_chain.sh` (the chain would otherwise have stopped after its first 12-hour job). Chain submitted as fir job 10096583. The check folder was deleted afterwards.
