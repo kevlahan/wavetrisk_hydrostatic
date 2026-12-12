@@ -48,6 +48,11 @@ module lin_solve_mod
   real(dp)                   :: jac_wgt_cur
   type(Float_Field), pointer :: Au_cur, diag_cur, f_cur, res_cur, u_cur
 
+  ! Diagonal of the operator at each scale, computed once per solve. The diagonal does not depend
+  ! on the field it is applied to, and the operator does not change during a solve.
+  logical,           dimension(:), allocatable         :: diag_cached
+  type(Float_Field), dimension(:), allocatable, target :: diag_cache
+
   
 contains
 
@@ -90,6 +95,7 @@ contains
 
     res = u; call zero_float_field (res, AT_NODE)
     call zero_float_field (wav_coeff(S_MASS,1), AT_NODE)
+    call init_diag_cache
     
     iterations = 0; nrm_res = 0.0_dp
     do l = level_start, level_end
@@ -125,6 +131,7 @@ contains
        end if
     end if
 
+    call free_diag_cache
   contains
     
     subroutine v_cycle 
@@ -207,6 +214,7 @@ contains
     if (log_iter) call update_bdry (u, NONE, 945)
 
     call zero_float_field (wav_coeff(S_MASS,1), AT_NODE)
+    call init_diag_cache
 
     iterations = 0; ; nrm_res = 0.0_dp
     do l = level_start, level_end
@@ -237,6 +245,7 @@ contains
        end do
     end if
     
+    call free_diag_cache
   contains
     
     subroutine SRJ_iter
@@ -360,7 +369,7 @@ contains
     type(Float_Field), target, intent(inout) :: u
 
     integer                   :: d, j
-    type(Float_Field), target :: Au, diag
+    type(Float_Field), target :: Au
 
     interface
        function Lu (u, l)
@@ -379,11 +388,14 @@ contains
        end function Lu_diag
     end interface
 
-    Au   = Lu      (u, l); call update_bdry (Au,   l, 947)
-    diag = Lu_diag (u, l); call update_bdry (diag, l, 948)
+    Au = Lu (u, l); call update_bdry (Au, l, 947)
+    if (.not. diag_cached(l)) then
+       diag_cache(l) = Lu_diag (u, l); call update_bdry (diag_cache(l), l, 948)
+       diag_cached(l) = .true.
+    end if
 
     jac_wgt_cur = jac_wgt
-    call point_to (Au_cur, Au); call point_to (diag_cur, diag); f_cur => f; u_cur => u
+    call point_to (Au_cur, Au); diag_cur => diag_cache(l); f_cur => f; u_cur => u
     do d = 1, size(grid)
        do j = 1, grid(d)%lev(l)%length
           call apply_onescale_to_patch (cal_jacobi, grid(d), grid(d)%lev(l)%elts(j), z_null, 0, 1)
@@ -671,6 +683,22 @@ contains
 
     if (dom%mask_n%elts(id) >= ADJZONE) res_cur%data(d)%elts(id) = f_cur%data(d)%elts(id) - Au_cur%data(d)%elts(id)
   end subroutine cal_res
+
+  subroutine init_diag_cache
+    ! Empties the cache of operator diagonals at the start of a solve
+    implicit none
+
+    call free_diag_cache
+    allocate (diag_cache(level_start:level_end), diag_cached(level_start:level_end))
+    diag_cached = .false.
+  end subroutine init_diag_cache
+
+  subroutine free_diag_cache
+    implicit none
+
+    if (allocated (diag_cache))  deallocate (diag_cache)
+    if (allocated (diag_cached)) deallocate (diag_cached)
+  end subroutine free_diag_cache
 
   subroutine point_to (ptr, field)
     ! Associates ptr with field. Passing a local or result field through a target dummy argument
