@@ -42,7 +42,7 @@ Faster regular timestep for the native domain solver, with byte-identical result
 - RHS boundary exchanges are made for all vertical layers at once, so each grid level needs one communication round rather than one per layer, and the repeated exchange of the scalar fluxes is removed.
 - The parent velocity source is computed in a single sweep, and flux restriction indices are computed once per RHS evaluation.
 - The L2 norms used to set the adaptive thresholds are computed in one pass over all layers and variables (new routine `integrate_tri3`).
-- The optimized solver paths are selected by `configure_solver_paths` for the configuration they have been qualified on (J5–J7 with all horizontal Laplacians of order 2); other configurations use the original paths.
+- These changes apply in every configuration; the original code paths have been removed.
 - Release builds use link-time optimization and disable floating-point contraction (`-ffp-contract=off`), so that results do not depend on how the compiler inlines code. The Simple Physics package is now compiled with optimization.
 ##### WAVETRISK 2.5
 The adaptive checkpoint implementation was significantly revised to improve scalability, robustness, and storage efficiency.
@@ -235,7 +235,7 @@ The default, `DEBUG=false`, is an optimized release build: `-O2 -g -march=native
 
 The Simple Physics package is compiled with `PHYS_F90FLAGS` (default `-std=f2003 -O2 -g -march=native -ffp-contract=off`). Test cases that use it (`climate` and `spherical_harmonics`) build it automatically before the main program, and `make clean` removes it. Because the library is rebuilt only when its sources change, do `make clean` after changing `PHYS_F90FLAGS`.
 
-**Optimized solver paths.** The subroutine `configure_solver_paths` (module `multi_level_mod`) selects faster versions of the boundary exchange and of the RHS (trend) computation. These give byte-identical results and are switched on only for the configuration on which this has been checked: `min_level = 5`, `max_level = 7` and `Laplace_sclr = Laplace_divu = Laplace_rotu = 2`. In other configurations the original paths are used. The `climate` test case calls `configure_solver_paths` before `initialize` and prints `Optimized solver paths: on` (or `off`). Other test cases do not call it and always use the original paths. With the optimized paths:
+**Boundary exchange and RHS.** Since 2.6 the boundary exchange and the RHS (trend) computation are organized for speed, with results byte-identical to the earlier code, in every configuration:
 - boundary exchange routes are cached and reused until the communication structure changes after grid adaptation;
 - the horizontal diffusion pre-pass and the fine-to-coarse level loop of `trend_ml` are evaluated for all vertical layers together, so that each level exchanges the data of all layers in one round (the arithmetic for each layer is unchanged);
 - the parent velocity source is computed in a single sweep.
