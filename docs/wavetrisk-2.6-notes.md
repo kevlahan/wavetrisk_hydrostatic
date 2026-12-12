@@ -64,6 +64,7 @@ Release tree, unmodified production drivers (only the run length and save interv
 | `drake` with `mode_split = .true.` (J6–J8, 6 layers, tolerance 2e-2): fresh start, 15 steps through two in-run saves | Checkpoints, VTK archives, step log | Identical, for the trampoline fix and for each solver change. 2.5 was linked with an executable stack, since it has the same trampoline fault |
 | `climate`, J5–J7, as above at 20 tasks (8 Domains per rank) | Checkpoints, VTK archives, step log, printed output | Identical; ranks changed Domain count at restarts |
 | `climate`, J5–J7, as above with `Laplace_sclr = Laplace_divu = Laplace_rotu = 1` | Checkpoints, VTK archives, step log, printed output | Identical |
+| `climate`, J5–J7, as above with `Laplace_sclr = Laplace_divu = Laplace_rotu = 0`, at 160 and 20 tasks | Checkpoints, VTK archives, step log, printed output | Identical |
 | `climate`, uniform J7 (`PARAM=param_J7`, `max_level = 7`, 640 Domains): fresh start, 23 steps through three saves | Checkpoints, VTK archives, step log, printed output | Identical; ranks changed Domain count at restarts |
 | `drake`, uniform J7 (`PARAM=param_J7`, `max_level = 7`): fresh start, 139 steps through three saves | Checkpoints, VTK archives, step log, printed output | Identical |
 
@@ -79,7 +80,7 @@ Qualification driver (`climate` with the same configuration calls, fixed 40-step
 
 `drake` d1 (J7, 6 layers, tolerance 1e-2) and d2 (J7, 30 layers, tolerance 0) were also identical on an earlier 2.6 tree. The earlier trees have the same arithmetic; later changes only removed diagnostics and restructured code. On that tree mean time per step on a single rank's timer was 328 / 323 ms for 2.5 and 273 / 271 ms for 2.6 in d1 (111 steps), and 6018 / 6100 ms against 5839 ms in d2 (28 steps).
 
-Not verified: horizontal Laplacians of order 0, long runs, other test cases and physics packages, other compilers, MPI libraries and machines, and builds with contraction enabled. A macOS release build (gfortran with LTO) compiles and links but was not run.
+Not verified: long runs, other test cases and physics packages, other compilers, MPI libraries and machines, and builds with contraction enabled. A macOS release build (gfortran with LTO) compiles and links but was not run.
 
 ## For developers
 
