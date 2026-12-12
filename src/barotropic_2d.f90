@@ -21,6 +21,10 @@ module barotropic_2d_mod
 
   private
   public :: barotropic_correction, eta_update, flux_divergence, scalar_star, u_star, u_update
+
+  ! Operands of complete_elliptic_lo and cal_elliptic_lo_diag, set before each traversal.
+  ! Module procedures that read them need no trampolines, which would fail on a non-executable stack.
+  type(Float_Field), pointer :: lo_q, lo_val
   
 contains
 
@@ -270,32 +274,33 @@ contains
     Laplacian_scalar(S_MASS)%bdry_uptodate = .false.
     call update_bdry (Laplacian_scalar(S_MASS), l, 935)
 
-    ! Form complete linear operator 
+    ! Form complete linear operator
+    lo_q => q; call point_to (lo_val, val)
     do d = 1, size(grid)
        do j = 1, grid(d)%lev(l)%length
           call apply_onescale_to_patch (complete_elliptic_lo, grid(d), grid(d)%lev(l)%elts(j), z_null, 0, 1)
        end do
     end do
+    nullify (lo_q, lo_val)
     val%bdry_uptodate = .false.
-    
-  contains
-    
-    subroutine complete_elliptic_lo (dom, i, j, zlev, offs, dims)
-      
-      implicit none
-      
-      type(Domain), intent(inout) :: dom
-      integer,      intent(in)    :: i, j, zlev
-      integer,      intent(in)    :: offs(N_BDRY+1)
-      integer,      intent(in)    :: dims(2,N_BDRY+1)
-      integer :: id
-
-      id = idx (i, j, offs, dims) + 1
-
-      val%data(d)%elts(id) = theta1 * theta2 * dt**2 * Laplacian_scalar(S_MASS)%data(d)%elts(id) - q%data(d)%elts(id)
-    end subroutine complete_elliptic_lo
-    
   end function elliptic_lo
+
+  subroutine complete_elliptic_lo (dom, i, j, zlev, offs, dims)
+    ! Complete linear operator L(lo_q), stored in lo_val
+    implicit none
+
+    type(Domain), intent(inout) :: dom
+    integer,      intent(in)    :: i, j, zlev
+    integer,      intent(in)    :: offs(N_BDRY+1)
+    integer,      intent(in)    :: dims(2,N_BDRY+1)
+
+    integer :: d, id
+
+    d = dom%id + 1
+    id = idx (i, j, offs, dims) + 1
+
+    lo_val%data(d)%elts(id) = theta1 * theta2 * dt**2 * Laplacian_scalar(S_MASS)%data(d)%elts(id) - lo_q%data(d)%elts(id)
+  end subroutine complete_elliptic_lo
   
 
   function elliptic_lo_diag (q, l) result(val)
@@ -313,67 +318,79 @@ contains
 
     val = q; call zero_float_field (val, AT_NODE)
 
+    call point_to (lo_val, val)
     do d = 1, size(grid)
        do j = 1, grid(d)%lev(l)%length
           call apply_onescale_to_patch (cal_elliptic_lo_diag, grid(d), grid(d)%lev(l)%elts(j), z_null, 0, 1)
        end do
     end do
+    nullify (lo_val)
     val%bdry_uptodate = .false.
-  contains
-    subroutine cal_elliptic_lo_diag  (dom, i, j, zlev, offs, dims)
-      
-      implicit none
-      
-      type(Domain), intent(inout) :: dom
-      integer,      intent(in)    :: i, j, zlev
-      integer,      intent(in)    :: offs(N_BDRY+1)
-      integer,      intent(in)    :: dims(2,N_BDRY+1)
-      
-      integer            :: d, id, id_i, idE, idNE, idN, idW, idSW, idS
-      real(dp)           :: depth, depth_e, Laplace_diag, wgt
-      logical, parameter :: exact = .false.
-
-      d    = dom%id + 1
-      id   = idx (i, j, offs, dims)
-      id_i = id + 1
-
-      depth = abs (topography%data(d)%elts(id_i)) + Laplacian_scalar(S_TEMP)%data(d)%elts(id_i) / phi_node (d, id_i, zlevels)
-
-      if (.not. exact) then ! average value 
-         wgt = 2 * sqrt (3.0_dp) * depth
-      else ! true local value
-         idE  = idx (i+1, j,   offs, dims) 
-         idNE = idx (i+1, j+1, offs, dims) 
-         idN  = idx (i,   j+1, offs, dims) 
-         idW  = idx (i-1, j,   offs, dims) 
-         idSW = idx (i-1, j-1, offs, dims) 
-         idS  = idx (i,   j-1, offs, dims)
-
-         depth_e = abs (topography%data(d)%elts(idE+1)) + dscalar(idE+1) / phi_node (d, idE+1, zlevels)
-         wgt = dom%pedlen%elts(EDGE*id+RT+1) / dom%len%elts(EDGE*id+RT+1) * interp (depth_e, depth)
-
-         depth_e = abs (topography%data(d)%elts(idNE+1)) + dscalar(idNE+1) / phi_node (d, idNE+1, zlevels)
-         wgt = wgt + dom%pedlen%elts(EDGE*id+DG+1) / dom%len%elts(EDGE*id+DG+1) * interp (depth_e, depth)
-
-         depth_e = abs (topography%data(d)%elts(idN+1)) + dscalar(idN+1) / phi_node (d, idN+1, zlevels)
-         wgt = wgt + dom%pedlen%elts(EDGE*id+UP+1) / dom%len%elts(EDGE*id+UP+1) * interp (depth_e, depth)
-
-         depth_e = abs (topography%data(d)%elts(idW+1)) + dscalar(idW+1) / phi_node (d, idW+1, zlevels)
-         wgt = wgt + dom%pedlen%elts(EDGE*idW+RT+1) / dom%len%elts(EDGE*idW+RT+1) * interp (depth_e, depth)
-
-         depth_e = abs (topography%data(d)%elts(idSW+1)) + dscalar(idSW+1) / phi_node (d, idSW+1, zlevels)
-         wgt = wgt + dom%pedlen%elts(EDGE*idSW+DG+1) / dom%len%elts(EDGE*idSW+DG+1) * interp (depth_e, depth)
-
-         depth_e = abs (topography%data(d)%elts(idS+1)) + dscalar(idS+1) / phi_node (d, idS+1, zlevels)
-         wgt = wgt + dom%pedlen%elts(EDGE*idS+UP+1) / dom%len%elts(EDGE*idS+UP+1) * interp (depth_e, depth)
-      end if
-
-      Laplace_diag = - grav_accel * wgt * dt**2 * dom%areas%elts(id_i)%hex_inv
-      
-      val%data(d)%elts(id_i) = theta1 * theta2 * Laplace_diag - 1.0_dp
-    end subroutine cal_elliptic_lo_diag
-    
   end function elliptic_lo_diag
+
+  subroutine cal_elliptic_lo_diag  (dom, i, j, zlev, offs, dims)
+    ! Diagonal of the elliptic operator, stored in lo_val
+    
+    implicit none
+    
+    type(Domain), intent(inout) :: dom
+    integer,      intent(in)    :: i, j, zlev
+    integer,      intent(in)    :: offs(N_BDRY+1)
+    integer,      intent(in)    :: dims(2,N_BDRY+1)
+    
+    integer            :: d, id, id_i, idE, idNE, idN, idW, idSW, idS
+    real(dp)           :: depth, depth_e, Laplace_diag, wgt
+    logical, parameter :: exact = .false.
+
+    d    = dom%id + 1
+    id   = idx (i, j, offs, dims)
+    id_i = id + 1
+
+    depth = abs (topography%data(d)%elts(id_i)) + Laplacian_scalar(S_TEMP)%data(d)%elts(id_i) / phi_node (d, id_i, zlevels)
+
+    if (.not. exact) then ! average value 
+       wgt = 2 * sqrt (3.0_dp) * depth
+    else ! true local value
+       idE  = idx (i+1, j,   offs, dims) 
+       idNE = idx (i+1, j+1, offs, dims) 
+       idN  = idx (i,   j+1, offs, dims) 
+       idW  = idx (i-1, j,   offs, dims) 
+       idSW = idx (i-1, j-1, offs, dims) 
+       idS  = idx (i,   j-1, offs, dims)
+
+       depth_e = abs (topography%data(d)%elts(idE+1)) + dscalar(idE+1) / phi_node (d, idE+1, zlevels)
+       wgt = dom%pedlen%elts(EDGE*id+RT+1) / dom%len%elts(EDGE*id+RT+1) * interp (depth_e, depth)
+
+       depth_e = abs (topography%data(d)%elts(idNE+1)) + dscalar(idNE+1) / phi_node (d, idNE+1, zlevels)
+       wgt = wgt + dom%pedlen%elts(EDGE*id+DG+1) / dom%len%elts(EDGE*id+DG+1) * interp (depth_e, depth)
+
+       depth_e = abs (topography%data(d)%elts(idN+1)) + dscalar(idN+1) / phi_node (d, idN+1, zlevels)
+       wgt = wgt + dom%pedlen%elts(EDGE*id+UP+1) / dom%len%elts(EDGE*id+UP+1) * interp (depth_e, depth)
+
+       depth_e = abs (topography%data(d)%elts(idW+1)) + dscalar(idW+1) / phi_node (d, idW+1, zlevels)
+       wgt = wgt + dom%pedlen%elts(EDGE*idW+RT+1) / dom%len%elts(EDGE*idW+RT+1) * interp (depth_e, depth)
+
+       depth_e = abs (topography%data(d)%elts(idSW+1)) + dscalar(idSW+1) / phi_node (d, idSW+1, zlevels)
+       wgt = wgt + dom%pedlen%elts(EDGE*idSW+DG+1) / dom%len%elts(EDGE*idSW+DG+1) * interp (depth_e, depth)
+
+       depth_e = abs (topography%data(d)%elts(idS+1)) + dscalar(idS+1) / phi_node (d, idS+1, zlevels)
+       wgt = wgt + dom%pedlen%elts(EDGE*idS+UP+1) / dom%len%elts(EDGE*idS+UP+1) * interp (depth_e, depth)
+    end if
+
+    Laplace_diag = - grav_accel * wgt * dt**2 * dom%areas%elts(id_i)%hex_inv
+    
+    lo_val%data(d)%elts(id_i) = theta1 * theta2 * Laplace_diag - 1.0_dp
+  end subroutine cal_elliptic_lo_diag
+
+  subroutine point_to (ptr, field)
+    ! Associates ptr with field. Passing a local or result field through a target dummy argument
+    ! keeps the association valid until the caller nullifies ptr.
+    implicit none
+    type(Float_Field), pointer :: ptr
+    type(Float_Field), target  :: field
+
+    ptr => field
+  end subroutine point_to
   
 
   subroutine flux_divergence (q, div_flux)

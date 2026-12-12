@@ -43,6 +43,11 @@ module lin_solve_mod
   real(dp), pointer               :: mu1, mu2
   real(dp), dimension(:), pointer :: scalar1, scalar2
 
+  ! Operands of cal_jacobi and cal_res, set before each traversal. Module procedures that read
+  ! them need no trampolines, which would fail on a non-executable stack.
+  real(dp)                   :: jac_wgt_cur
+  type(Float_Field), pointer :: Au_cur, diag_cur, f_cur, res_cur, u_cur
+
   
 contains
 
@@ -377,34 +382,35 @@ contains
     Au   = Lu      (u, l); call update_bdry (Au,   l, 947)
     diag = Lu_diag (u, l); call update_bdry (diag, l, 948)
 
+    jac_wgt_cur = jac_wgt
+    call point_to (Au_cur, Au); call point_to (diag_cur, diag); f_cur => f; u_cur => u
     do d = 1, size(grid)
        do j = 1, grid(d)%lev(l)%length
           call apply_onescale_to_patch (cal_jacobi, grid(d), grid(d)%lev(l)%elts(j), z_null, 0, 1)
        end do
     end do
+    nullify (Au_cur, diag_cur, f_cur, u_cur)
     u%bdry_uptodate = .false.
-    
-  contains
-    
-    subroutine cal_jacobi (dom, i, j, zlev, offs, dims)
-      
-      implicit none
-      
-      type(Domain), intent(inout) :: dom
-      integer,      intent(in)    :: i, j, zlev
-      integer,      intent(in)    :: offs(N_BDRY+1)
-      integer,      intent(in)    :: dims(2,N_BDRY+1)
-
-      integer :: d, id
-
-      d = dom%id + 1
-      id = idx (i, j, offs, dims) + 1
-
-      if (dom%mask_n%elts(id) >= ADJZONE) &
-           u%data(d)%elts(id) = u%data(d)%elts(id) +  jac_wgt * (f%data(d)%elts(id) - Au%data(d)%elts(id)) / diag%data(d)%elts(id)
-    end subroutine cal_jacobi
-    
   end subroutine Jacobi_iteration
+
+  subroutine cal_jacobi (dom, i, j, zlev, offs, dims)
+    ! Weighted Jacobi update of u_cur
+    implicit none
+
+    type(Domain), intent(inout) :: dom
+    integer,      intent(in)    :: i, j, zlev
+    integer,      intent(in)    :: offs(N_BDRY+1)
+    integer,      intent(in)    :: dims(2,N_BDRY+1)
+
+    integer :: d, id
+
+    d = dom%id + 1
+    id = idx (i, j, offs, dims) + 1
+
+    if (dom%mask_n%elts(id) >= ADJZONE) &
+         u_cur%data(d)%elts(id) = u_cur%data(d)%elts(id) &
+         + jac_wgt_cur * (f_cur%data(d)%elts(id) - Au_cur%data(d)%elts(id)) / diag_cur%data(d)%elts(id)
+  end subroutine cal_jacobi
 
   
   subroutine bicgstab (u, f, nrm_f, Lu, l, tol_bicgstab, iter_max, err_out, iter_out)
@@ -638,33 +644,43 @@ contains
 
     Au = Lu (u, l); call update_bdry (Au, l, 958)
 
+    call point_to (Au_cur, Au); f_cur => f; res_cur => res
     do d = 1, size(grid)
        do j = 1, grid(d)%lev(l)%length
           call apply_onescale_to_patch (cal_res, grid(d), grid(d)%lev(l)%elts(j), z_null, 0, 1)
        end do
     end do
+    nullify (Au_cur, f_cur, res_cur)
 
     res%bdry_uptodate = .false.
-    
-  contains
-    
-    subroutine cal_res (dom, i, j, zlev, offs, dims)
-      
-      implicit none
-      
-      type(Domain), intent(inout) :: dom
-      integer,      intent(in)    :: i, j, zlev
-      integer,      intent(in)    :: offs(N_BDRY+1)
-      integer,      intent(in)    :: dims(2,N_BDRY+1)
-
-      integer :: id
-
-      id = idx (i, j, offs, dims) + 1
-
-      if (dom%mask_n%elts(id) >= ADJZONE) res%data(d)%elts(id) = f%data(d)%elts(id) -  Au%data(d)%elts(id)
-    end subroutine cal_res
-    
   end subroutine residual
+
+  subroutine cal_res (dom, i, j, zlev, offs, dims)
+    ! Residual f_cur - Au_cur, stored in res_cur
+    implicit none
+
+    type(Domain), intent(inout) :: dom
+    integer,      intent(in)    :: i, j, zlev
+    integer,      intent(in)    :: offs(N_BDRY+1)
+    integer,      intent(in)    :: dims(2,N_BDRY+1)
+
+    integer :: d, id
+
+    d = dom%id + 1
+    id = idx (i, j, offs, dims) + 1
+
+    if (dom%mask_n%elts(id) >= ADJZONE) res_cur%data(d)%elts(id) = f_cur%data(d)%elts(id) - Au_cur%data(d)%elts(id)
+  end subroutine cal_res
+
+  subroutine point_to (ptr, field)
+    ! Associates ptr with field. Passing a local or result field through a target dummy argument
+    ! keeps the association valid until the caller nullifies ptr.
+    implicit none
+    type(Float_Field), pointer :: ptr
+    type(Float_Field), target  :: field
+
+    ptr => field
+  end subroutine point_to
 
   
   subroutine res_err (f, u, Lu, nrm_f, l, err)

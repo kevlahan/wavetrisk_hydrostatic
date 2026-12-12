@@ -22,6 +22,11 @@ module test_case_mod
   character(10)  :: stratification = "tanh"
   character(255) :: coords         = "uniform" ! not used if sigma_z = .true.
   logical        :: local_spec
+
+  ! Local data and coordinates gathered by define_data_* in spherical_harmonics.f90. Kept here rather than
+  ! in the program, so those routines need no trampolines, which would fail on a non-executable stack.
+  integer                             :: idata_loc
+  real(dp), dimension(:), allocatable :: data_loc, lat_loc, lon_loc
   
 contains
   

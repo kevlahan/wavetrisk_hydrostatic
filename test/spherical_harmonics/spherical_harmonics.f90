@@ -29,8 +29,8 @@ program spherical_harmonics
    
   implicit none
 
-  integer                             :: idata_loc, nmax
-  real(dp), dimension(:), allocatable :: data, data_loc, lat_loc, lon_loc
+  integer                             :: nmax
+  real(dp), dimension(:), allocatable :: data
 
   call init_arch_mod
   call init_comm_mpi_mod
