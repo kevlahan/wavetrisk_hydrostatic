@@ -610,3 +610,57 @@ Campaign `runs/claude-prod.YAY64H/`, 160 tasks on five nodes:
 | spherical_harmonics | 57601 / 57602 | `cp_0025`, `cp_0050` as job 57559 | Spectra archive and filtered stdout identical, and equal to job 57559 |
 
 **Result: pass.** Climate stdout differs only by 2.6's `Optimized solver paths: on`; the harness compared raw stdout and marked job 57596 failed on that line, which was reviewed and is intended. Build 57599 failed on a harness error (the `shtools` and `fftw` modules were not loaded); its run 57600 was cancelled and the corrected build was 57601.
+
+## `mode_split` and the elliptic solver (11 December 2026)
+
+**Gap.** `mode_split = .true.` is the standard production setting for `drake`, but its driver default is `.false.`, so no check of 2.6 had run the barotropic–baroclinic split or its elliptic solver. Builds on fir reported `-Wtrampolines` warnings in that solver.
+
+### Trampolines: `main` crashed in every `mode_split` run (campaign `runs/claude-modesplit.4MeDu2/`)
+
+Four internal procedures that use host variables are passed to `apply_onescale_to_patch`: `cal_jacobi` and `cal_res` (`lin_solve.f90`), and `complete_elliptic_lo` and `cal_elliptic_lo_diag` (`barotropic_2d.f90`). gfortran builds a trampoline on the stack for each. Linux builds link with `-z noexecstack` (since `8339f14ec`), so the first call stops the run with SIGSEGV. macOS GCC uses heap trampolines and does not show the fault. With LTO the warning appears at the link step, and the Makefile passes `-Wno-trampolines`, so local builds were silent.
+
+Drake, `PARAM=param_J6`, `mode_split = .true.`, 160 tasks, `dt_write 0.01`, `time_end 0.025` (15 steps, 3 saves, 3 restarts):
+
+| Job | Build | Result |
+|---|---|---|
+| 57604 A | `main` `1ba5ab7df`, normal link | SIGSEGV on all ranks |
+| 57604 B | `main`, executable stack | completes |
+| 57604 C | legacy `3dac99199`, executable stack | completes; all 7 outputs identical to B |
+| 57608 / 57609 D | fix, normal link (`GNU_STACK RW`) | all 7 outputs identical to C |
+
+The fix makes the four routines module procedures that read their operands through private module pointers, set before each traversal and nullified after it; the arithmetic is unchanged. A scan of every test case with `-Wtrampolines` at compile and link (57606 on `main`, 57607 on the fix; 57605 was cancelled because the link flag was missing) also found four in the `spherical_harmonics` driver (`define_data_*`). Their shared variables moved into that test case's module; the scan of 57610 found none, and 57611 reproduced the spectra and stdout of 57559. `tke1d` did not build on `main` (a 148-character line truncated `tau_mu` to `tau`); fixed separately.
+
+Commits on `main`: `8eab3d542` (trampolines), `c995ff25d` (`tke1d`).
+
+### Profile of the solver (campaign `runs/claude-msprof.YHFLzW/`)
+
+Diagnostic build only: `MPI_Wtime` timers around the solver routines and the step, written per rank. Drake J6–J8, `mode_split = .true.`, 160 tasks, 30 steps without saves; mean over steps 6–30 of the per-step maximum over ranks. The rank that set the step time showed the same solver times as the maximum over ranks.
+
+| ms per step | 57613, `c995ff25d` | 57619, `a852cc03c` |
+|---|---|---|
+| Whole step | 539.7 | 495.4 |
+| Elliptic solve | 167.8 | 129.8 |
+| Operator application (137 calls) | 79.9 | 77.4 |
+| Coarse BiCGSTAB at J6 (6 calls, about 4 iterations each) | 77.3 | 56.9 |
+| Dot products (108 calls) | 30.5 | 9.1 |
+| Jacobi iterations (56 calls) | 58.6 | 41.5 |
+| Diagonal (56 calls, then 2) | 11.8 | 0.4 |
+| Residuals (27 calls) | 20.8 | 20.1 |
+| Rest of the barotropic step | 22.9 | 19.5 |
+
+Rows overlap: the operator runs inside the Jacobi, residual and BiCGSTAB rows. Every call count is equal in the two profiles. The step totals come from separate allocations and include their variation; the solver rows are the reliable comparison. The coarse solve has about 250 nodes per rank at J6 and is latency-bound.
+
+### Two changes, each byte-identical
+
+Gates, set before each run: all 7 outputs of the 15-step run identical to 57604 C; runs in the order `main`, change, change, `main` in one allocation; adopt if both pairs gain.
+
+| Commit | Change | Identity | Paired runs (ms) | Gain |
+|---|---|---|---|---|
+| `e84bd2e61` | Compute the Jacobi diagonal once per scale per solve: it depends on topography, the previous free surface and geometry only | 57615: identical | 530.6, 514.0, 525.1, 532.1 | 17 and 7 ms, mean 12 |
+| `a852cc03c` | Drop the exchanges in `dot_product_ff`; exchange the initial BiCGSTAB residual once. A single-level exchange never marks a field current, so each repeated exchange communicated | 57617: identical | 528.0, 498.8, 509.6, 515.6 | 29 and 6 ms, mean 18 |
+
+For `a852cc03c` a diagnostic build also exchanged a copy of each dot-product operand and stopped on any changed value: 3,400 checks per rank, none changed, outputs identical. Single allocations each: practical comparisons, not repeatability across allocations. Together the profile shows the solve 38 ms shorter.
+
+### Parked: the operator's input exchange
+
+`elliptic_lo` exchanges its input first. About 65–70 of its 137 calls per step receive an input that is already current: `Lu(s)` and `Lu(p)` in BiCGSTAB, the initial residual after the exchange of `u`, and the first Jacobi iteration after `lc`. At about 0.1 ms per exchange (21 ms saved for 216 exchanges in the dot products) the saving is 6–7 ms per step, about 1.3%, below the pair-to-pair spread above. It would change the operator's contract across `barotropic_2d.f90` and `lin_solve.f90`. Reopen if exchanges become relatively more expensive (for example at higher task counts) or if the solver is restructured. Further reductions of the coarse solve change its iterations and therefore its results.
