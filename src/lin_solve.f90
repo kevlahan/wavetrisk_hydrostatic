@@ -458,8 +458,10 @@ contains
     corr = u; call zero_float_field (corr, AT_NODE, lmin_in=level_start)
 
     ! Initialize float fields
-    call residual (f, u, Lu, l, res)
+    call residual (f, u, Lu, l, res); call update_bdry (res, l, 954)
     
+    ! Every operand of dot_product_ff below has current boundaries: res0, p and s are copies of the
+    ! exchanged residual, lc exchanges its result, and Ap and As are exchanged after each application of Lu
     res0 = res
     p    = res0
     s    = res0
@@ -543,15 +545,13 @@ contains
   
   function dot_product_ff (s1, s2, l) result(val)
     ! Calculates dot product of s1 and s2 at scale l
+    ! (the boundaries of s1 and s2 at scale l must be current: they are not exchanged here)
     implicit none
     integer,                   intent(in)    :: l
     type(Float_Field), target, intent(inout) :: s1, s2
     real(dp)                                 :: val
 
     integer :: d, j
-
-    call update_bdry (s1, l, 954)
-    call update_bdry (s2, l, 955)
 
     dot_product_loc = 0.0_dp
     do d = 1, size(grid)
