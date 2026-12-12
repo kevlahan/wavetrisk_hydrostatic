@@ -36,7 +36,7 @@ There are two basic sub-models:
 
 ### Version history
 ##### WAVETRISK 2.6
-Faster regular timestep for the native domain solver, with byte-identical results (see `docs/wavetrisk-2.6-notes.md` and [Section 2.2](#markdown-header-22-optimization)). At 160 MPI tasks the adaptive J5–J7 `climate` case with Simple Physics and 30 layers runs 2.0× faster at tolerance 0.025 and 2.3× faster at 0.05.
+Faster regular timestep for the native domain solver, with byte-identical results (see `docs/wavetrisk-2.6-notes.md` and [Section 2.2](#markdown-header-22-optimization)). At 160 MPI tasks the adaptive J5–J7 `climate` case with Simple Physics and 30 layers runs 2.0× faster at tolerance 0.025 and 2.3× faster at 0.05. 2.6 also speeds up the elliptic solver used by `mode_split` and fixes `mode_split` runs, which crashed on Linux.
 
 - Boundary exchange routes are cached between grid adaptations instead of being recomputed for every exchange.
 - RHS boundary exchanges are made for all vertical layers at once, so each grid level needs one communication round rather than one per layer, and the repeated exchange of the scalar fluxes is removed.

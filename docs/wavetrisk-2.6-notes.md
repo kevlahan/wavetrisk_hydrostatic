@@ -1,6 +1,6 @@
 # WAVETRISK 2.6 release notes
 
-WAVETRISK 2.6 speeds up the regular timestep of the native Domain solver. Results are unchanged: every output is byte-identical to WAVETRISK 2.5 when both are built with floating-point contraction disabled, as release builds now are.
+WAVETRISK 2.6 speeds up the regular timestep of the native Domain solver and the elliptic solver used by `mode_split`, and fixes a crash in every `mode_split` run on Linux. Results are unchanged: every output is byte-identical to WAVETRISK 2.5 when both are built with floating-point contraction disabled, as release builds now are.
 
 ## Summary
 
@@ -12,6 +12,8 @@ WAVETRISK 2.6 speeds up the regular timestep of the native Domain solver. Result
 The test case is the adaptive `climate` case compiled with `PARAM=param_J5` (`max_level = 7`): Simple Physics, 30 layers, restarting from a checkpoint. It runs 40 steps with a vertical remap every 5 steps. Each entry averages, over steps 21–30 / 31–40, the step time of the slowest rank.
 
 Strong-scaling efficiency from 20 to 160 tasks at tolerance 0.025 rose from 59 / 64% to 74 / 79%. The changes that remove communication rounds matter more as the number of ranks grows. At 20 tasks the speedup is 1.6×.
+
+With `mode_split = .true.` (`drake` J6–J8, 6 layers, 160 tasks) the elliptic solve takes 130 ms per step instead of 168 ms, and the step about 495 ms instead of about 540 ms.
 
 ## Changes
 
@@ -27,6 +29,18 @@ Strong-scaling efficiency from 20 to 160 tasks at tolerance 0.025 rose from 59 /
 
 - **Flux restriction plans** (`multi_level.f90`). The indices used by `cpt_or_restr_flux` are computed once per Domain and level in each RHS evaluation and reused for all layers. Grid topology and restriction masks do not change during an RHS evaluation.
 - **Threshold norms in one pass** (`integrate.f90`, `lnorms.f90`). The area-integrated L2 norms used to set the adaptive thresholds are computed for all layers and variables in one traversal by the new `integrate_tri3`. It builds the triangle mask once rather than 90 times per step and evaluates each integrand once per node rather than once per adjacent triangle. Each integral keeps its own summation order and global sum, so the norms are unchanged bit for bit.
+
+### Elliptic solver (`mode_split`)
+
+Always on; used by `Full_Multigrid` and `Scheduled_Relaxation_Jacobi` in `lin_solve.f90`.
+
+- **Diagonal computed once per solve.** The diagonal of the elliptic operator depends only on the topography, the previous free surface and the geometry, which do not change during a solve. `Jacobi_iteration` recomputed it and exchanged its boundaries on every iteration. It is now computed and exchanged once per scale, the first time that scale is smoothed, and kept until the solve ends.
+- **No exchanges in the dot products.** `dot_product_ff` exchanged the boundaries of both operands, and an exchange of a single scale always communicates. Every operand in `bicgstab` is already current: `lc` exchanges its result, and the operator results are exchanged after each application. `bicgstab` now exchanges its initial residual once, and `dot_product_ff` no longer exchanges.
+
+### Fixes
+
+- **`mode_split` crashed on Linux.** Four internal procedures of the elliptic solver were passed to `apply_onescale_to_patch` and needed trampolines, which gfortran builds on the stack: `cal_jacobi`, `cal_res`, `complete_elliptic_lo` and `cal_elliptic_lo_diag`. Linux builds link with `-z noexecstack`, so every `mode_split` run stopped with SIGSEGV at the first solve. 2.5 has the same fault. They are now module procedures that read their operands through module pointers. The `spherical_harmonics` driver had four more (`define_data_*`, used by its spectrum on the sphere); their shared variables moved into its test case module. macOS builds use heap trampolines and were not affected.
+- **`tke1d` did not compile.** A line over 132 characters truncated `tau_mu` to `tau`.
 
 ### Build
 
@@ -46,6 +60,9 @@ Release tree, unmodified production drivers (only the run length and save interv
 | `climate`, J5–J7, Simple Physics, 30 layers, adaptive time step: restart from a checkpoint, 21 steps through two in-run saves (checkpoint, restart, VTK output) | Checkpoints, VTK archives, step log, printed output | Identical; the only extra line is `Optimized solver paths: on` |
 | `drake`, default input (J6–J8, 6 layers, tolerance 2e-2): fresh start, 278 steps through two in-run saves | Checkpoints, VTK archives, step log | Identical |
 | `spherical_harmonics` on the 0.025 and 0.05 climate checkpoints | Spectra archive, printed output | Identical |
+| `drake` with `mode_split = .true.` (J6–J8, 6 layers, tolerance 2e-2): fresh start, 15 steps through two in-run saves | Checkpoints, VTK archives, step log | Identical, for the trampoline fix and for each solver change. 2.5 was linked with an executable stack, since it has the same trampoline fault |
+
+Each solver change was also timed against the tree before it in one allocation (runs in the order before, after, after, before). Mean step time fell by 12 ms (pairs of 7 and 17 ms) for the cached diagonal and by 18 ms (pairs of 6 and 29 ms) for the dot products. A diagnostic build exchanged a copy of every dot-product operand and found no value that the removed exchanges would have changed. With the trampoline fix, a build of every test case with `-Wtrampolines` at compile and link reported no trampolines; `tke1d` was not scanned because it did not compile until its fix.
 
 Qualification driver (`climate` with the same configuration calls, fixed 40-step window, recording the domain work, per-rank state, adaptive thresholds and final checkpoint at every step):
 
@@ -63,9 +80,15 @@ Not verified: long runs, other test cases and physics packages, other compilers,
 
 - To use the optimized paths in another driver, call `configure_solver_paths` before `initialize`. It turns them on only for the qualified configuration. Extending them to other configurations requires checking that results stay byte-identical there.
 - `integrate_tri3 (fun1, fun2, fun3, zlo, zhi, vals)` integrates three functions over the adaptive triangular grid on layers `zlo` to `zhi`. The functions must depend only on the node (as the L2 norm integrands do).
+- `dot_product_ff` in `lin_solve.f90` does not exchange boundaries: both operands must be current at the scale of the product.
+- The Makefile passes `-Wno-trampolines`, and with LTO the warning is only issued at the link step. To check that no new trampoline has been introduced, build with `-Wtrampolines` added to both `FFLAGS` and `LDFLAGS`. A trampoline crashes on Linux, where builds link with `-z noexecstack`.
 - The layer-batched RHS keeps a per-layer copy of each scratch field it uses: fluxes, Laplacians, divergence, Bernoulli function, kinetic energy, vorticity and `qe`. Its memory use therefore grows with the number of layers. The increase in peak memory has not been measured.
 
 ## Future work
+
+### Elliptic solver
+
+The operator `elliptic_lo` exchanges its input at the start of every call. About half of its 137 calls per step receive an input that is already current, mostly in `bicgstab`. Removing those exchanges would save about 6–7 ms per step and would require the callers to guarantee current inputs. The rest of the coarse solve cost is communication latency on the coarsest scale; reducing it means changing the iterations, and therefore the results.
 
 ### Optimized solver paths for `drake`
 
