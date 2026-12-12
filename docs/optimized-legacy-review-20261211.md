@@ -688,7 +688,9 @@ Harness corrections (no solver change): 57620 (Laplace imports missing in the or
 
 **Exposure of earlier `main`.** From the batched RHS on `main` until `9da9afda5`, adaptive J5–J7 runs with fewer tasks than Domains could crash at a restart. Uniform J7 and 160-task J5–J7 were safe.
 
-**Not verified.** Laplacians of order 0; adaptive `param_J7` with `max_level` above 7.
+**Laplacians of order 0** (57642 build, 57643 run, `main` `9da9afda5` vs legacy, `Laplace_sclr = Laplace_divu = Laplace_rotu = 0` set in the `climate` driver; both logs print it): `climate` J5–J7, 22 steps, 2 saves, 3 restarts, at 160 and at 20 tasks. All 6 outputs and stdout identical at both counts.
+
+**Not verified.** Adaptive `param_J7` with `max_level` above 7.
 
 **Testing rule (user, recorded).** Validation includes runs with fewer tasks than Domains through at least one restart.
 
