@@ -664,3 +664,32 @@ For `a852cc03c` a diagnostic build also exchanged a copy of each dot-product ope
 ### Parked: the operator's input exchange
 
 `elliptic_lo` exchanges its input first. About 65–70 of its 137 calls per step receive an input that is already current: `Lu(s)` and `Lu(p)` in BiCGSTAB, the initial residual after the exchange of `u`, and the first Jacobi iteration after `lc`. At about 0.1 ms per exchange (21 ms saved for 216 exchanges in the dot products) the saving is 6–7 ms per step, about 1.3%, below the pair-to-pair spread above. It would change the operator's contract across `barotropic_2d.f90` and `lin_solve.f90`. Reopen if exchanges become relatively more expensive (for example at higher task counts) or if the solver is restructured. Further reductions of the coarse solve change its iterations and therefore its results.
+
+## Original solver paths removed; restart crash fixed (11 December 2026, campaign `runs/claude-rmpaths.sxPZky/`)
+
+**Decision (user).** Keep only the optimized solver in `main`. `configure_solver_paths` had enabled the layer-batched RHS and the cached boundary routes only for J5–J7 with all horizontal Laplacians of order 2 (called by the `climate` driver only); every other configuration took the original paths. The original paths, `configure_solver_paths` and the uncached boundary routes are removed. The batched RHS now branches on each Laplacian order (0, 1, 2): the order-2 assumption was the part of the gate that protected correctness. `cal_divu_ml` stays public because the `spherical_harmonics` driver calls it. The `climate` driver is again identical to legacy `3dac99199`.
+
+**Defect found by the checks.** `fit_scratch` (`multi_level.f90`) allocated the per-Domain array of each batched-RHS scratch field once, at its first use. A restart calls `distribute_grid`, which rebalances Domains by the checkpointed load, and a rank that gained a Domain read past the array in the next RHS (SIGSEGV in `fit_scratch` under `laplacian_prepass`). The array is now reallocated when the Domain count changes. Every earlier check had one Domain per rank (160 tasks on the 160 Domains of `param_J5`), or no restart (the 20-task timing windows), so none exercised it. A `DEBUG=check` build (57634) stopped first at an older bound violation in `barotropic_correction` (`q` declared `1:zlevels`, read at `zlevels+1`, `barotropic_2d.f90:92`); it is also in legacy and was left unchanged.
+
+Gates, set before the runs: all outputs byte-identical (stdout too where a reference digest exists); a rebalancing claim requires a diagnostic print showing ranks whose Domain count changed at a restart. All runs go through saves and restarts.
+
+| Job | Case | Result |
+|---|---|---|
+| 57623 | All builds; every test case compiled (`spherical_harmonics` in 57628 with its modules) | No warnings |
+| 57624 | `climate` J5–J7, 160 tasks, 21 steps, 2 saves, 3 restarts, vs legacy 57596 | Identical, outputs and stdout |
+| 57624 | `climate` with `Laplace_sclr = Laplace_divu = Laplace_rotu = 1`, legacy vs new | Identical, outputs and stdout |
+| 57629 | `spherical_harmonics` | Spectra `0228a5f5`, stdout `80e79c8b`, as 57559 |
+| 57630 | `drake` J6–J8 vs legacy 57598; then `mode_split` | J6–J8 identical; `mode_split` SIGSEGV after the first restart |
+| 57636 (fix) | `drake` J6–J8 vs 57598; `mode_split` vs 57604 C; uniform J7 legacy vs new | All identical; `mode_split` print: 155 of 160 ranks changed Domain count |
+| 57638 (fix) | `climate` J5–J7, 20 tasks (8 Domains per rank), legacy / `main` `f49839e2f` / fix | Fix identical to legacy; 10 ranks changed count. `main` SIGSEGV in `fit_scratch` after the second restart |
+| 57641 (fix) | `climate` uniform J7 (`param_J7`, 640 Domains), 160 tasks, fresh start, 23 steps, 3 restarts | Fix identical to legacy; 87 ranks changed count. `main` outputs identical (stdout differs only by its `Optimized solver paths: off` line; `main` used the original paths there) |
+
+Harness corrections (no solver change): 57620 (Laplace imports missing in the order-1 edit), 57625 (saved references have no stdout digest), 57631 (`DEBUG=true` is not a Makefile option), 57640 (fixture `grids` holds only `HR95JT_WT_004`; J7 needs the full set). 57626 failed on the removed `cal_divu_ml`, restored in 57628. The 160-task `climate` and `spherical_harmonics` checks ran before the fix; the fix acts only when a rank's Domain count changes, which does not happen there.
+
+**Exposure of earlier `main`.** From the batched RHS on `main` until `9da9afda5`, adaptive J5–J7 runs with fewer tasks than Domains could crash at a restart. Uniform J7 and 160-task J5–J7 were safe.
+
+**Not verified.** Laplacians of order 0; adaptive `param_J7` with `max_level` above 7.
+
+**Testing rule (user, recorded).** Validation includes runs with fewer tasks than Domains through at least one restart.
+
+Commits on `main` (pushed to Bitbucket and GitHub; local `main` and fir updated): `6354a5840` (removal and fix), `9da9afda5` (manual and 2.6 notes).
