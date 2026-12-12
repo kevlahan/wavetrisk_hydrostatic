@@ -20,7 +20,7 @@ program climate
   use checkpoint_mod,      only : dump_adapt_mpi 
   use io_vtk_mod,          only : write_and_export
   use main_mod,            only : initialize, time_step
-  use multi_level_mod,     only : configure_solver_paths, trend_ml
+  use multi_level_mod,     only : trend_ml
   use std_atm_profile_mod, only : std_surf_pres
 
   use test_case_mod,       only : assign_functions, dz, initialize_seed, print_log, print_test_case_parameters,  &
@@ -100,9 +100,6 @@ program climate
   ! !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
   !    Initialization
   ! !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
-  ! Use the optimized solver paths if this configuration has been qualified for them
-  call configure_solver_paths
-
   call assign_functions
   call initialize_seed
   call initialize (run_id)

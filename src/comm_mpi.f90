@@ -19,7 +19,7 @@ module comm_mpi_mod
 
   private
   public :: cal_load_balance, check_alltoall_lengths, init_comm_mpi, init_comm_mpi_mod
-  public :: get_timing, start_timing, stop_timing, configure_boundary_cache
+  public :: get_timing, start_timing, stop_timing
   public :: comm_communication_mpi, comm_masks_mpi, comm_nodes3_mpi, comm_nodes9_mpi, comm_patch_conn_mpi
   public :: recv_lengths, send_lengths,recv_offsets, send_offsets, req
   public :: gather_int, gather_vec, sum_int, sync_array, sync_max_real, sync_max_int, sync_min_int, sync_min_real, sum_real
@@ -101,18 +101,10 @@ module comm_mpi_mod
      type(Float_Field), pointer :: field => null()
   end type Boundary_Field
 
-  logical :: cache_boundaries = .false.
   type(Boundary_Plan), pointer :: boundary_plans => null()
 
 contains
 
-  subroutine configure_boundary_cache (use_cache)
-    ! Select cached route plans (true) or the original route computation for each exchange
-    logical, intent(in) :: use_cache
-
-    call invalidate_boundary_plans
-    cache_boundaries = use_cache
-  end subroutine configure_boundary_cache
 
   subroutine invalidate_boundary_plans
     type(Boundary_Plan), pointer :: old
@@ -278,11 +270,9 @@ contains
   end subroutine install_cached_boundary
 
   subroutine post_boundary_exchange(tag, plan)
-    ! Size the receive buffer and post all receives, then all sends, in ascending rank order.
-    ! Without a cached plan every other rank is a potential peer.
+    ! Size the receive buffer and post all receives, then all sends, in ascending rank order
     integer, intent(in) :: tag
     type(Boundary_Plan), pointer, intent(in) :: plan
-    integer :: r
 
     if (.not. allocated(recv_buf%elts)) then
        allocate(recv_buf%elts(recv_buf%length))
@@ -292,14 +282,8 @@ contains
     end if
 
     nreq = 0
-    if (associated(plan)) then
-       call post_boundary_requests(tag, plan%recv_peers, .true.)
-       call post_boundary_requests(tag, plan%send_peers, .false.)
-    else
-       if (recv_buf%length > 0) recv_buf%elts = 0.0_dp
-       call post_boundary_requests(tag, [(r, r = 1, n_process)], .true.)
-       call post_boundary_requests(tag, [(r, r = 1, n_process)], .false.)
-    end if
+    call post_boundary_requests(tag, plan%recv_peers, .true.)
+    call post_boundary_requests(tag, plan%send_peers, .false.)
   end subroutine post_boundary_exchange
 
   subroutine post_boundary_requests(tag, peers, incoming)
@@ -631,7 +615,6 @@ contains
   subroutine init_comm_mpi_mod()
     implicit none
 
-    call configure_boundary_cache (.false.)
     call init(send_buf_i, 0)
     call init(recv_buf_i, 0)
     call init(send_buf,   0)
@@ -1255,84 +1238,17 @@ contains
 
     if (field%bdry_uptodate) return
 
-    nullify(plan)
     tag = TAG_BDRY_S
     field%bdry_tag = tag
 
-    if (cache_boundaries) then
-       plan => get_boundary_plan(l_start, l_end)
-       call prepare_boundary_0(field, plan)
-    else
-       call prepare_original_boundary_0(field, l_start, l_end)
-    end if
+    plan => get_boundary_plan(l_start, l_end)
+    call prepare_boundary_0(field, plan)
 
     call post_boundary_exchange(tag, plan)
 
     call cp_bdry_inside (field)
   end subroutine update_bdry__start1_0
 
-  subroutine prepare_original_boundary_0(field, l_start, l_end)
-    type(Float_Field), intent(in) :: field
-    integer, intent(in) :: l_start, l_end
-    integer :: d_src, d_dest, dest
-    integer :: i, id, lev, multipl, r_dest, r_src
-
-    if (field%pos == AT_EDGE) then
-       multipl = EDGE
-    else
-       multipl = 1
-    end if
-
-    send_buf%length = 0
-
-    do r_dest = 1, n_process
-       send_offsets(r_dest) = send_buf%length
-
-       if (r_dest /= rank+1) then
-          do d_src = 1, n_domain(rank+1)
-             do d_dest = 1, n_domain(r_dest)
-                dest = glo_id(r_dest,d_dest) + 1
-
-                do i = 1, grid(d_src)%pack(field%pos,dest)%length
-                   id  = grid(d_src)%pack(field%pos,dest)%elts(i)
-                   lev = grid(d_src)%level%elts(id/multipl+1)
-
-                   if (lev >= l_start .and. lev <= l_end) then
-                      call append (send_buf, field%data(d_src)%elts(id+1))
-                   end if
-                end do
-             end do
-          end do
-       end if
-
-       send_lengths(r_dest) = send_buf%length - send_offsets(r_dest)
-    end do
-
-    recv_buf%length = 0
-
-    do r_src = 1, n_process
-       recv_offsets(r_src) = recv_buf%length
-
-       if (r_src /= rank+1) then
-          do d_src = 1, n_domain(r_src)
-             do d_dest = 1, n_domain(rank+1)
-                dest = glo_id(r_src,d_src) + 1
-
-                do i = 1, grid(d_dest)%unpk(field%pos,dest)%length
-                   id = abs(grid(d_dest)%unpk(field%pos,dest)%elts(i))
-                   lev = grid(d_dest)%level%elts(id/multipl+1)
-
-                   if (lev >= l_start .and. lev <= l_end) then
-                      recv_buf%length = recv_buf%length + 1
-                   end if
-                end do
-             end do
-          end do
-       end if
-
-       recv_lengths(r_src) = recv_buf%length - recv_offsets(r_src)
-    end do
-  end subroutine prepare_original_boundary_0
 
   subroutine prepare_boundary_0(field, plan)
     type(Float_Field), intent(inout), target :: field
@@ -1354,99 +1270,17 @@ contains
 
     if (all(field%bdry_uptodate)) return
 
-    nullify(plan)
     tag = TAG_BDRY_V
     field%bdry_tag = tag
 
-    if (cache_boundaries) then
-       plan => get_boundary_plan(l_start, l_end)
-       call prepare_boundary_1(field, plan)
-    else
-       call prepare_original_boundary_1(field, l_start, l_end)
-    end if
+    plan => get_boundary_plan(l_start, l_end)
+    call prepare_boundary_1(field, plan)
 
     call post_boundary_exchange(tag, plan)
 
     call cp_bdry_inside (field)
   end subroutine update_bdry__start1_1
 
-  subroutine prepare_original_boundary_1(field, l_start, l_end)
-    type(Float_Field), intent(in) :: field(:)
-    integer, intent(in) :: l_start, l_end
-    integer :: d_src, d_dest, dest
-    integer :: i, id, lev, multipl, r_dest, r_src
-    integer :: i1, pos
-
-    send_buf%length = 0
-
-    do r_dest = 1, n_process
-       send_offsets(r_dest) = send_buf%length
-
-       if (r_dest /= rank+1) then
-          do d_src = 1, n_domain(rank+1)
-             do d_dest = 1, n_domain(r_dest)
-                dest = glo_id(r_dest,d_dest) + 1
-
-                do i1 = 1, size(field)
-                   pos = field(i1)%pos
-
-                   if (pos == AT_EDGE) then
-                      multipl = EDGE
-                   else
-                      multipl = 1
-                   end if
-
-                   do i = 1, grid(d_src)%pack(pos,dest)%length
-                      id  = grid(d_src)%pack(pos,dest)%elts(i)
-                      lev = grid(d_src)%level%elts(id/multipl+1)
-
-                      if (lev >= l_start .and. lev <= l_end) then
-                         call append (send_buf, field(i1)%data(d_src)%elts(id+1))
-                      end if
-                   end do
-                end do
-             end do
-          end do
-       end if
-
-       send_lengths(r_dest) = send_buf%length - send_offsets(r_dest)
-    end do
-
-    recv_buf%length = 0
-
-    do r_src = 1, n_process
-       recv_offsets(r_src) = recv_buf%length
-
-       if (r_src /= rank+1) then
-          do d_src = 1, n_domain(r_src)
-             dest = glo_id(r_src,d_src) + 1
-
-             do d_dest = 1, n_domain(rank+1)
-                do i1 = 1, size(field)
-                   pos = field(i1)%pos
-
-                   if (pos == AT_EDGE) then
-                      multipl = EDGE
-                   else
-                      multipl = 1
-                   end if
-
-                   do i = 1, grid(d_dest)%unpk(pos,dest)%length
-                      id = abs(grid(d_dest)%unpk(pos,dest)%elts(i))
-                      lev = grid(d_dest)%level%elts(id/multipl+1)
-
-                      if (lev >= l_start .and. lev <= l_end) then
-                         recv_buf%length = recv_buf%length + 1
-                      end if
-                   end do
-                end do
-             end do
-          end do
-       end if
-
-       recv_lengths(r_src) = recv_buf%length - recv_offsets(r_src)
-    end do
-  end subroutine prepare_original_boundary_1
 
   subroutine prepare_boundary_1(field, plan)
     type(Float_Field), intent(inout), target :: field(:)
@@ -1471,105 +1305,17 @@ contains
 
     if (all(field%bdry_uptodate)) return
 
-    nullify(plan)
     tag = TAG_BDRY_A
     field%bdry_tag = tag
 
-    if (cache_boundaries) then
-       plan => get_boundary_plan(l_start, l_end)
-       call prepare_boundary_2(field, plan)
-    else
-       call prepare_original_boundary_2(field, l_start, l_end)
-    end if
+    plan => get_boundary_plan(l_start, l_end)
+    call prepare_boundary_2(field, plan)
 
     call post_boundary_exchange(tag, plan)
 
     call cp_bdry_inside (field)
   end subroutine update_bdry__start1_2
 
-  subroutine prepare_original_boundary_2(field, l_start, l_end)
-    type(Float_Field), intent(in) :: field(:,:)
-    integer, intent(in) :: l_start, l_end
-    integer :: d_src, d_dest, dest
-    integer :: i, id, lev, multipl, r_dest, r_src
-    integer :: i1, i2, pos
-
-    send_buf%length = 0
-
-    do r_dest = 1, n_process
-       send_offsets(r_dest) = send_buf%length
-
-       if (r_dest /= rank+1) then
-          do d_src = 1, n_domain(rank+1)
-             do d_dest = 1, n_domain(r_dest)
-                dest = glo_id(r_dest,d_dest) + 1
-
-                do i2 = 1, size(field,2)
-                   do i1 = 1, size(field,1)
-                      pos = field(i1,i2)%pos
-
-                      if (pos == AT_EDGE) then
-                         multipl = EDGE
-                      else
-                         multipl = 1
-                      end if
-
-                      do i = 1, grid(d_src)%pack(pos,dest)%length
-                         id  = grid(d_src)%pack(pos,dest)%elts(i)
-                         lev = grid(d_src)%level%elts(id/multipl+1)
-
-                         if (lev >= l_start .and. lev <= l_end) then
-                            call append ( &
-                                 send_buf, &
-                                 field(i1,i2)%data(d_src)%elts(id+1))
-                         end if
-                      end do
-                   end do
-                end do
-             end do
-          end do
-       end if
-
-       send_lengths(r_dest) = send_buf%length - send_offsets(r_dest)
-    end do
-
-    recv_buf%length = 0
-
-    do r_src = 1, n_process
-       recv_offsets(r_src) = recv_buf%length
-
-       if (r_src /= rank+1) then
-          do d_src = 1, n_domain(r_src)
-             dest = glo_id(r_src,d_src) + 1
-
-             do d_dest = 1, n_domain(rank+1)
-                do i2 = 1, size(field,2)
-                   do i1 = 1, size(field,1)
-                      pos = field(i1,i2)%pos
-
-                      if (pos == AT_EDGE) then
-                         multipl = EDGE
-                      else
-                         multipl = 1
-                      end if
-
-                      do i = 1, grid(d_dest)%unpk(pos,dest)%length
-                         id = abs(grid(d_dest)%unpk(pos,dest)%elts(i))
-                         lev = grid(d_dest)%level%elts(id/multipl+1)
-
-                         if (lev >= l_start .and. lev <= l_end) then
-                            recv_buf%length = recv_buf%length + 1
-                         end if
-                      end do
-                   end do
-                end do
-             end do
-          end do
-       end if
-
-       recv_lengths(r_src) = recv_buf%length - recv_offsets(r_src)
-    end do
-  end subroutine prepare_original_boundary_2
 
   subroutine prepare_boundary_2(field, plan)
     type(Float_Field), intent(inout), target :: field(:,:)
@@ -1646,11 +1392,7 @@ contains
 
     if (nreq > 0) call MPI_Waitall (nreq, req(1:nreq), MPI_STATUSES_IGNORE)
 
-    if (cache_boundaries) then
-       call finish_cached_boundary_0(field, l_start, l_end)
-    else
-       call install_original_boundary_0(field, l_start, l_end)
-    end if
+    call finish_cached_boundary_0(field, l_start, l_end)
 
     ! Assumes this is called either for one level or for all levels
     ! whose boundaries are to be considered current.
@@ -1660,45 +1402,6 @@ contains
     nreq = 0
   end subroutine update_bdry__finish1_0
 
-  subroutine install_original_boundary_0(field, l_start, l_end)
-    type(Float_Field), intent(inout) :: field
-    integer, intent(in) :: l_start, l_end
-    integer :: r_src, d_src, d_dest, id, i, k, lev, multipl, src
-    multipl = merge(EDGE, 1, field%pos == AT_EDGE)
-
-    k = 0
-
-    do r_src = 1, n_process
-       if (r_src == rank+1) cycle
-
-       do d_src = 1, n_domain(r_src)
-          src = glo_id(r_src,d_src) + 1
-
-          do d_dest = 1, n_domain(rank+1)
-             do i = 1, grid(d_dest)%unpk(field%pos,src)%length
-                id = grid(d_dest)%unpk(field%pos,src)%elts(i)
-                lev = grid(d_dest)%level%elts(abs(id)/multipl+1)
-
-                if (lev >= l_start .and. lev <= l_end) then
-                   k = k + 1
-
-                   field%data(d_dest)%elts(abs(id)+1) = &
-                        recv_buf%elts(k)
-
-                   if (id < 0 .and. field%pos == AT_EDGE) then
-                      field%data(d_dest)%elts(abs(id)+1) = &
-                           -field%data(d_dest)%elts(abs(id)+1)
-                   end if
-                end if
-             end do
-          end do
-       end do
-    end do
-
-    if (k /= recv_buf%length) then
-       error stop "update_bdry__finish1_0: receive count mismatch"
-    end if
-  end subroutine install_original_boundary_0
 
   subroutine finish_cached_boundary_0(field, l_start, l_end)
     type(Float_Field), intent(inout), target :: field
@@ -1729,11 +1432,7 @@ contains
 
     if (nreq > 0) call MPI_Waitall (nreq, req(1:nreq), MPI_STATUSES_IGNORE)
 
-    if (cache_boundaries) then
-       call finish_cached_boundary_1(field, l_start, l_end)
-    else
-       call install_original_boundary_1(field, l_start, l_end)
-    end if
+    call finish_cached_boundary_1(field, l_start, l_end)
 
     if (l_start < l_end) field%bdry_uptodate = .true.
 
@@ -1741,54 +1440,6 @@ contains
     nreq = 0
   end subroutine update_bdry__finish1_1
 
-  subroutine install_original_boundary_1(field, l_start, l_end)
-    type(Float_Field), intent(inout) :: field(:)
-    integer, intent(in) :: l_start, l_end
-    integer :: d_dest, d_src, src, id, i, i1, k, lev, multipl, pos, r_src
-
-    k = 0
-
-    do r_src = 1, n_process
-       if (r_src == rank+1) cycle
-
-       do d_src = 1, n_domain(r_src)
-          src = glo_id(r_src,d_src) + 1
-
-          do d_dest = 1, n_domain(rank+1)
-             do i1 = 1, size(field)
-                pos = field(i1)%pos
-
-                if (pos == AT_EDGE) then
-                   multipl = EDGE
-                else
-                   multipl = 1
-                end if
-
-                do i = 1, grid(d_dest)%unpk(pos,src)%length
-                   id = grid(d_dest)%unpk(pos,src)%elts(i)
-                   lev = grid(d_dest)%level%elts(abs(id)/multipl+1)
-
-                   if (lev >= l_start .and. lev <= l_end) then
-                      k = k + 1
-
-                      field(i1)%data(d_dest)%elts(abs(id)+1) = &
-                           recv_buf%elts(k)
-
-                      if (id < 0 .and. pos == AT_EDGE) then
-                         field(i1)%data(d_dest)%elts(abs(id)+1) = &
-                              -field(i1)%data(d_dest)%elts(abs(id)+1)
-                      end if
-                   end if
-                end do
-             end do
-          end do
-       end do
-    end do
-
-    if (k /= recv_buf%length) then
-       error stop "update_bdry__finish1_1: receive count mismatch"
-    end if
-  end subroutine install_original_boundary_1
 
   subroutine finish_cached_boundary_1(field, l_start, l_end)
     type(Float_Field), intent(inout), target :: field(:)
@@ -1822,11 +1473,7 @@ contains
 
     if (nreq > 0) call MPI_Waitall (nreq, req(1:nreq), MPI_STATUSES_IGNORE)
 
-    if (cache_boundaries) then
-       call finish_cached_boundary_2(field, l_start, l_end)
-    else
-       call install_original_boundary_2(field, l_start, l_end)
-    end if
+    call finish_cached_boundary_2(field, l_start, l_end)
 
     if (l_start < l_end) field%bdry_uptodate = .true.
 
@@ -1834,56 +1481,6 @@ contains
     nreq = 0
   end subroutine update_bdry__finish1_2
 
-  subroutine install_original_boundary_2(field, l_start, l_end)
-    type(Float_Field), intent(inout) :: field(:,:)
-    integer, intent(in) :: l_start, l_end
-    integer :: d_dest, d_src, src, i, i1, i2, id, k, lev, multipl, pos, r_src
-
-    k = 0
-
-    do r_src = 1, n_process
-       if (r_src == rank+1) cycle
-
-       do d_src = 1, n_domain(r_src)
-          src = glo_id(r_src,d_src) + 1
-
-          do d_dest = 1, n_domain(rank+1)
-             do i2 = 1, size(field,2)
-                do i1 = 1, size(field,1)
-                   pos = field(i1,i2)%pos
-
-                   if (pos == AT_EDGE) then
-                      multipl = EDGE
-                   else
-                      multipl = 1
-                   end if
-
-                   do i = 1, grid(d_dest)%unpk(pos,src)%length
-                      id = grid(d_dest)%unpk(pos,src)%elts(i)
-                      lev = grid(d_dest)%level%elts(abs(id)/multipl+1)
-
-                      if (lev >= l_start .and. lev <= l_end) then
-                         k = k + 1
-
-                         field(i1,i2)%data(d_dest)%elts(abs(id)+1) = &
-                              recv_buf%elts(k)
-
-                         if (id < 0 .and. pos == AT_EDGE) then
-                            field(i1,i2)%data(d_dest)%elts(abs(id)+1) = &
-                                 -field(i1,i2)%data(d_dest)%elts(abs(id)+1)
-                         end if
-                      end if
-                   end do
-                end do
-             end do
-          end do
-       end do
-    end do
-
-    if (k /= recv_buf%length) then
-       error stop "update_bdry__finish1_2: receive count mismatch"
-    end if
-  end subroutine install_original_boundary_2
 
   subroutine finish_cached_boundary_2(field, l_start, l_end)
     type(Float_Field), intent(inout), target :: field(:,:)
