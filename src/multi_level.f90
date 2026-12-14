@@ -25,7 +25,7 @@ module multi_level_mod
   implicit none
 
   private
-  public :: cpt_or_restr_flux, trend_ml, cal_divu_ml
+  public :: cpt_or_restr_flux, trend_ml, cal_divu_ml, free_layer_scratch
 
   ! Per-layer storage for the layer-batched RHS
   type(Float_Field), allocatable, target :: layer_flux(:,:), layer_lap(:,:), layer_lapdivu(:), layer_divu(:)
@@ -151,6 +151,20 @@ contains
     layer_flux%bdry_uptodate = .false.
     layer_rotu%bdry_uptodate = .false.
   end subroutine publish_all_layers
+
+  subroutine free_layer_scratch
+    ! Free the per-layer scratch of the batched RHS. Called at a restart so that the rebuilt grid
+    ! gets fresh scratch: fields that keep their size would otherwise hold pre-restart values.
+    if (allocated (layer_flux))    deallocate (layer_flux)
+    if (allocated (layer_lap))     deallocate (layer_lap)
+    if (allocated (layer_lapdivu)) deallocate (layer_lapdivu)
+    if (allocated (layer_divu))    deallocate (layer_divu)
+    if (allocated (layer_rotu))    deallocate (layer_rotu)
+    if (allocated (layer_bern))    deallocate (layer_bern)
+    if (allocated (layer_ke))      deallocate (layer_ke)
+    if (allocated (layer_vort))    deallocate (layer_vort)
+    if (allocated (layer_qe))      deallocate (layer_qe)
+  end subroutine free_layer_scratch
 
   subroutine fit_main_scratch
     integer :: d, k

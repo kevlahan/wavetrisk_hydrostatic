@@ -29,7 +29,7 @@ module main_mod
   use lin_solve_mod,      only : Full_Multigrid, Scheduled_Relaxation_Jacobi
   use lnorms_mod,         only : lnorm
   use mask_mod,           only : init_masks, mask_adj_child
-  use multi_level_mod,    only : trend_ml
+  use multi_level_mod,    only : trend_ml, free_layer_scratch
   use NCAR_topo_mod,      only : load_topo
   use refine_patch_mod,   only : add_second_level
   use remap_mod,          only : remap_vertical_coordinates
@@ -1030,5 +1030,7 @@ contains
     end if
 
     nullify (mass, dscalar, h_flux, velo, dvelo, bernoulli, divu, exner, ke, qe, scalar, temp, vort, wc_s, wc_u)
+
+    call free_layer_scratch
   end subroutine deallocate_structures
 end module main_mod
