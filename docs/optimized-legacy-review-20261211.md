@@ -717,3 +717,41 @@ The batched RHS adds about 11% memory here. The window covers 0.025 days from re
 Harness failures, each within a minute of allocation: 10095374 (`make -j8`; the Makefile has no module dependencies), 10095423 (physics `Makefile.inc` not generated). Batch job 10095074 was cancelled while pending.
 
 **Production setup changes (user approved).** `climate_chain.sh`: `--mem` 40G → 160G; the successor name `climate_fir_nibi.sh`, which did not exist, → `climate_chain.sh` (the chain would otherwise have stopped after its first 12-hour job). Chain submitted as fir job 10096583. The check folder was deleted afterwards.
+
+## 30-day run: stale RHS scratch after in-run restarts (12–14 December 2026, campaign `runs/claude-rmpaths.sxPZky/`)
+
+**Question.** Does `main` stay byte-identical to legacy over a long production run with many in-run restarts? The earlier checks covered at most about 25 steps and 3 restarts.
+
+**Run.** Production J5J7Z30 `climate.in` (fir copy: J5–J7, Simple Physics, 30 layers, `tol 5e-2`), fresh start, `dt_write 3`, `time_end 30`, `CP_EVERY 1` (checkpoint, rebalance and restart within the run every 3 days). 160 tasks, 5 bb nodes per run, pinned. Legacy `3dac99199` and `main` `9da9afda5`, contraction off (build 57649; legacy 57650, `main` 57651). Comparison 57652 checked each checkpoint pair as soon as both were final. Gate, set before the run: every checkpoint identical.
+
+**Result: FAIL.** Checkpoints 0–8 (days 0–24) were identical; checkpoint 9 (day 27) differed. The step logs agree through 23,445 steps and 8 in-run restarts, and first differ 65 steps after the restart from the identical checkpoint 8: at 24.0673 days legacy has 640,497 active degrees of freedom and `main` 640,520. Bb13 attempts 57646–57648 (128 tasks, overlapping steps) failed on pinning or were too slow and were cancelled before this run.
+
+**Diagnosis.**
+
+| Jobs | Test | Result |
+|---|---|---|
+| 57653 | Legacy and `main`, each restarted in a fresh process from checkpoint 8, 127 steps | Both identical to legacy's in-run restart; both differ from `main`'s from step 65 |
+| 57657–57659 | From checkpoint 7 in a fresh process, through the in-run restart at day 24 (3,094 steps): unchanged `main`, and `main-free` (frees the per-layer scratch in `deallocate_structures`) | `main` reproduces the divergence at 24.0673 days exactly; `main-free` identical to legacy |
+| 57660 / 57661 | `main-free`, full 30 days (29,342 steps, 11 saves and restarts) vs saved legacy | All 11 checkpoints and all 29,375 step, save and restart lines identical. **PASS** |
+
+57654 failed to compile: the diagnostic patch placed the call before the routine's declarations. Corrected in 57657.
+
+**Cause.** The batched RHS keeps per-layer scratch fields (`layer_flux`, `layer_lap`, `layer_lapdivu`, `layer_divu`, `layer_rotu`, `layer_bern`, `layer_ke`, `layer_vort`, `layer_qe`) as module arrays for the life of the process. `fit_scratch` reallocates and zeroes a field only when its size changes. After an in-run restart, a field that comes back at the same size keeps its pre-restart values, and some slots are read before being rewritten; legacy's fields are created afresh. The divergence is deterministic. A fresh-process restart starts clean, which is why the short checks and the drake and climate restart checks passed. The 6354a5840 fix (resize on Domain-count change) did not cover it.
+
+**Fix: `5050b401a`** ("Free the batched right-hand side's per-layer scratch at a restart"). A public `free_layer_scratch` in `multi_level.f90`, called at the end of `deallocate_structures` in `main.f90`; the same change as `main-free`, plus a comment. Checks of the committed source (fix4 source, 14 December), all byte-identical to legacy, outputs and stdout:
+
+| Jobs | Check | Result |
+|---|---|---|
+| 57750 / 57751 | `climate` J5–J7, default Laplacians, 160 and 20 tasks, 2 saves, 3 restarts | Identical |
+| 57752 / 57753 | `climate` J5–J7, Laplacians of order 0, 160 and 20 tasks | Identical |
+| 57748 / 57749 | `drake` J6–J8 vs 57598; `mode_split` vs 57604 C; uniform J7 | Identical (drake stdout compared only for uniform J7, as before) |
+| 57755 / 57756 | `spherical_harmonics` | Spectra `0228a5f5`, stdout `80e79c8b` |
+| 57754 | Compile every test case | All compile; `spherical_harmonics` needs SHTOOLS and is built separately (57755), as in 57623 |
+
+Not rerun on the final tree: `climate` with Laplacians of order 1 and `climate` uniform J7. The change only frees storage at a restart, and the 30-day run covers the production configuration.
+
+**Exposure.** All `main` builds with the batched RHS before `5050b401a`, in runs with in-run restarts. The fir production chain (job 10096583 onward, binary from `9da9afda5`, restart at every save) is affected: at day 303 on 14 December, after about 65 restarts, it is stable but not bit-reproducible against legacy. The stale values are earlier values of the same fields, read once before being rewritten, so the effect is a small transient perturbation that the flow then amplifies like round-off. Climate statistics are not expected to change materially; this was not measured. The user will rebuild `climateJ5` from `5050b401a` for the next job boundary rather than restart the run.
+
+**Testing rule, extended.** Short restart checks in a fresh process cannot detect state that survives an in-run restart. Long runs with several in-run restarts, compared checkpoint by checkpoint, are needed.
+
+Commits on `main` (pushed to Bitbucket and GitHub; the user's local `main` checkout not updated): `5050b401a` (fix), `fd99e16cd` (2.6 notes).
