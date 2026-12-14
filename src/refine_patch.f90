@@ -28,7 +28,7 @@ module refine_patch_mod
 
   private
   public :: refine, refine_patch, refine_patch1, refine_patch2
-  public :: add_second_level, check_child_required, max_level_exceeded, post_refine
+  public :: add_second_level, check_child_required, comm_root_areas, max_level_exceeded, post_refine
   public :: fill_up_level
   
   integer, parameter :: DOF_PER_PATCH = PATCH_SIZE * PATCH_SIZE * (EDGE + 1)
@@ -339,6 +339,16 @@ contains
     call comm_nodes9_mpi (get_areas, set_areas)
     call apply_to_penta (area_post_comm, NONE, z_null)
   end subroutine add_second_level
+
+
+  subroutine comm_root_areas
+    ! Hexagon areas in the halo of the root patches when the root is the coarsest computational level
+    ! (as add_second_level does for the patches it creates at that level)
+    implicit none
+
+    call comm_nodes9_mpi (get_areas, set_areas)
+    call apply_to_penta (area_post_comm, NONE, z_null)
+  end subroutine comm_root_areas
   
 
   function check_child_required (dom, p_par, c) result(val)

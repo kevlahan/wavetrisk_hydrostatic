@@ -17,7 +17,8 @@ module main_mod
 
   use arch_mod,           only : abort_run, barrier, distribute_grid, glo_id, init_arch_mod, n_process, rank
   use adapt_mod,          only : adapt, WT_after_step
-  use coarse_grid_mod,    only : read_optim_grid, smooth_Xu, update_geom_check_grid, zrotate 
+  use coarse_grid_mod,    only : read_optim_grid, smooth_Xu, update_geom_check_grid, zrotate
+  use coarse_grid_mod,    only : read_root_coords, read_root_halo, read_root_weights 
   use comm_mod,           only : get_coord, set_coord
   use comm_mpi_mod,       only : init_comm_mpi_mod
   use diagnostics_mod,    only : rho_dz_i, theta_i, theta2temp
@@ -32,7 +33,7 @@ module main_mod
   use mask_mod,           only : init_masks, mask_adj_child
   use multi_level_mod,    only : trend_ml, free_layer_scratch
   use NCAR_topo_mod,      only : load_topo
-  use refine_patch_mod,   only : add_second_level
+  use refine_patch_mod,   only : add_second_level, comm_root_areas
   use remap_mod,          only : remap_vertical_coordinates
   use utils_mod,          only : hex_len, hex_pedlen, interp, nu_scale, porous_density, tri_perim
   use vert_diffusion_mod, only : vertical_diffusion
@@ -64,7 +65,7 @@ module main_mod
   implicit none
 
   private
-  public :: cpt_min_mass, initialize, restart, time_step
+  public :: cpt_min_mass, initialize, init_basic, init_structures, restart, time_step
   public :: dt_new
   protected :: dt_new
 
@@ -478,7 +479,7 @@ contains
   subroutine init_structures
     ! Initialize dynamical arrays and structures
     implicit none
-    integer :: ip
+    integer :: d, ip
 
     level_start = min_level
     level_end   = level_start
@@ -492,12 +493,16 @@ contains
     call update_geom_check_grid
 
     ! Computational grid at min_level
-    select case (optimize_grid)
-    case (XU_GRID)
-       call smooth_Xu
-    case (DATA_GRID)
-       call read_optim_grid
-    end select
+    if (ROOT_LEVEL == MIN_LEVEL) then
+       call read_root_coords
+    else
+       select case (optimize_grid)
+       case (XU_GRID)
+          call smooth_Xu
+       case (DATA_GRID)
+          call read_optim_grid
+       end select
+    end if
 
     ! Coordinates of pentagon nodes
     do ip = 1, 12
@@ -506,6 +511,12 @@ contains
     end do
 
     call comm_nodes3_mpi (get_coord, set_coord)
+    if (ROOT_LEVEL == MIN_LEVEL) then
+       call read_root_halo ! legacy halo nodes (after the exchange)
+       do d = 1, size(grid)
+          grid(d)%triarea%elts = 1.0_dp ! as the legacy grid at MIN_LEVEL where triangle areas are not computed
+       end do
+    end if
     call precompute_geometry
 
     allocate (node_level_start(size(grid)), edge_level_start(size(grid)))
@@ -516,13 +527,18 @@ contains
 
     call init_wavelets
     call init_masks
-    call add_second_level
+    if (ROOT_LEVEL < MIN_LEVEL) then
+       call add_second_level
+    else
+       call comm_root_areas
+       call read_root_weights
+    end if
 
     call apply_onescale2 (set_level, level_start, z_null, -BDRY_THICKNESS, BDRY_THICKNESS)
-    if (level_start-1 >= ROOT_LEVEL) then
+    if (ROOT_LEVEL < MIN_LEVEL) then
        call apply_interscale (mask_adj_child, level_start-1, z_null, 0, 1) ! level 0 = TOLRNZ => level 1 = ADJZONE
     else
-       error stop 'init_structures: computational root level not yet supported'
+       call root_masks_adjzone
     end if
 
     call record_init_state (ini_st)
@@ -539,6 +555,19 @@ contains
 
     allocate (threshold(1:N_VARIABLE,zmin:zmax), threshold_def(1:N_VARIABLE,zmin:zmax))
   end subroutine init_structures
+
+
+  subroutine root_masks_adjzone
+    ! Masks of a computational root level as they are at that level in the legacy grid after
+    ! init_structures, where every node of the fully active level below puts its children in the adjacent zone
+    implicit none
+    integer :: d
+
+    do d = 1, size(grid)
+       grid(d)%mask_n%elts(2:grid(d)%mask_n%length)      = ADJZONE
+       grid(d)%mask_e%elts(EDGE+1:grid(d)%mask_e%length) = ADJZONE
+    end do
+  end subroutine root_masks_adjzone
 
   subroutine cal_total_mass (initialize_total_mass)
     ! Compute total mass over all vertical layers

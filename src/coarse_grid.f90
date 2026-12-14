@@ -11,12 +11,13 @@ module coarse_grid_mod
   ! the linf error is smaller for the Heikes and Randall scheme.
 
   use kind_mod,   only : dp
-  use shared_mod, only : ROOT_LEVEL
+  use shared_mod, only : ROOT_LEVEL, N_GLO_DOMAIN
+  use patch_mod,  only : PATCH_SIZE
   use shared_mod, only : BDRY_THICKNESS, Coord, DOMAIN_LEVEL, EDGE, N_BDRY, N_ICOSAH_LOZENGE, &
        N_SUB_DOM, N_SUB_DOM_PER_DIM, PATCH_LEVEL, nghb_pt, NONE, ORIGIN, &
        RT, DG, UP, LORT, UPLT, TRIAG, SOUTHWEST, level_end, level_start, min_level, grid_type, z_null, theta_grid, dx_avg
   
-  use arch_mod,       only : barrier, loc_id, n_process, owner, rank
+  use arch_mod,       only : abort_run, barrier, loc_id, n_process, owner, rank
   use comm_mod,       only : get_coord, set_coord
   use comm_mpi_mod,   only : comm_nodes3_mpi, sum_real, sync_max_real
   use domain_mod,     only : Domain, get_offs_domain, grid, idx, idx2
@@ -29,7 +30,7 @@ module coarse_grid_mod
   implicit none
 
   private
-  public :: read_optim_grid, smooth_Xu, update_geom_check_grid, zrotate
+  public :: read_optim_grid, read_root_coords, read_root_halo, read_root_weights, smooth_Xu, update_geom_check_grid, zrotate
   
   integer                                  :: next_fid = 100
   integer,     dimension(2,4), parameter   :: HR_offs = reshape ( [0,0, 1,0, 1,1, 0,1], [2,4] ) 
@@ -104,6 +105,114 @@ contains
             &---------------------------------------------------------------------------'
     end if
   end subroutine read_optim_grid
+
+
+  subroutine read_root_coords
+    ! Root node coordinates when the root is the coarsest computational level (ROOT_LEVEL == MIN_LEVEL).
+    ! They are the coordinates of the legacy grid (ROOT_LEVEL = MIN_LEVEL-1) at MIN_LEVEL, read bit for bit:
+    ! they are neither rotated nor projected again.
+    implicit none
+
+    call read_root_file (1)
+  end subroutine read_root_coords
+
+
+  subroutine read_root_halo
+    ! Halo node coordinates of the root patches as the legacy grid has them. Legacy creates its MIN_LEVEL nodes
+    ! by refinement within each of its Domains, so near the poles and pentagons its halo nodes are not those of
+    ! the neighbouring interior. Must be called after the last exchange of node coordinates, which it overrides.
+    implicit none
+
+    call read_root_file (3)
+  end subroutine read_root_halo
+
+
+  subroutine read_root_weights
+    ! Static wavelet weights at the root (overlap areas and outer velocity interpolation weights) when the root
+    ! is the coarsest computational level. Legacy computes them from the geometry of the level below.
+    ! Must be called after init_wavelets.
+    implicit none
+
+    call read_root_file (2)
+  end subroutine read_root_weights
+
+
+  subroutine read_root_file (part)
+    ! File grids/<grid_type>_root_J<ROOT_LEVEL>_D<N_GLO_DOMAIN>.bin (stream, native float64), written by tools/j5_root:
+    !   header: int32 version, ROOT_LEVEL, N_GLO_DOMAIN, PATCH_SIZE; float64 theta_grid
+    !   section 1, for each Domain (global id), j = 0..PATCH_SIZE-1, i = 0..PATCH_SIZE-1:
+    !      node x, y, z, overl_areas a(1:4), split(1:2), I_u_wgt enc(1:9)
+    !   section 2, for each Domain, j and i = -BDRY_THICKNESS..PATCH_SIZE+BDRY_THICKNESS-1:
+    !      node x, y, z
+    ! part = 1: interior node coordinates, 2: interior weights, 3: halo node coordinates
+    implicit none
+    integer, intent(in) :: part
+
+    integer, parameter :: VERSION = 2, NREC = 18, NB = PATCH_SIZE + 2*BDRY_THICKNESS
+    integer(8), parameter :: HEADER_BYTES = 24
+
+    integer        :: d, d_glo, fid, hdr(4), i, id, j, r
+    integer(8)     :: pos
+    integer        :: offs(N_BDRY+1)
+    integer        :: dims(2,N_BDRY+1)
+    real(dp)       :: rec(NREC), theta_file
+    character(999) :: filename
+
+    write (filename, '(a,a,a,i2.2,a,i4.4,a)') "grids/", trim (grid_type), "_root_J", ROOT_LEVEL, "_D", N_GLO_DOMAIN, ".bin"
+
+    fid = get_fid ()
+    do r = 1, n_process
+       if (r /= rank+1) then ! read only if our turn, otherwise wait at barrier
+          call barrier
+          cycle
+       end if
+
+       open (unit = fid, file = trim (filename), status = "old", form = "unformatted", access = "stream", action = "read")
+       read (fid) hdr, theta_file
+       if (any (hdr /= [VERSION, ROOT_LEVEL, N_GLO_DOMAIN, PATCH_SIZE]) .or. theta_file /= theta_grid) then
+          write (0,'(a)') "read_root_file: "//trim (filename)//" does not match this grid ... aborting"
+          call abort_run
+       end if
+
+       do d_glo = 0, N_GLO_DOMAIN-1
+          if (owner(d_glo+1) /= rank) cycle
+          d = loc_id(d_glo+1) + 1
+          call get_offs_Domain (grid(d), 1, offs, dims)
+          if (part == 3) then
+             do j = -BDRY_THICKNESS, PATCH_SIZE+BDRY_THICKNESS-1
+                do i = -BDRY_THICKNESS, PATCH_SIZE+BDRY_THICKNESS-1
+                   if (i >= 0 .and. i < PATCH_SIZE .and. j >= 0 .and. j < PATCH_SIZE) cycle
+                   pos = 1 + HEADER_BYTES + 8_8 * NREC * N_GLO_DOMAIN * PATCH_SIZE**2 &
+                        + 8_8 * 3 * (int (d_glo, 8) * NB**2 + (j + BDRY_THICKNESS) * NB + i + BDRY_THICKNESS)
+                   read (fid, pos=pos) rec(1:3)
+                   id = idx (i, j, offs, dims) + 1
+                   grid(d)%node%elts(id)%x = rec(1)
+                   grid(d)%node%elts(id)%y = rec(2)
+                   grid(d)%node%elts(id)%z = rec(3)
+                end do
+             end do
+          else
+             do j = 0, PATCH_SIZE-1
+                do i = 0, PATCH_SIZE-1
+                   pos = 1 + HEADER_BYTES + 8_8 * NREC * (int (d_glo, 8) * PATCH_SIZE**2 + j * PATCH_SIZE + i)
+                   read (fid, pos=pos) rec
+                   id = idx (i, j, offs, dims) + 1
+                   if (part == 2) then
+                      grid(d)%overl_areas%elts(id)%a     = rec(4:7)
+                      grid(d)%overl_areas%elts(id)%split = rec(8:9)
+                      grid(d)%I_u_wgt%elts(id)%enc       = rec(10:18)
+                   else
+                      grid(d)%node%elts(id)%x = rec(1)
+                      grid(d)%node%elts(id)%y = rec(2)
+                      grid(d)%node%elts(id)%z = rec(3)
+                   end if
+                end do
+             end do
+          end if
+       end do
+       close (fid)
+    end do
+  end subroutine read_root_file
 
   
   subroutine smooth_Xu

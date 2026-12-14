@@ -482,9 +482,9 @@ contains
                    end if
                 end if
 
-                call init (grid(d+1)%neigh_pa_over_pole, min_level*2)
+                call init (grid(d+1)%neigh_pa_over_pole, 2*ROOT_LEVEL+2)
 
-                grid(d+1)%neigh_pa_over_pole%elts(min_level*2-1:min_level*2) = 1
+                grid(d+1)%neigh_pa_over_pole%elts(2*ROOT_LEVEL+1:2*ROOT_LEVEL+2) = 1
                 grid(d+1)%neigh_rot = 0
 
                 grid(d+1)%neigh(NORTH) = N_SUB_DOM*loz + N_SUB_DOM_PER_DIM * j     + i-1
