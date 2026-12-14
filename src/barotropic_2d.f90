@@ -3,6 +3,7 @@ module barotropic_2d_mod
   ! Files needed to solve barotropic free surface
   
   use kind_mod,   only : dp
+  use shared_mod, only : MIN_LEVEL_PATCH
   use shared_mod, only : AT_NODE, EDGE, N_BDRY, N_CHDRN, N_VARIABLE, NONE, POSIT, RESTRCT, S_MASS, S_TEMP, S_VELO, RT, DG, UP, &
        dt, grav_accel, level_start, level_end, ref_density, scalars, theta1, theta2, z_null, zlevels, zmax
 
@@ -40,7 +41,7 @@ contains
     integer :: d, ibeg, iend, k, v
 
     do d = 1, size(grid)
-       ibeg = (1+2*(POSIT(S_MASS)-1))*grid(d)%patch%elts(2+1)%elts_start + 1
+       ibeg = (1+2*(POSIT(S_MASS)-1))*grid(d)%patch%elts(MIN_LEVEL_PATCH+1)%elts_start + 1
        iend = sol(S_MASS,1)%data(d)%length
        do k = 1, zlevels
           do v = scalars(1), scalars(2)
@@ -67,7 +68,7 @@ contains
     call grad_eta
 
     do d = 1, size(grid)
-       ibeg = (1+2*(POSIT(S_VELO)-1))*grid(d)%patch%elts(2+1)%elts_start + 1
+       ibeg = (1+2*(POSIT(S_VELO)-1))*grid(d)%patch%elts(MIN_LEVEL_PATCH+1)%elts_start + 1
        iend = sol(S_VELO,1)%data(d)%length
        do k = 1, zlevels
           q(S_VELO,k)%data(d)%elts(ibeg:iend) = sol(S_VELO,k)%data(d)%elts(ibeg:iend) &
@@ -178,7 +179,7 @@ contains
     call grad_eta
     
     do d = 1, size(grid)
-       ibeg = (1+2*(POSIT(S_VELO)-1))*grid(d)%patch%elts(2+1)%elts_start + 1
+       ibeg = (1+2*(POSIT(S_VELO)-1))*grid(d)%patch%elts(MIN_LEVEL_PATCH+1)%elts_start + 1
        iend = sol(S_VELO,1)%data(d)%length
        do k = 1, zlevels
           sol(S_VELO,k)%data(d)%elts(ibeg:iend) = sol(S_VELO,k)%data(d)%elts(ibeg:iend) &

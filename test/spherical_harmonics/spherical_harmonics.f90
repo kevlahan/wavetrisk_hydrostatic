@@ -638,10 +638,10 @@ contains
        idata_loc = 0
 
        if (hex) then
-          if (rank==0) call apply_to_pole (define_data_hex_pole, min_level-1, z_null, 1, .false.)
+          if (rank==0) call apply_to_pole (define_data_hex_pole, ROOT_LEVEL, z_null, 1, .false.)
           call apply_onescale (define_data_hex, l, z_null, 0, 0)
        else
-          if (rank==0) call apply_to_pole (define_data_tri_pole, min_level-1, z_null, 1, .false.)
+          if (rank==0) call apply_to_pole (define_data_tri_pole, ROOT_LEVEL, z_null, 1, .false.)
           call apply_onescale (define_data_tri, l, z_null, 0, 0)
        end if
 

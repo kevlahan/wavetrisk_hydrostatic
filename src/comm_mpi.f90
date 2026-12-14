@@ -3,6 +3,7 @@ module comm_mpi_mod
   use mpi_f08
 
   use kind_mod,   only : dp
+  use shared_mod, only : ROOT_LEVEL
   use shared_mod, only : AT_NODE, AT_EDGE, Coord, EDGE, N_BDRY, N_GLO_DOMAIN, NONE, POLE, level_start, level_end, run_id, eps, &
        n_domain
 
@@ -1192,7 +1193,7 @@ contains
     integer,           intent(in)    :: l
 
     if (l == NONE) then
-       call update_bdry__start1(field, level_start-1, level_end)
+       call update_bdry__start1(field, max (level_start-1, ROOT_LEVEL), level_end)
     else
        call update_bdry__start1(field, l, l)
     end if
@@ -1206,7 +1207,7 @@ contains
     integer,           intent(in)    :: l
 
     if (l == NONE) then
-       call update_bdry__start1 (field, level_start-1, level_end)
+       call update_bdry__start1 (field, max (level_start-1, ROOT_LEVEL), level_end)
     else
        call update_bdry__start1 (field, l, l)
     end if
@@ -1220,7 +1221,7 @@ contains
     integer,           intent(in)    :: l
 
     if (l == NONE) then
-       call update_bdry__start1 (field, level_start-1, level_end)
+       call update_bdry__start1 (field, max (level_start-1, ROOT_LEVEL), level_end)
     else
        call update_bdry__start1 (field, l, l)
     end if
@@ -1340,7 +1341,7 @@ contains
     integer,           intent(in)    :: l
 
     if (l == NONE) then
-       call update_bdry__finish1 (field, level_start-1, level_end)
+       call update_bdry__finish1 (field, max (level_start-1, ROOT_LEVEL), level_end)
     else
        call update_bdry__finish1 (field, l, l)
     end if
@@ -1355,7 +1356,7 @@ contains
     integer,           intent(in)    :: l
 
     if (l == NONE) then
-       call update_bdry__finish1 (field, level_start-1, level_end)
+       call update_bdry__finish1 (field, max (level_start-1, ROOT_LEVEL), level_end)
     else
        call update_bdry__finish1 (field, l, l)
     end if
@@ -1370,7 +1371,7 @@ contains
     integer,           intent(in)    :: l
 
     if (l == NONE) then
-       call update_bdry__finish1 (field, level_start-1, level_end)
+       call update_bdry__finish1 (field, max (level_start-1, ROOT_LEVEL), level_end)
     else
        call update_bdry__finish1 (field, l, l)
     end if

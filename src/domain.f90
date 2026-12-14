@@ -2,6 +2,7 @@ module domain_mod
 
   use kind_mod,   only : dp
 
+  use shared_mod, only : ROOT_LEVEL
   use shared_mod, only : AT_NODE, AT_EDGE, BDRY_THICKNESS, b_vert, b_vert_mass, compressible, &
        EAST, EDGE, grav_accel, IMINUS, IJMINUS, IMINUSJPLUS, JMINUS, &
        N_GLO_DOMAIN, N_BDRY, N_DOMAIN, NORTH, NORTHEAST, ORIGIN, RT, DG, SOUTHEAST, S_VELO, TRIAG, UP, WEST, &
@@ -194,7 +195,7 @@ contains
        end do
     end do
 
-    allocate (self%lev(min_level-1:max_level))
+    allocate (self%lev(ROOT_LEVEL:max_level))
 
     do i = lbound(self%lev,1), ubound(self%lev,1)
        call init (self%lev(i), 0)

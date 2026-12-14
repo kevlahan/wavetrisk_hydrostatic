@@ -3,6 +3,7 @@ module main_mod
   use, intrinsic :: ieee_arithmetic
 
   use kind_mod,   only : dp
+  use shared_mod, only : ROOT_LEVEL
   use shared_mod, only : ADJZONE, AT_NODE, AT_EDGE, BDRY_THICKNESS, CP_EVERY, DATA_GRID, DAY, EDGE, MATH_PI, N_BDRY, &
        N_GLO_DOMAIN, N_VARIABLE, NCAR_topo, NONE, &
        S_DIVU, S_ROTU, S_MASS, S_TEMP, S_VELO, TRIAG, XU_GRID, RT, DG, UP, LORT, UPLT, Laplace_divu, Laplace_rotu, Laplace_sclr, &
@@ -335,8 +336,8 @@ contains
 
     ! Compute masks based on active wavelets in saved data
     call adapt (set_thresholds, .false.)  
-    call inverse_wavelet_transform (wav_coeff, sol, jmin_in=level_start-1)
-    if (vert_diffuse) call inverse_scalar_transform (wav_tke, tke, jmin_in=level_start-1)
+    call inverse_wavelet_transform (wav_coeff, sol, jmin_in=max (level_start-1, ROOT_LEVEL))
+    if (vert_diffuse) call inverse_scalar_transform (wav_tke, tke, jmin_in=max (level_start-1, ROOT_LEVEL))
 
     if (trim(test_case) /= "spherical_harmonics") then
        call initialize_dt_viscosity
@@ -422,7 +423,7 @@ contains
     ! !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
     !    Grid adaptation
     ! !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
-    if (zmin < 1) call WT_after_step (sol(:,zmin:0), wav_coeff(:,zmin:0), level_start-1) ! compute wavelet coefficients in soil levels
+    if (zmin < 1) call WT_after_step (sol(:,zmin:0), wav_coeff(:,zmin:0), max (level_start-1, ROOT_LEVEL)) ! compute wavelet coefficients in soil levels
     call adapt (set_thresholds)
     call inverse_wavelet_transform (wav_coeff, sol)
 
@@ -518,7 +519,11 @@ contains
     call add_second_level
 
     call apply_onescale2 (set_level, level_start, z_null, -BDRY_THICKNESS, BDRY_THICKNESS)
-    call apply_interscale (mask_adj_child, level_start-1, z_null, 0, 1) ! level 0 = TOLRNZ => level 1 = ADJZONE
+    if (level_start-1 >= ROOT_LEVEL) then
+       call apply_interscale (mask_adj_child, level_start-1, z_null, 0, 1) ! level 0 = TOLRNZ => level 1 = ADJZONE
+    else
+       error stop 'init_structures: computational root level not yet supported'
+    end if
 
     call record_init_state (ini_st)
 

@@ -237,6 +237,7 @@ contains
 
     if (present(l_start0)) then
        l_start = l_start0
+       if (l_start0 < level_start) then ! restrict velocity onto the scaffold level below level_start
        do k = 1, size(scaling,2)
           do d = 1, size(grid)
              velo => scaling(S_VELO,k)%data(d)%elts
@@ -244,6 +245,7 @@ contains
              nullify (velo)
           end do
        end do
+       end if
     else
        l_start = level_start
     end if
@@ -359,6 +361,7 @@ contains
        l_start = level_start
     else
        l_start = l_start0
+       if (l_start0 < level_start) then ! restrict velocity onto the scaffold level below level_start
        do k = 1, size(scaling)
           do d = 1, size(grid)
              velo => scaling(k)%data(d)%elts
@@ -366,6 +369,7 @@ contains
              nullify (velo)
           end do
        end do
+       end if
     end if
 
     call update_bdry (scaling, NONE, 907)

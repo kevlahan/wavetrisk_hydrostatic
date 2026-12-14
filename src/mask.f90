@@ -8,6 +8,7 @@ module mask_mod
   use domain_mod,     only : Domain, grid, wav_coeff, idx, id_edge
   use domain_ops_mod, only : apply_bdry, apply_interscale, apply_onescale, apply_onescale__int 
   
+  use shared_mod, only : ROOT_LEVEL
   use shared_mod, only : ADJSPACE, ADJZONE, BDRY_THICKNESS, EDGE, N_BDRY, TOLRNZ, RT, DG, UP, TRSK, RESTRCT, ZERO, z_null, &
        min_level, Laplace_rotu, Laplace_sclr, level_fill, S_VELO, FROZEN, NONE, level_start, level_end, max_level, &
        zlevels, scalars, threshold
@@ -764,7 +765,7 @@ contains
        num = grid(d)%node%length-1
        call extend (grid(d)%mask_n, num,        TOLRNZ)
        call extend (grid(d)%mask_e, EDGE * num, TOLRNZ)
-       call extend (grid(d)%level,  num,        min_level - 1)
+       call extend (grid(d)%level,  num,        ROOT_LEVEL)
     end do
   end subroutine init_masks
 

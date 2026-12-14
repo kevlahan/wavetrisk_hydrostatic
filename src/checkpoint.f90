@@ -7,6 +7,7 @@ module checkpoint_mod
   use iso_fortran_env, only: int8, int64
 
   use kind_mod,   only : dp
+  use shared_mod, only : ROOT_LEVEL
   use shared_mod, only : N_BDRY,  N_CHDRN, N_VARIABLE, MULT, cp_idx, iremap, istep_cumul, itime, iwrite, level_end, &
      min_level, max_level,  n_glo_domain, run_id, scalars, threshold, time, vert_diffuse, zmin, zmax, zlevels, NONE, z_null
   
@@ -132,7 +133,7 @@ contains
              call apply_interscale_d ( &
                   Restrict_scalar, &
                   grid(d), &
-                  min_level-1, &
+                  ROOT_LEVEL, &
                   k, 0, 1)
 
              nullify (scalar, wc_s)
@@ -150,7 +151,7 @@ contains
              call apply_interscale_d ( &
                   Restrict_scalar, &
                   grid(d), &
-                  min_level-1, &
+                  ROOT_LEVEL, &
                   k, 0, 1)
 
              nullify (scalar, wc_s)
@@ -905,7 +906,7 @@ contains
 
     ! Coarsest-scale solution.
     call apply_to_pole_d ( &
-         write_scalar, grid(d), min_level-1, z_null, fid, .true.)
+         write_scalar, grid(d), ROOT_LEVEL, z_null, fid, .true.)
 
     p_par = 1
 
@@ -1382,7 +1383,7 @@ contains
        call apply_to_pole_d ( &
             read_scalar, &
             grid(d), &
-            min_level-1, &
+            ROOT_LEVEL, &
             z_null, &
             fid, &
             .true.)

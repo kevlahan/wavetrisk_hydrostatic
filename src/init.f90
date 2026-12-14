@@ -1,6 +1,7 @@
 module init_mod
   use kind_mod,    only : dp
-   use shared_mod, only : Areas, Coord, C_visc, EDGE, lnorm, min_level, RT, DG, UP, TRIAG, LORT, UPLT, omega, radius, &
+   use shared_mod, only : ROOT_LEVEL
+  use shared_mod, only : Areas, Coord, C_visc, EDGE, lnorm, min_level, RT, DG, UP, TRIAG, LORT, UPLT, omega, radius, &
        IJMINUS, IJPLUS, IMINUSJPLUS, IPLUSJMINUS, N_SUB_DOM_PER_DIM, EAST, NORTH, SOUTH, WEST, SOUTHWEST, PATCH_LEVEL, N_SUB_DOM, &
        S_DIVU, S_ROTU, S_VELO, vert_diffuse, zlevels, zmin, zmax, sso, z_null, MATH_PI, AT_EDGE, AT_NODE, compressible, &
        Laplace_divu, mode_split, N_ICOSAH_LOZENGE, DOMAIN_LEVEL, N_VARIABLE, ref_density, ref_density_water, ref_density_air, O2, &
@@ -254,7 +255,7 @@ contains
 
        grid(d)%penta = .false.
 
-       p = add_patch_Domain (grid(d), min_level-1)
+       p = add_patch_Domain (grid(d), ROOT_LEVEL)
 
        grid(d)%patch%elts(p+1)%children = 0
        grid(d)%patch%elts(p+1)%neigh    = [ ( i_ , i_ = -1, -N_BDRY, -1 ) ]
@@ -368,15 +369,15 @@ contains
     implicit none
     integer :: d, k, v
 
-    call apply_onescale2 (ccentre,     min_level-1, z_null, -2, 1)
+    call apply_onescale2 (ccentre,     ROOT_LEVEL, z_null, -2, 1)
     do d = 1, size(grid)
        call ccentre_penta (grid(d), 1)
     end do
-    call apply_onescale2 (midpt,       min_level-1, z_null, -1, 2)
-    call apply_onescale2 (lengths,     min_level-1, z_null, -1, 2)
-    call apply_onescale2 (cpt_areas,   min_level-1, z_null, -1, 2)
-    call apply_onescale  (cpt_triarea, min_level-1, z_null, -1, 1)
-    call apply_onescale  (coriolis,    min_level-1, z_null, -1, 1)
+    call apply_onescale2 (midpt,       ROOT_LEVEL, z_null, -1, 2)
+    call apply_onescale2 (lengths,     ROOT_LEVEL, z_null, -1, 2)
+    call apply_onescale2 (cpt_areas,   ROOT_LEVEL, z_null, -1, 2)
+    call apply_onescale  (cpt_triarea, ROOT_LEVEL, z_null, -1, 1)
+    call apply_onescale  (coriolis,    ROOT_LEVEL, z_null, -1, 1)
     
     do d = 1, size(grid)
        call init (grid(d)%surf_press,   grid(d)%node%length)

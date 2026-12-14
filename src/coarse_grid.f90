@@ -11,6 +11,7 @@ module coarse_grid_mod
   ! the linf error is smaller for the Heikes and Randall scheme.
 
   use kind_mod,   only : dp
+  use shared_mod, only : ROOT_LEVEL
   use shared_mod, only : BDRY_THICKNESS, Coord, DOMAIN_LEVEL, EDGE, N_BDRY, N_ICOSAH_LOZENGE, &
        N_SUB_DOM, N_SUB_DOM_PER_DIM, PATCH_LEVEL, nghb_pt, NONE, ORIGIN, &
        RT, DG, UP, LORT, UPLT, TRIAG, SOUTHWEST, level_end, level_start, min_level, grid_type, z_null, theta_grid, dx_avg
@@ -50,7 +51,7 @@ contains
     integer        :: dims(2,N_BDRY+1)
     character(999) :: filename
 
-    dx_coarse = dx_avg (min_level-1) ! average edge lengths
+    dx_coarse = dx_avg (ROOT_LEVEL) ! average edge lengths
 
     ! Initial error
     call grid_error
@@ -76,7 +77,7 @@ contains
           cycle 
        end if
 
-       write (filename, '(a,a,a,i3.3)')  "grids/", trim (grid_type), "_WT_", level_start-1
+       write (filename, '(a,a,a,i3.3)')  "grids/", trim (grid_type), "_WT_", ROOT_LEVEL
        open (unit = fid, file = trim(filename), status = "old", form = "formatted", access = "stream", action = "read")
 
        p = 1
@@ -111,7 +112,7 @@ contains
     
     real(dp) :: tol
 
-    dx_coarse = dx_avg (min_level-1)
+    dx_coarse = dx_avg (ROOT_LEVEL)
     allocate (new_node(maxval(grid(:)%node%length), size(grid)))
     
     ! Initial error
@@ -126,8 +127,8 @@ contains
     tol = 1e-6_dp
     do while (linf_err > tol)
        linf_err_loc = 0.0_dp
-       call apply_onescale (Xu_smooth_cpt,    min_level-1, z_null, 0, 0)
-       call apply_onescale (Xu_smooth_assign, min_level-1, z_null, 0, 0)
+       call apply_onescale (Xu_smooth_cpt,    ROOT_LEVEL, z_null, 0, 0)
+       call apply_onescale (Xu_smooth_assign, ROOT_LEVEL, z_null, 0, 0)
        linf_err = sync_max_real (linf_err_loc)
        
        call update_geom_check_grid
@@ -144,7 +145,7 @@ contains
     deallocate (new_node)
 
     ! Rotate grid
-    call apply_onescale (rotate_grid, min_level-1, z_null,  0, 0)
+    call apply_onescale (rotate_grid, ROOT_LEVEL, z_null,  0, 0)
   end subroutine smooth_Xu
 
   
@@ -192,14 +193,14 @@ contains
     call comm_nodes3_mpi (get_coord, set_coord)
 
     ! Update geometry
-    call apply_onescale2 (ccentre, min_level-1, z_null, -2, 1)
+    call apply_onescale2 (ccentre, ROOT_LEVEL, z_null, -2, 1)
     do d = 1, size(grid)
        call ccentre_penta (grid(d), 1)
     end do
-    call apply_onescale2 (midpt,   min_level-1, z_null, -1, 2)
+    call apply_onescale2 (midpt,   ROOT_LEVEL, z_null, -1, 2)
 
     ! Fix grid
-    call apply_onescale2 (check_grid, min_level-1, z_null,  0, 0)
+    call apply_onescale2 (check_grid, ROOT_LEVEL, z_null,  0, 0)
 
     ! Communicate new nodes
     call comm_nodes3_mpi (get_coord, set_coord)   
