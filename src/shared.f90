@@ -368,6 +368,7 @@ module shared_mod
   integer    :: irebalance           = 5                                        ! interval for checking rebalance (only active if using AMPI)
   integer    :: iremap               = 1                                        ! remap counter
   integer    :: iremap_max           = 5                                        ! maximum remap interval (every iremap_max dt)
+  logical    :: remap_pending        = .false.                                  ! checkpoint holds the state before its step's vertical remap
   real(dp)   :: time                 = 0   * DAY
   real(dp)   :: time_end             = 1   * DAY
   real(dp)   :: dt                   = 100 * SECOND
