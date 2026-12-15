@@ -502,13 +502,17 @@ contains
     integer,      intent(in)    :: id
     real(dp),     intent(in)    :: val(7)
 
-    real(dp) :: area(4)
+    real(dp) :: area(4), split(2)
 
-    area = val(1:4)
-    if (id < 0) area = (/area(2), area(1), area(4), area(3)/)
+    area  = val(1:4)
+    split = val(5:6)
+    if (id < 0) then ! rotated neighbour: split(1:2) belong to a(3:4) and are swapped with them
+       area  = (/area(2), area(1), area(4), area(3)/)
+       split = (/split(2), split(1)/)
+    end if
 
     dom%overl_areas%elts(abs(id) + 1)%a     = area
-    dom%overl_areas%elts(abs(id) + 1)%split = val(5:6)
+    dom%overl_areas%elts(abs(id) + 1)%split = split
     dom%areas%elts(abs(id) + 1)%hex_inv     = val(7)
   end subroutine set_areas
   
