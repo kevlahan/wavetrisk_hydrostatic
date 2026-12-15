@@ -25,6 +25,7 @@ module comm_mpi_mod
   public :: recv_lengths, send_lengths,recv_offsets, send_offsets, req
   public :: gather_int, gather_vec, sum_int, sync_array, sync_max_real, sync_max_int, sync_min_int, sync_min_real, sum_real
   public :: update_bdry, update_bdry1, update_bdry__finish, update_bdry__start
+  public :: Halo_Free_Runs, get_halo_free_runs
   public :: write_level_mpi, write_load_conn
 
   integer                         :: nreq
@@ -98,6 +99,15 @@ module comm_mpi_mod
      logical, allocatable :: flip(:)
   end type Local_Copy
 
+  ! Storage runs (indices from 1) of one Domain and position, from ibeg to iend, without the halo slots that update_bdry
+  ! with l = NONE overwrites before reading them: the unpacking destinations (MPI and same-rank) whose level lies in
+  ! lo = max (level_start-1, ROOT_LEVEL) .. hi = level_end and that no packing list reads. Dropped with the boundary
+  ! plans, rebuilt when ibeg, iend, lo or hi change.
+  type :: Halo_Free_Runs
+     integer :: ibeg = -1, iend = -1, lo = -1, hi = -1
+     integer, allocatable :: first(:), last(:)
+  end type Halo_Free_Runs
+
   type :: Boundary_Plan
      integer :: first_level, last_level
      type(Local_Copy), allocatable :: local(:)
@@ -112,6 +122,7 @@ module comm_mpi_mod
   end type Boundary_Field
 
   type(Boundary_Plan), pointer :: boundary_plans => null()
+  type(Halo_Free_Runs), allocatable, target :: halo_free(:,:)
 
 contains
 
@@ -124,7 +135,70 @@ contains
        boundary_plans => old%next
        deallocate(old)
     end do
+    if (allocated(halo_free)) deallocate(halo_free)
   end subroutine invalidate_boundary_plans
+
+  function get_halo_free_runs(d, pos, ibeg, iend) result(runs)
+    ! Runs of Domain d and position pos from ibeg to iend that an update_bdry with l = NONE does not overwrite
+    integer, intent(in) :: d, pos, ibeg, iend
+    type(Halo_Free_Runs), pointer :: runs
+    integer :: hi, lo
+
+    if (allocated(halo_free)) then
+       if (size(halo_free,2) /= size(grid)) deallocate(halo_free)
+    end if
+    if (.not. allocated(halo_free)) allocate(halo_free(AT_NODE:AT_EDGE,size(grid)))
+    lo = max(level_start-1, ROOT_LEVEL)
+    hi = level_end
+    runs => halo_free(pos,d)
+    if (runs%ibeg == ibeg .and. runs%iend == iend .and. runs%lo == lo .and. runs%hi == hi) return
+    call build_halo_free_runs(d, pos, ibeg, iend, lo, hi, runs)
+  end function get_halo_free_runs
+
+  subroutine build_halo_free_runs(d, pos, ibeg, iend, lo, hi, runs)
+    integer, intent(in) :: d, pos, ibeg, iend, lo, hi
+    type(Halo_Free_Runs), intent(inout) :: runs
+    logical :: keep(ibeg:iend)
+    integer :: first(iend-ibeg+1), last(iend-ibeg+1)
+    integer :: i, id, level, n, src, width
+
+    width = merge(EDGE, 1, pos == AT_EDGE)
+    keep = .true.
+    do src = 1, size(grid(d)%unpk,2)
+       if (.not. allocated(grid(d)%unpk(pos,src)%elts)) cycle
+       do i = 1, grid(d)%unpk(pos,src)%length
+          id = abs(grid(d)%unpk(pos,src)%elts(i))+1
+          if (id < ibeg .or. id > iend) cycle
+          level = grid(d)%level%elts((id-1)/width+1)
+          if (level < lo .or. level > hi) cycle
+          keep(id) = .false.
+       end do
+    end do
+    ! A slot that some exchange reads (MPI packing or same-rank copy source) keeps its value
+    do src = 1, size(grid(d)%pack,2)
+       if (.not. allocated(grid(d)%pack(pos,src)%elts)) cycle
+       do i = 1, grid(d)%pack(pos,src)%length
+          id = grid(d)%pack(pos,src)%elts(i)+1
+          if (id >= ibeg .and. id <= iend) keep(id) = .true.
+       end do
+    end do
+    n = 0
+    do i = ibeg, iend
+       if (.not. keep(i)) cycle
+       if (n > 0) then
+          if (last(n) == i-1) then
+             last(n) = i
+             cycle
+          end if
+       end if
+       n = n+1
+       first(n) = i
+       last(n)  = i
+    end do
+    runs%first = first(:n)
+    runs%last  = last(:n)
+    runs%ibeg = ibeg; runs%iend = iend; runs%lo = lo; runs%hi = hi
+  end subroutine build_halo_free_runs
 
   function get_boundary_plan(first_level, last_level) result(plan)
     integer, intent(in) :: first_level, last_level

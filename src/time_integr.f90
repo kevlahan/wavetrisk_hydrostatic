@@ -6,7 +6,7 @@ module time_integr_mod
   
   use adapt_mod,         only : WT_after_step
   use barotropic_2d_mod, only : barotropic_correction, eta_update, flux_divergence, scalar_star, u_star, u_update
-  use comm_mpi_mod,      only : update_bdry
+  use comm_mpi_mod,      only : Halo_Free_Runs, get_halo_free_runs, update_bdry
   use dyn_arrays,        only : extend, init
   use domain_mod,        only : Float_Field, init_Field, grid, sol, trend, wav_coeff
   use multi_level_mod,   only : trend_ml
@@ -258,14 +258,21 @@ contains
     type(Float_Field), intent(in)    :: trends(1:N_VARIABLE,1:zlevels)
     type(Float_Field), intent(inout) :: dest(1:N_VARIABLE,1:zlevels)
     
-    integer :: d, ibeg, iend, k, v
+    integer :: d, i1, i2, ibeg, iend, k, r, v
+    type(Halo_Free_Runs), pointer :: runs
 
+    ! Only the slots that the update_bdry at the start of WT_after_step (which every caller runs next) does not
+    ! overwrite: the exchanged halo slots get their values from that exchange (see get_halo_free_runs)
     do v = 1, N_VARIABLE
        do d = 1, size(grid)
           ibeg = (1+2*(POSIT(v)-1)) * first_step_node (grid(d)) + 1
           iend = dest(v,1)%data(d)%length
+          runs => get_halo_free_runs (d, POSIT(v), ibeg, iend)
           do k = 1, zlevels
-             dest(v,k)%data(d)%elts(ibeg:iend) = sols(v,k)%data(d)%elts(ibeg:iend) + h * trends(v,k)%data(d)%elts(ibeg:iend)
+             do r = 1, size(runs%first)
+                i1 = runs%first(r); i2 = runs%last(r)
+                dest(v,k)%data(d)%elts(i1:i2) = sols(v,k)%data(d)%elts(i1:i2) + h * trends(v,k)%data(d)%elts(i1:i2)
+             end do
           end do
        end do
     end do
@@ -282,15 +289,22 @@ contains
     type(Float_Field), intent(in)    :: trends(1:N_VARIABLE,1:zlevels)
     type(Float_Field), intent(inout) :: dest(1:N_VARIABLE,1:zlevels)
 
-    integer :: k, v, d, ibeg, iend
+    integer :: k, v, d, i1, i2, ibeg, iend, r
+    type(Halo_Free_Runs), pointer :: runs
 
+    ! Only the slots that the update_bdry at the start of WT_after_step (which every caller runs next) does not
+    ! overwrite: the exchanged halo slots get their values from that exchange (see get_halo_free_runs)
     do v = 1, N_VARIABLE
        do d = 1, size(grid)
        ibeg = (1+2*(POSIT(v)-1))*first_step_node (grid(d)) + 1
        iend = sols(v,1)%data(d)%length
+       runs => get_halo_free_runs (d, POSIT(v), ibeg, iend)
        do k = 1, zlevels
-             dest(v,k)%data(d)%elts(ibeg:iend) = alpha * sols(v,k)%data(d)%elts(ibeg:iend) &
-                  + h * trends(v,k)%data(d)%elts(ibeg:iend)
+             do r = 1, size(runs%first)
+                i1 = runs%first(r); i2 = runs%last(r)
+                dest(v,k)%data(d)%elts(i1:i2) = alpha * sols(v,k)%data(d)%elts(i1:i2) &
+                     + h * trends(v,k)%data(d)%elts(i1:i2)
+             end do
           end do
        end do
        dest%bdry_uptodate = .False.
@@ -309,16 +323,23 @@ contains
     type(Float_Field), intent(in)    :: trends(1:N_VARIABLE,1:zlevels)
     type(Float_Field), intent(inout) :: dest(1:N_VARIABLE,1:zlevels)
     
-    integer :: k, v, d, ibeg, iend
+    integer :: k, v, d, i1, i2, ibeg, iend, r
+    type(Halo_Free_Runs), pointer :: runs
 
+    ! Only the slots that the update_bdry at the start of WT_after_step (which every caller runs next) does not
+    ! overwrite: the exchanged halo slots get their values from that exchange (see get_halo_free_runs)
     do v = 1, N_VARIABLE
        do d = 1, size(grid)
           ibeg = (1+2*(POSIT(v)-1))*first_step_node (grid(d)) + 1
           iend = dest(v,1)%data(d)%length
+          runs => get_halo_free_runs (d, POSIT(v), ibeg, iend)
           do k = 1, zlevels
-             dest(v,k)%data(d)%elts(ibeg:iend) = alpha(1) * sol1(v,k)%data(d)%elts(ibeg:iend) &
-                                               + alpha(2) * sol2(v,k)%data(d)%elts(ibeg:iend) &
-                  + h * trends(v,k)%data(d)%elts(ibeg:iend)
+             do r = 1, size(runs%first)
+                i1 = runs%first(r); i2 = runs%last(r)
+                dest(v,k)%data(d)%elts(i1:i2) = alpha(1) * sol1(v,k)%data(d)%elts(i1:i2) &
+                                              + alpha(2) * sol2(v,k)%data(d)%elts(i1:i2) &
+                     + h * trends(v,k)%data(d)%elts(i1:i2)
+             end do
           end do
        end do
        dest%bdry_uptodate = .false.
@@ -340,17 +361,24 @@ contains
     type(Float_Field), intent(in)    :: trend2(1:N_VARIABLE,1:zlevels)
     type(Float_Field), intent(inout) :: dest(1:N_VARIABLE,1:zlevels)
 
-    integer :: k, v, d, ibeg, iend
-    
+    integer :: k, v, d, i1, i2, ibeg, iend, r
+    type(Halo_Free_Runs), pointer :: runs
+
+    ! Only the slots that the update_bdry at the start of WT_after_step (which every caller runs next) does not
+    ! overwrite: the exchanged halo slots get their values from that exchange (see get_halo_free_runs)
     do v = 1, N_VARIABLE
        do d = 1, size(grid)
           ibeg = (1+2*(POSIT(v)-1))*first_step_node (grid(d)) + 1
           iend = dest(v,1)%data(d)%length
+          runs => get_halo_free_runs (d, POSIT(v), ibeg, iend)
           do k = 1, zlevels
-             dest(v,k)%data(d)%elts(ibeg:iend) = &
-                    alpha(1) * sol1(v,k)%data(d)%elts(ibeg:iend) + alpha(2) * sol2(v,k)%data(d)%elts(ibeg:iend) &
-                  + alpha(3) * sol3(v,k)%data(d)%elts(ibeg:iend) + alpha(4) * sol4(v,k)%data(d)%elts(ibeg:iend) &
-                  + h(1) * trend1(v,k)%data(d)%elts(ibeg:iend) + h(2) * trend2(v,k)%data(d)%elts(ibeg:iend)
+             do r = 1, size(runs%first)
+                i1 = runs%first(r); i2 = runs%last(r)
+                dest(v,k)%data(d)%elts(i1:i2) = &
+                       alpha(1) * sol1(v,k)%data(d)%elts(i1:i2) + alpha(2) * sol2(v,k)%data(d)%elts(i1:i2) &
+                     + alpha(3) * sol3(v,k)%data(d)%elts(i1:i2) + alpha(4) * sol4(v,k)%data(d)%elts(i1:i2) &
+                     + h(1) * trend1(v,k)%data(d)%elts(i1:i2) + h(2) * trend2(v,k)%data(d)%elts(i1:i2)
+             end do
           end do
        end do
        dest%bdry_uptodate = .false.
