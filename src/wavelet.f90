@@ -1372,7 +1372,8 @@ contains
   end subroutine Restrict_velo
 
   
-  subroutine basic_F_restr_wgt (dom, i_par, j_par, e, offs_par, dims_par, i0, j0, offs, dims, typ)
+  subroutine basic_F_restr_wgt (dom, i_par, j_par, e, offs_par, dims_par, i0, j0, offs, dims, typ, do_k1, do_k0)
+    ! Flux-restriction weights of parent edge e: block k=1 (written at id_enc(1:2)) if do_k1, block k=0 (id_enc(3:4)) if do_k0
     implicit none
     
     type(Domain),                   intent(inout) :: dom
@@ -1380,6 +1381,7 @@ contains
     integer, dimension(N_BDRY+1),   intent(in)    :: offs_par
     integer, dimension(2,N_BDRY+1), intent(in)    :: dims_par
     integer, dimension(2),          intent(in)    :: typ
+    logical,                        intent(in)    :: do_k1, do_k0
 
     integer                        :: i, j, k
 
@@ -1429,7 +1431,9 @@ contains
     ije(:,WMM +1) = [ij_nbp_mm(1), ij_nbp_mm(2), 0] + hex_sides (:,hex_s_offs(e+1)+4-4+1)
 
     k = 1
-    if (dist(dom%ccentre%elts(tri_idx(i_par,j_par,adj_tri(:,k+1,e+1),offs_par, dims_par)+1), &
+    if (.not. do_k1) then
+       continue
+    else if (dist(dom%ccentre%elts(tri_idx(i_par,j_par,adj_tri(:,k+1,e+1),offs_par, dims_par)+1), &
          dom%ccentre%elts(tri_idx(ije(1,UZP+1),ije(2,UZP+1), &
          adj_tri(:,-k+2,ije(3,UZP+1)+1),offs,dims)+1)) < eps(radius)) then ! COINCIDE
        dom%R_F_wgt%elts(id_enc(1)+1)%enc = 0.0_dp
@@ -1458,7 +1462,9 @@ contains
     end if
 
     k = 0
-    if (dist (&
+    if (.not. do_k0) then
+       continue
+    else if (dist (&
          dom%ccentre%elts(tri_idx(i_par,j_par,adj_tri(:,k+1,e+1),offs_par, dims_par)+1), &
          dom%ccentre%elts(tri_idx(ije(1,UZM+1),ije(2,UZM+1), adj_tri(:,-k+2,ije(3,UZM+1)+1),offs,dims)+1)) &
          < eps(radius)) then ! Coincide
@@ -1747,8 +1753,8 @@ contains
     integer, dimension(2,N_BDRY+1), intent(in)    :: dims_par, dims_chd
 
     integer                :: id_chd, idN_chd, idE_chd, idNE_chd
-    integer,  dimension(2) :: typ
-    real(dp), dimension(8) :: area
+    integer,  dimension(2) :: typ, typ_nb
+    real(dp), dimension(8) :: area, area_nb
 
     id_chd   = idx (i_chd,   j_chd,   offs_chd, dims_chd)
     idN_chd  = idx (i_chd,   j_chd+1, offs_chd, dims_chd)
@@ -1757,14 +1763,25 @@ contains
 
     call get_overl_areas (dom, i_par, j_par, i_chd+1, j_chd, offs_par, dims_par, offs_chd, dims_chd, RT, area, typ)
     call init_Overl_Area (dom%overl_areas%elts(idE_chd+1), area)
-    call basic_F_restr_wgt (dom, i_par, j_par, RT, offs_par, dims_par, i_chd, j_chd, offs_chd, dims_chd, typ)
+    ! Each child position gets its R_F_wgt from one canonical computation: RT block k=1 of the parent (i_chd/2, j_chd/2)
+    ! for even i_chd, UP block k=0 of the parent ((i_chd-1)/2, j_chd/2) for odd i_chd. The RT k=0 and UP k=1 blocks of
+    ! this parent cover positions owned by the parents (i_par, j_par-1) and (i_par-1, j_par): those owners' computations
+    ! are evaluated here instead, so every writer of a position gives the same bits whatever the patch order or Domain
+    ! layout (previously the last of two computations, equal only to a few ulp, was kept).
+    call basic_F_restr_wgt (dom, i_par, j_par, RT, offs_par, dims_par, i_chd, j_chd, offs_chd, dims_chd, typ, .true., .false.)
+    call get_overl_areas (dom, i_par, j_par-1, i_chd, j_chd-1, offs_par, dims_par, offs_chd, dims_chd, UP, area_nb, typ_nb)
+    call basic_F_restr_wgt (dom, i_par, j_par-1, UP, offs_par, dims_par, i_chd, j_chd-2, offs_chd, dims_chd, typ_nb, &
+         .false., .true.)
 
     call get_overl_areas (dom, i_par, j_par, i_chd+1, j_chd+1, offs_par, dims_par, offs_chd, dims_chd, DG, area, typ)
     call init_Overl_Area (dom%overl_areas%elts(idNE_chd+1), area)
 
     call get_overl_areas (dom, i_par, j_par, i_chd, j_chd+1, offs_par, dims_par, offs_chd, dims_chd, UP, area, typ)
     call init_Overl_Area (dom%overl_areas%elts(idN_chd+1), area)
-    call basic_F_restr_wgt (dom, i_par, j_par, UP, offs_par, dims_par, i_chd, j_chd, offs_chd, dims_chd, typ)
+    call basic_F_restr_wgt (dom, i_par, j_par, UP, offs_par, dims_par, i_chd, j_chd, offs_chd, dims_chd, typ, .false., .true.)
+    call get_overl_areas (dom, i_par-1, j_par, i_chd-1, j_chd, offs_par, dims_par, offs_chd, dims_chd, RT, area_nb, typ_nb)
+    call basic_F_restr_wgt (dom, i_par-1, j_par, RT, offs_par, dims_par, i_chd-2, j_chd, offs_chd, dims_chd, typ_nb, &
+         .true., .false.)
   end subroutine set_RF_wgts
   
 
