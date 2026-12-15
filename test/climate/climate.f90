@@ -6,7 +6,6 @@ program climate
   ! !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
 
   use kind_mod,   only : dp
-  use shared_mod, only : ROOT_LEVEL
   use shared_mod, only : DAY, JOULE, KELVIN, KG, KM, METRE, N_VARIABLE, RAD, SECOND, &
        Hdim, Ldim, Mudim, Pdim, Tdim, Tempdim, Thetadim, Udim, &
        adapt_dt, c_g, c_p, c_s, c_v, compressible, default_thresholds, gamma, grav_accel, &
@@ -115,7 +114,7 @@ program climate
      call write_and_export (vtk_grid)
      
      ! Save checkpoint with trend data for spectrum computation
-     call WT_after_step (sol, wav_coeff, max (level_start-1, ROOT_LEVEL))
+     call WT_after_step (sol, wav_coeff, level_start-1)
      call write_load_conn (0)
      call dump_adapt_mpi  (0)
   end if

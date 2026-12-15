@@ -3,7 +3,7 @@ module main_mod
   use, intrinsic :: ieee_arithmetic
 
   use kind_mod,   only : dp
-  use shared_mod, only : ROOT_LEVEL
+  use shared_mod, only : ROOT_LEVEL, init_checkpoint
   use shared_mod, only : ADJZONE, AT_NODE, AT_EDGE, BDRY_THICKNESS, CP_EVERY, DATA_GRID, DAY, EDGE, MATH_PI, N_BDRY, &
        N_GLO_DOMAIN, N_VARIABLE, NCAR_topo, NONE, &
        S_DIVU, S_ROTU, S_MASS, S_TEMP, S_VELO, TRIAG, XU_GRID, RT, DG, UP, LORT, UPLT, Laplace_divu, Laplace_rotu, Laplace_sclr, &
@@ -18,7 +18,7 @@ module main_mod
   use arch_mod,           only : abort_run, barrier, distribute_grid, glo_id, init_arch_mod, n_process, rank
   use adapt_mod,          only : adapt, WT_after_step
   use coarse_grid_mod,    only : read_optim_grid, smooth_Xu, update_geom_check_grid, zrotate
-  use coarse_grid_mod,    only : read_root_coords, read_root_halo, read_root_weights 
+  use coarse_grid_mod,    only : read_root_coords, read_root_halo, read_root_weights, read_root_halo_geometry
   use comm_mod,           only : get_coord, set_coord
   use comm_mpi_mod,       only : init_comm_mpi_mod
   use diagnostics_mod,    only : rho_dz_i, theta_i, theta2temp
@@ -168,7 +168,7 @@ contains
        call adapt (set_thresholds) ; dt_new = cpt_dt ()
        call count_active
 
-       if (trim (test_case) /= "make_NCAR_topo") call write_checkpoint
+       if (trim (test_case) /= "make_NCAR_topo" .and. init_checkpoint) call write_checkpoint
     end if
     if (trim (test_case) /= "make_NCAR_topo" .and. trim (test_case) /= "spherical_harmonics") call write_and_export (vtk_grid)
     call barrier
@@ -424,7 +424,7 @@ contains
     ! !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
     !    Grid adaptation
     ! !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
-    if (zmin < 1) call WT_after_step (sol(:,zmin:0), wav_coeff(:,zmin:0), max (level_start-1, ROOT_LEVEL)) ! compute wavelet coefficients in soil levels
+    if (zmin < 1) call WT_after_step (sol(:,zmin:0), wav_coeff(:,zmin:0), level_start-1) ! compute wavelet coefficients in soil levels
     call adapt (set_thresholds)
     call inverse_wavelet_transform (wav_coeff, sol)
 
@@ -532,6 +532,7 @@ contains
     else
        call comm_root_areas
        call read_root_weights
+       call read_root_halo_geometry ! legacy values where the legacy grid has interior cells of sibling patches
     end if
 
     call apply_onescale2 (set_level, level_start, z_null, -BDRY_THICKNESS, BDRY_THICKNESS)

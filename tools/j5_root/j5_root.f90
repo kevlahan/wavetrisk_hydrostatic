@@ -42,7 +42,7 @@ program j5_root
 
   implicit none
 
-  integer,    parameter :: VERSION = 2, NREC = 18, NG = 55
+  integer,    parameter :: VERSION = 4, NREC = 18, NG = 55, NBELOW = 35, NG4 = 47
   integer(8), parameter :: HEADER_BYTES = 24
 
   ! Initialize mpi, shared variables and domains
@@ -158,10 +158,10 @@ contains
   subroutine write_root_file
     implicit none
     integer, parameter :: NB = PATCH_SIZE + 2*BDRY_THICKNESS
-    integer        :: c, d, dnew(4), i, id, j, n, pnew(4), r, u
+    integer        :: c, d, dnew(4), e, i, id, j, k, n, pnew(4), r, t, u
     integer(8)     :: pos
     integer        :: offs(N_BDRY+1), dims(2,N_BDRY+1)
-    real(dp)       :: rec(NREC)
+    real(dp)       :: rec(NREC), below(NBELOW), h(NG4)
     character(999) :: filename
 
     write (filename, '(a,a,a,i2.2,a,i4.4,a)') "grids/", trim (grid_type), "_root_J", min_level, "_D", 640, ".bin"
@@ -197,8 +197,52 @@ contains
                    pos = 1 + HEADER_BYTES + 8_8 * NREC * 640 * PATCH_SIZE**2 &
                         + 8_8 * 3 * (int (dnew(c), 8) * NB**2 + (j + BDRY_THICKNESS) * NB + i + BDRY_THICKNESS)
                    write (u, pos=pos) grid(d)%node%elts(id)%x, grid(d)%node%elts(id)%y, grid(d)%node%elts(id)%z
+                   ! section 4: derived geometry and weights at the same position
+                   associate (dom => grid(d), i0 => id-1)
+                     do e = 0, EDGE-1
+                        h(1+3*e:3+3*e) = [dom%midpt%elts(EDGE*i0+e+1)%x, dom%midpt%elts(EDGE*i0+e+1)%y, &
+                             dom%midpt%elts(EDGE*i0+e+1)%z]
+                        h(16+e) = dom%len%elts(EDGE*i0+e+1)
+                        h(19+e) = dom%pedlen%elts(EDGE*i0+e+1)
+                     end do
+                     do t = 0, TRIAG-1
+                        h(10+3*t:12+3*t) = [dom%ccentre%elts(TRIAG*i0+t+1)%x, dom%ccentre%elts(TRIAG*i0+t+1)%y, &
+                             dom%ccentre%elts(TRIAG*i0+t+1)%z]
+                        h(22+t) = dom%triarea%elts(TRIAG*i0+t+1)
+                        h(24+t) = dom%coriolis%elts(TRIAG*i0+t+1)
+                     end do
+                     h(26:31) = dom%areas%elts(id)%part
+                     h(32)    = dom%areas%elts(id)%hex_inv
+                     h(33:36) = dom%overl_areas%elts(id)%a
+                     h(37:38) = dom%overl_areas%elts(id)%split
+                     h(39:47) = dom%I_u_wgt%elts(id)%enc
+                   end associate
+                   pos = 1 + HEADER_BYTES + 8_8 * NREC * 640 * PATCH_SIZE**2 + 8_8 * 3 * 640 * NB**2 + 8_8 * NBELOW * 640 &
+                        + 8_8 * NG4 * (int (dnew(c), 8) * NB**2 + (j + BDRY_THICKNESS) * NB + i + BDRY_THICKNESS)
+                   write (u, pos=pos) h
                 end do
              end do
+             ! level below the new root: block of the legacy root patch under child c
+             call get_offs_Domain (grid(d), 1, offs, dims)
+             k = 0
+             do j = 0, 2
+                do i = 0, 2
+                   id = idx (chd_offs(1,c)+i, chd_offs(2,c)+j, offs, dims)
+                   do e = 1, EDGE
+                      k = k + 1 ; below(k) = grid(d)%len%elts(EDGE*id+e)
+                   end do
+                end do
+             end do
+             do j = 0, 1
+                do i = 0, 1
+                   id = idx (chd_offs(1,c)+i, chd_offs(2,c)+j, offs, dims)
+                   do t = 1, TRIAG
+                      k = k + 1 ; below(k) = grid(d)%triarea%elts(TRIAG*id+t)
+                   end do
+                end do
+             end do
+             pos = 1 + HEADER_BYTES + 8_8 * NREC * 640 * PATCH_SIZE**2 + 8_8 * 3 * 640 * NB**2 + 8_8 * NBELOW * dnew(c)
+             write (u, pos=pos) below
           end do
        end do
        close (u)

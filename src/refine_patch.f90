@@ -1,6 +1,8 @@
 module refine_patch_mod
   use kind_mod,   only : dp
   
+  use shared_mod, only : MIN_LEVEL_PATCH ! first patch at MIN_LEVEL
+  
   use shared_mod, only : ADJSPACE, BDRY_THICKNESS, EDGE, N_BDRY, N_CHDRN, IMINUSJPLUS, IPLUSJMINUS, N_CHDRN, NONE, POLE, RESTRCT, &
        z_null, S_DIVU, S_ROTU, S_VELO, RT, DG, UP, ORIGIN, TRIAG, ZERO, FALSE, TRUE, sso,  &
       level_start, level_end, max_level, scalars, vert_diffuse, zlevels, zmin, zmax, n_domain
@@ -53,7 +55,7 @@ contains
     did_refine = FALSE
     do d = 1, size(grid)
        old_n_patch = grid(d)%patch%length
-       do p_par = 3, grid(d)%patch%length
+       do p_par = MIN_LEVEL_PATCH+1, grid(d)%patch%length
           do c = 1, N_CHDRN
              p_chd = grid(d)%patch%elts(p_par)%children(c)
              
@@ -94,7 +96,7 @@ contains
     level_end = sync_max_int (level_end)
 
     do d = 1, n_domain(rank+1)
-       do p = 3, grid(d)%patch%length
+       do p = MIN_LEVEL_PATCH+1, grid(d)%patch%length
           call connect_children (grid(d), p-1)
        end do
     end do

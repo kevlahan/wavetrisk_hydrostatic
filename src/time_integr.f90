@@ -1,7 +1,7 @@
 module time_integr_mod
 
   use kind_mod,   only : dp
-  use shared_mod, only : MIN_LEVEL_PATCH, ROOT_LEVEL
+  use domain_mod, only : first_step_node
   use shared_mod, only : N_VARIABLE, NONE, POSIT, S_TEMP, eps, level_start, theta2, zlevels, zmax
   
   use adapt_mod,         only : WT_after_step
@@ -74,7 +74,7 @@ contains
 
     call routine (q, trend)
     call RK_sub_step (q, trend, h, q)
-    call WT_after_step (q, wav, max (level_start-1, ROOT_LEVEL))
+    call WT_after_step (q, wav, level_start-1)
   end subroutine Euler
   
 
@@ -102,7 +102,7 @@ contains
 
     call routine (q1, trend) 
     call RK_sub_step (q, trend, h, q)
-    call WT_after_step (q, wav, max (level_start-1, ROOT_LEVEL))
+    call WT_after_step (q, wav, level_start-1)
   end subroutine RK3
   
   
@@ -134,7 +134,7 @@ contains
 
     call routine (q1, trend) 
     call RK_sub_step (q, trend, h, q)
-    call WT_after_step (q, wav, max (level_start-1, ROOT_LEVEL))
+    call WT_after_step (q, wav, level_start-1)
   end subroutine RK4
   
 
@@ -162,7 +162,7 @@ contains
 
     call routine (q2, trend)
     call RK_sub_step2 (q, q2, trend, [ 1.0_dp/3, 2.0_dp/3 ], h * 2.0_dp/3, q)
-    call WT_after_step (q, wav, max (level_start-1, ROOT_LEVEL))
+    call WT_after_step (q, wav, level_start-1)
   end subroutine RK33_opt
   
 
@@ -194,7 +194,7 @@ contains
 
     call routine (q3, trend) 
     call RK_sub_step (q3, trend, h/2, q)
-    call WT_after_step (q, wav, max (level_start-1, ROOT_LEVEL))
+    call WT_after_step (q, wav, level_start-1)
   end subroutine RK34_opt
   
 
@@ -245,7 +245,7 @@ contains
 
     call routine (q4, dq1)
     call RK_sub_step4 (q, q2, q3, q4, trend, dq1, [alpha(1,5), alpha(3:5,5)], h * beta(4:5,5), q)
-    call WT_after_step (q, wav, max (level_start-1, ROOT_LEVEL))
+    call WT_after_step (q, wav, level_start-1)
   end subroutine RK45_opt
   
 
@@ -262,7 +262,7 @@ contains
 
     do v = 1, N_VARIABLE
        do d = 1, size(grid)
-          ibeg = (1+2*(POSIT(v)-1)) * grid(d)%patch%elts(MIN_LEVEL_PATCH+1)%elts_start + 1
+          ibeg = (1+2*(POSIT(v)-1)) * first_step_node (grid(d)) + 1
           iend = dest(v,1)%data(d)%length
           do k = 1, zlevels
              dest(v,k)%data(d)%elts(ibeg:iend) = sols(v,k)%data(d)%elts(ibeg:iend) + h * trends(v,k)%data(d)%elts(ibeg:iend)
@@ -286,7 +286,7 @@ contains
 
     do v = 1, N_VARIABLE
        do d = 1, size(grid)
-       ibeg = (1+2*(POSIT(v)-1))*grid(d)%patch%elts(MIN_LEVEL_PATCH+1)%elts_start + 1
+       ibeg = (1+2*(POSIT(v)-1))*first_step_node (grid(d)) + 1
        iend = sols(v,1)%data(d)%length
        do k = 1, zlevels
              dest(v,k)%data(d)%elts(ibeg:iend) = alpha * sols(v,k)%data(d)%elts(ibeg:iend) &
@@ -313,7 +313,7 @@ contains
 
     do v = 1, N_VARIABLE
        do d = 1, size(grid)
-          ibeg = (1+2*(POSIT(v)-1))*grid(d)%patch%elts(MIN_LEVEL_PATCH+1)%elts_start + 1
+          ibeg = (1+2*(POSIT(v)-1))*first_step_node (grid(d)) + 1
           iend = dest(v,1)%data(d)%length
           do k = 1, zlevels
              dest(v,k)%data(d)%elts(ibeg:iend) = alpha(1) * sol1(v,k)%data(d)%elts(ibeg:iend) &
@@ -344,7 +344,7 @@ contains
     
     do v = 1, N_VARIABLE
        do d = 1, size(grid)
-          ibeg = (1+2*(POSIT(v)-1))*grid(d)%patch%elts(MIN_LEVEL_PATCH+1)%elts_start + 1
+          ibeg = (1+2*(POSIT(v)-1))*first_step_node (grid(d)) + 1
           iend = dest(v,1)%data(d)%length
           do k = 1, zlevels
              dest(v,k)%data(d)%elts(ibeg:iend) = &
@@ -559,7 +559,7 @@ contains
     call u_update
 
     ! Inverse wavelet transform of solution onto adaptive grid
-    call WT_after_step (sol, wav_coeff, max (level_start-1, ROOT_LEVEL))
+    call WT_after_step (sol, wav_coeff, level_start-1)
   end subroutine free_surface_update
 
   

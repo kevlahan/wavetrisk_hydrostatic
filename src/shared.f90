@@ -346,6 +346,7 @@ module shared_mod
   logical :: fill                    = .false.                                  ! fill up grid to level j_fill if true (T)
   logical :: log_iter                = .false.                                  ! print residual error in elliptic solver (T)
   logical :: log_min_mass            = .false.                                  ! compute minimum mass, relatively expensive (T)
+  logical :: init_checkpoint         = .true.                                   ! checkpoint/restart after initial adaptation (T)
   logical :: log_total_mass          = .false.                                  ! mass conservation, relatively expensive (F)
   logical :: match_time              = .false.                                  ! exactly match time interval dt_write when saving data (F)
   logical :: mode_split              = .false.                                  ! calculate barotropic free surface mode separately (T)

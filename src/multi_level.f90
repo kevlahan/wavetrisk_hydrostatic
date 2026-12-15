@@ -1,6 +1,7 @@
 module multi_level_mod
   use arch_mod,   only : rank
   use kind_mod,   only : dp
+  use shared_mod, only : MIN_LEVEL_PATCH ! first patch at MIN_LEVEL
   use shared_mod, only : bfly_no2, nghb_pt, hex_sides, hex_s_offs, N_VARIABLE, zlevels, N_BDRY,  N_CHDRN, &
        LORT, UPLT, TRIAG, &
        ADJZONE, EDGE, MM, MP, PM, PP, UMZ, UPZ, UZM, UZP, VMM, VMPP, VMP, VPM, VPMM, VPP, WMM, WMP, WPM, WPP, WMMM, WPPP, &
@@ -542,7 +543,7 @@ contains
        dvelo     => dq(S_VELO,k)%data(d)%elts
        exner     => exner_fun(k)%data(d)%elts
        bernoulli => grid(d)%bernoulli%elts
-       do p = 3, grid(d)%patch%length
+       do p = MIN_LEVEL_PATCH+1, grid(d)%patch%length
           call apply_onescale_to_patch (du_grad, grid(d), p-1, k, 0, 0)
        end do
        nullify (mass, temp, mean_m, mean_t, dvelo, exner, bernoulli)

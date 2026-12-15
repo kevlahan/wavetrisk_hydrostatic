@@ -1,5 +1,6 @@
 module adapt_mod
   use kind_mod,         only : dp
+  use shared_mod,       only : ROOT_LEVEL
   
   use shared_mod,       only : ADJZONE, EDGE, level_start, level_end, N_BDRY, n_node_old, n_patch_old, NONE, &
        scalars, S_VELO, z_null
@@ -19,7 +20,8 @@ module adapt_mod
        mask_restrict_same_scale, mask_second_neighbours
 
   use wavelet_mod, only : compute_scalar_wavelets, compute_velo_wavelets, compute_velo_wavelets_penta, &
-       inverse_scalar_transform, inverse_velo_transform, inverse_wavelet_transform, restrict_velo
+       inverse_scalar_transform, inverse_velo_transform, inverse_wavelet_transform, restrict_velo, &
+       root_scalar_wavelets, root_velo_wavelets
 
   implicit none
 
@@ -232,19 +234,27 @@ contains
     integer,           optional, intent(in)    :: l_start0
 
     integer :: d, k, l, l_start, v
+    logical :: root_details
 
     call zero_float (wavelet)
 
+    ! l_start0 = level_start-1 also computes the wavelets of level_start (relative to the level below)
+    root_details = .false.
     if (present(l_start0)) then
        l_start = l_start0
-       if (l_start0 < level_start) then ! restrict velocity onto the scaffold level below level_start
-       do k = 1, size(scaling,2)
-          do d = 1, size(grid)
-             velo => scaling(S_VELO,k)%data(d)%elts
-             call apply_interscale_d (restrict_velo, grid(d), level_start-1, k, 0, 0)
-             nullify (velo)
-          end do
-       end do
+       if (l_start0 < level_start) then
+          if (ROOT_LEVEL < level_start) then ! restrict velocity onto the scaffold level below level_start
+             do k = 1, size(scaling,2)
+                do d = 1, size(grid)
+                   velo => scaling(S_VELO,k)%data(d)%elts
+                   call apply_interscale_d (restrict_velo, grid(d), level_start-1, k, 0, 0)
+                   nullify (velo)
+                end do
+             end do
+          else ! computational root level: no level below (see root_scalar_wavelets and root_velo_wavelets)
+             root_details = .true.
+             l_start      = level_start
+          end if
        end if
     else
        l_start = level_start
@@ -253,6 +263,21 @@ contains
     call update_bdry (scaling, NONE, 904)
 
     do k = 1, size(scaling,2)
+       if (root_details) then
+          do d = 1, size(grid)
+             do v = scalars(1), scalars(2)
+                scalar => scaling(v,k)%data(d)%elts
+                wc_s   => wavelet(v,k)%data(d)%elts
+                call root_scalar_wavelets (grid(d))
+                nullify (scalar, wc_s)
+             end do
+             velo => scaling(S_VELO,k)%data(d)%elts
+             wc_u => wavelet(S_VELO,k)%data(d)%elts
+             call root_velo_wavelets (grid(d), d)
+             nullify (velo, wc_u)
+          end do
+          wavelet(:,k)%bdry_uptodate = .false.
+       end if
        do l = l_start, level_end-1
           do d = 1, size(grid)
              do v = scalars(1), scalars(2)
