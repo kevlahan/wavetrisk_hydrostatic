@@ -288,14 +288,14 @@ contains
          u_prim_UP_S  = velo(EDGE*idS +UP+1) * dom%len%elts(EDGE*idS +UP+1)
 
          circ_LORT   =   u_prim_RT   + u_prim_UP_E + u_prim_DG 
-         circ_UPLT   = -(u_prim_DG   + u_prim_UP   + u_prim_RT_N)
+         ! Summed in the order of every other writer of this triangle (circ_S_UPLT at the node above and comp_SW), so its
+         ! vorticity, PV and qe have the same bits whatever the writer, patch order or Domain layout
+         circ_UPLT   = -(u_prim_RT_N + u_prim_DG   + u_prim_UP)
          circ_W_LORT =   u_prim_RT_W + u_prim_UP   + u_prim_DG_W
          circ_S_UPLT = -(u_prim_RT   + u_prim_DG_S + u_prim_UP_S)
 
          vort(TRIAG*id +LORT+1) = circ_LORT   / dom%triarea%elts(TRIAG*id +LORT+1) 
-         ! Stored in the summation order of circ_S_UPLT at the node above, the other writer of this triangle, so every
-         ! writer gives the same bits whatever the patch order or Domain layout (circ_UPLT is kept for pv_UPLT)
-         vort(TRIAG*id +UPLT+1) = -(u_prim_RT_N + u_prim_DG + u_prim_UP) / dom%triarea%elts(TRIAG*id +UPLT+1)
+         vort(TRIAG*id +UPLT+1) = circ_UPLT   / dom%triarea%elts(TRIAG*id +UPLT+1)
          vort(TRIAG*idW+LORT+1) = circ_W_LORT / dom%triarea%elts(TRIAG*idW+LORT+1)
          vort(TRIAG*idS+UPLT+1) = circ_S_UPLT / dom%triarea%elts(TRIAG*idS+UPLT+1)
       elseif (itype == 0) then ! standard
@@ -324,7 +324,9 @@ contains
 
          ! Potential vorticity
          circ_LORT   =   u_prim_RT   + u_prim_UP_E + u_prim_DG 
-         circ_UPLT   = -(u_prim_DG   + u_prim_UP   + u_prim_RT_N)
+         ! Summed in the order of every other writer of this triangle (circ_S_UPLT at the node above and comp_SW), so its
+         ! vorticity, PV and qe have the same bits whatever the writer, patch order or Domain layout
+         circ_UPLT   = -(u_prim_RT_N + u_prim_DG   + u_prim_UP)
          circ_W_LORT =   u_prim_RT_W + u_prim_UP   + u_prim_DG_W
          circ_S_UPLT = -(u_prim_RT   + u_prim_DG_S + u_prim_UP_S)
 
@@ -359,9 +361,7 @@ contains
 
          ! Vorticity (for rotu velocity diffusion)
          vort(TRIAG*id +LORT+1) = circ_LORT   / dom%triarea%elts(TRIAG*id+LORT+1) 
-         ! Stored in the summation order of circ_S_UPLT at the node above, the other writer of this triangle, so every
-         ! writer gives the same bits whatever the patch order or Domain layout (circ_UPLT is kept for pv_UPLT)
-         vort(TRIAG*id +UPLT+1) = -(u_prim_RT_N + u_prim_DG + u_prim_UP) / dom%triarea%elts(TRIAG*id +UPLT+1)
+         vort(TRIAG*id +UPLT+1) = circ_UPLT   / dom%triarea%elts(TRIAG*id +UPLT+1)
          vort(TRIAG*idW+LORT+1) = circ_W_LORT / dom%triarea%elts(TRIAG*idW+LORT+1)
          vort(TRIAG*idS+UPLT+1) = circ_S_UPLT / dom%triarea%elts(TRIAG*idS+UPLT+1)
 
