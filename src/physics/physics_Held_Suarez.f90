@@ -8,6 +8,7 @@ module physics_Held_Suarez_mod
   ! !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
 
   use kind_mod, only : dp
+  use shared_mod, only : MIN_LEVEL_PATCH ! first patch at MIN_LEVEL
   use shared_mod, only : DAY, EDGE, KELVIN, METRE, N_BDRY, N_VARIABLE, NONE, S_MASS, S_TEMP, S_VELO, &
        kappa, p_0, p_top, sso,  zmin, zmax, zlevels, z_null
 
@@ -70,7 +71,7 @@ contains
           
           exner  =>       exner_fun(k)%data(d)%elts
           
-          do p = 3, grid(d)%patch%length
+          do p = MIN_LEVEL_PATCH+1, grid(d)%patch%length
              call apply_onescale_to_patch (integrate_pressure_up, grid(d), p-1, k, 0, 1)
              call apply_onescale_to_patch (trend_scalars,         grid(d), p-1, k, 0, 1)
              call apply_onescale_to_patch (trend_velo,            grid(d), p-1, k, 0, 0)
@@ -79,7 +80,7 @@ contains
 
           ! Add SSO drag
           if (sso) then
-             do p = 3, grid(d)%patch%length
+             do p = MIN_LEVEL_PATCH+1, grid(d)%patch%length
                 call apply_onescale_to_patch (trend_velo_sso, grid(d), p-1, z_null, 0, 0)
              end do
           end if

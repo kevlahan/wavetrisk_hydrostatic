@@ -965,7 +965,7 @@ contains
           mean_t =>  sol_mean(S_TEMP,k)%data(d)%elts
           dmass  => dq(S_MASS,k)%data(d)%elts
           dtemp  => dq(S_TEMP,k)%data(d)%elts
-          do p = 3, grid(d)%patch%length
+          do p = MIN_LEVEL_PATCH+1, grid(d)%patch%length
              call apply_onescale_to_patch (trend_scalars, grid(d), p-1, k, 0, 1)
           end do
           nullify (dmass, dscalar, mass, temp, mean_m, mean_t)
@@ -974,7 +974,7 @@ contains
        ! Velocity and mass 
        do d = 1, size(grid)
           dvelo => dq(S_VELO,k)%data(d)%elts
-          do p = 3, grid(d)%patch%length
+          do p = MIN_LEVEL_PATCH+1, grid(d)%patch%length
              call apply_onescale_to_patch (trend_velo, grid(d), p-1, k, 0, 0)
           end do
           nullify (dvelo)
