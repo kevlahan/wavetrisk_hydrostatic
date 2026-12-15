@@ -921,6 +921,13 @@ contains
     type(Float_Field), target, intent(inout) :: q
     
     integer :: d, j, l
+    type(Float_Field), target, save :: divu_f ! dom%divu as a field, so it can be exchanged
+
+    allocate (divu_f%data(size(grid)))
+    divu_f%pos = AT_NODE
+    do d = 1, size(grid)
+       call swap_array (divu_f%data(d), grid(d)%divu)
+    end do
 
     call update_bdry (q, NONE, 976)
 
@@ -934,7 +941,7 @@ contains
           end do
           nullify (velo)
           if (l < level_end) then
-             dscalar => grid(d)%divu%elts
+             dscalar => divu_f%data(d)%elts
              call cpt_or_restr_flux (grid(d), l) ! restrict flux if possible
              nullify (dscalar)
           end if
@@ -945,14 +952,24 @@ contains
 
        ! Calculate divergence of velocity flux
        do d = 1, size(grid)
-          dscalar => grid(d)%divu%elts
+          dscalar => divu_f%data(d)%elts
           h_flux  => horiz_flux(S_MASS)%data(d)%elts
           do j = 1, grid(d)%lev(l)%length
              call apply_onescale_to_patch (cal_div, grid(d), grid(d)%lev(l)%elts(j), z_null, 0, 1)
           end do
           nullify (dscalar, h_flux)
        end do
+       ! cal_div fills only interior nodes and the first north/east halo row at Domain sides, but the flux
+       ! restriction of the next coarser level reads this level's divergence at a +-2 child stencil, i.e. in
+       ! Domain halos: exchange so every halo holds the owner's value whatever the Domain layout
+       divu_f%bdry_uptodate = .false.
+       call update_bdry (divu_f, l, 981)
     end do
+
+    do d = 1, size(grid)
+       call swap_array (divu_f%data(d), grid(d)%divu)
+    end do
+    deallocate (divu_f%data)
   end subroutine cal_divu_ml
 
 
