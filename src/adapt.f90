@@ -21,7 +21,7 @@ module adapt_mod
 
   use wavelet_mod, only : compute_scalar_wavelets, compute_velo_wavelets, compute_velo_wavelets_penta, &
        inverse_scalar_transform, inverse_velo_transform, inverse_wavelet_transform, restrict_velo, &
-       root_scalar_wavelets, root_velo_wavelets
+       root_scalar_wavelets, root_velo_wavelets, prepare_root_corner_velo
 
   implicit none
 
@@ -261,6 +261,7 @@ contains
     end if
 
     call update_bdry (scaling, NONE, 904)
+    if (root_details) call prepare_root_corner_velo (scaling(S_VELO,:))
 
     do k = 1, size(scaling,2)
        if (root_details) then
@@ -273,7 +274,7 @@ contains
              end do
              velo => scaling(S_VELO,k)%data(d)%elts
              wc_u => wavelet(S_VELO,k)%data(d)%elts
-             call root_velo_wavelets (grid(d), d)
+             call root_velo_wavelets (grid(d), d, k)
              nullify (velo, wc_u)
           end do
           wavelet(:,k)%bdry_uptodate = .false.

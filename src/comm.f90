@@ -6,7 +6,7 @@ module comm_mod
 
   use arch_mod,   only : glo_id, loc_id, owner, rank
   use domain_mod, only : get_offs_domain, grid, Domain, Float_Field, idx, idx__fast, nidx, is_penta
-  use dyn_arrays, only : append, extend
+  use dyn_arrays, only : append, extend, init, Int_Array
   use patch_mod,  only : LAST, LAST_BDRY, PATCH_SIZE
 
   implicit none
@@ -18,6 +18,7 @@ module comm_mod
   public :: coord_get, coord_set, get_coord, set_coord, get9, set9, unpack, unpack_comm_struct
   public :: domain_load, rot_direction, sync_val
   public :: comm_masks, cp_bdry_inside
+  public :: root_corner_e
 
   
   integer, parameter  :: shift_arr(4,4) = reshape ([ 0, 1, 1, 1, 1, 1, 0, 1, 1, 0, 0, 0, 0, 0, 1, 0 ], [ 4, 4 ])
@@ -94,6 +95,13 @@ module comm_mod
 
   end interface
 
+  ! Velocity halo slots of the root patch of each local Domain filled by the pole and pentagon corner
+  ! communication (signed edge ids as in unpk). A computational root level (ROOT_LEVEL == MIN_LEVEL)
+  ! uses them to reproduce the corner values of the level below (see prepare_root_corner_velo).
+  type(Int_Array), allocatable :: root_corner_e(:)
+  logical :: corner_root = .false., corner_record = .false.
+  integer :: corner_d = 0
+
   interface cp_bdry_inside
      procedure :: cp_bdry_inside_0, cp_bdry_inside_1, cp_bdry_inside_2
   end interface cp_bdry_inside
@@ -106,14 +114,23 @@ contains
 
     integer :: d, k, s
 
+    if (allocated (root_corner_e)) deallocate (root_corner_e)
+    allocate (root_corner_e(size(grid)))
+
     do d = 1, size(grid)
+       call init (root_corner_e(d), 0)
+       corner_d = d
        do s = 1, N_BDRY
           if (is_penta (grid(d), 1, s-1)) then
+             corner_record = .true.
              do k = 0, 1
                 call create_comm_pole (grid(d), 1, s, k)
              end do
+             corner_record = .false.
           else
+             corner_root = .true.
              call create_comm (grid(d), 1, s)
+             corner_root = .false.
           end if
        end do
     end do
@@ -724,6 +741,8 @@ contains
        call create_comm_e(dom, p, s, e)
     end do
 
+    corner_record = corner_root ! pentagon corner packs of the root patch (init_comm)
+
     if (rot == 1 .and. typ == WEST) then
        if (is_penta(dom, p, SOUTHWEST-1)) then
           call create_pack_st ( &
@@ -803,6 +822,7 @@ contains
                nidx(0, 0, NORTHEAST, offs, dims)*EDGE + RT)
        end if
     end if
+    corner_record = .false.
   end subroutine create_comm
 
   
@@ -1260,6 +1280,8 @@ contains
     call append(dom%send_conn(src+1), e)
 
     call append(dom%unpk(unpk_pos,src+1), id)
+
+    if (corner_record .and. unpk_pos == AT_EDGE) call append (root_corner_e(corner_d), id)
   end subroutine create_pack_st
 
   
