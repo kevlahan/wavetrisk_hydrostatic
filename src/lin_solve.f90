@@ -279,14 +279,15 @@ contains
 
   
   subroutine restrict (scaling, coarse)
-    ! Wavelet restriction
+    ! Wavelet restriction from scale coarse+1 to scale coarse
     
     implicit none
     
     integer,           intent(in)    :: coarse
     type(Float_Field), intent(inout) :: scaling
 
-    call forward_scalar_transform (scaling, wav_coeff(S_TEMP,1), coarse, coarse+1)
+    ! forward_scalar_transform (jmin, jmax) restricts down to jmin-1, so jmin = coarse+1 stops at coarse
+    call forward_scalar_transform (scaling, wav_coeff(S_TEMP,1), coarse+1, coarse+1)
     scaling%bdry_uptodate = .false.
   end subroutine restrict
 
