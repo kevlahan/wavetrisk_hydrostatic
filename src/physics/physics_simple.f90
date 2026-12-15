@@ -16,7 +16,8 @@ module physics_simple_mod
        Nsoil, dt, grav_accel, p_top, time, zlevels, zmin, z_null 
 
   use diagnostics_mod,    only : cal_surf_press, kinetic_energy, integrate_pressure_up
-  use domain_mod,         only : Domain, exner, exner_fun, mass, temp, mean_m, mean_t, grid, sol, sol_mean, topography, id_edge, idx
+  use domain_mod,         only : Domain, Float_Field, exner, exner_fun, mass, temp, mean_m, mean_t, grid, sol, sol_mean, &
+       topography, id_edge, idx
   use domain_ops_mod,     only : apply_no_bdry2
   use geom_mod,           only : cart2sph
   use init_physics_mod,   only : physics_firstcall_flag
@@ -29,18 +30,30 @@ module physics_simple_mod
   public :: physics_simple_step, Rayleigh_friction
   
   real(sp) :: phys_dt
+
+  ! Velocities after the physics step, written column by column: every column computes its wind speed from the
+  ! velocities before the step (sol), whatever the order of columns, patches and Domains
+  type(Float_Field), allocatable :: velo_new(:)
 contains
   subroutine physics_simple_step (h)
     ! Uses simple physics modules to take a Backwards Euler step for physics using time step dt set by dynamics
     implicit none
     real(dp) :: h ! time step
-    
+
+    integer :: d, k
+
     phys_dt = real (h, kind=sp)
     
     call cal_surf_press (sol(1:N_VARIABLE,1:zlevels))
 
     ! Compute Simple Physics split step on all columns
+    velo_new = sol(S_VELO,1:zlevels)
     call apply_no_bdry2 (physics_call, z_null)
+    do k = 1, zlevels
+       do d = 1, size(grid)
+          sol(S_VELO,k)%data(d)%elts = velo_new(k)%data(d)%elts
+       end do
+    end do
 
     sol%bdry_uptodate      = .false.
     physics_firstcall_flag = .false.   
@@ -160,7 +173,7 @@ contains
 
     ! Assign solution at t+h
     do k = 1, zlevels
-       if (is_pole /= 1) sol(S_VELO,k)%data(d)%elts(id_edge(id)) = real ((/ phys_U(k), phys_V(k), phys_W(k) /), kind=dp)
+       if (is_pole /= 1) velo_new(k)%data(d)%elts(id_edge(id)) = real ((/ phys_U(k), phys_V(k), phys_W(k) /), kind=dp)
        sol(S_TEMP,k)%data(d)%elts(id_i) = rho_dz(k) * real (phys_Theta(k), kind=dp) - sol_mean(S_TEMP,k)%data(d)%elts(id_i)
     end do
 
