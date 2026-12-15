@@ -8,6 +8,7 @@ module checkpoint_mod
 
   use kind_mod,   only : dp
   use shared_mod, only : ROOT_LEVEL
+  use shared_mod, only : MIN_LEVEL_PATCH ! first patch at MIN_LEVEL (1: computational root)
   use shared_mod, only : N_BDRY,  N_CHDRN, N_VARIABLE, MULT, cp_idx, iremap, istep_cumul, itime, iwrite, level_end, &
      min_level, max_level,  n_glo_domain, run_id, scalars, threshold, time, vert_diffuse, zmin, zmax, zlevels, NONE, z_null
   
@@ -121,46 +122,53 @@ contains
 
 
     ! Restrict physical solution to coarsest scale.
+    !
+    ! Only when the root is the non-computational scaffold below MIN_LEVEL (legacy): the restart
+    ! rebuilds MIN_LEVEL from it. A computational root (MIN_LEVEL_PATCH = 1) is written as it is:
+    ! restricting the level above onto it would overwrite live MIN_LEVEL values, so a save would
+    ! change the solution (M3.0, 15 Dec 2026).
 
-    do d = 1, size(grid)
+    if (MIN_LEVEL_PATCH > 1) then
+       do d = 1, size(grid)
 
-       do k = zmin, zmax
-          do v = scalars(1), scalars(2)
+          do k = zmin, zmax
+             do v = scalars(1), scalars(2)
 
-             scalar => sol(v,k)%data(d)%elts
-             wc_s   => wav_coeff(v,k)%data(d)%elts
+                scalar => sol(v,k)%data(d)%elts
+                wc_s   => wav_coeff(v,k)%data(d)%elts
 
-             call apply_interscale_d ( &
-                  Restrict_scalar, &
-                  grid(d), &
-                  ROOT_LEVEL, &
-                  k, 0, 1)
+                call apply_interscale_d ( &
+                     Restrict_scalar, &
+                     grid(d), &
+                     ROOT_LEVEL, &
+                     k, 0, 1)
 
-             nullify (scalar, wc_s)
+                nullify (scalar, wc_s)
 
+             end do
           end do
+
+          if (vert_diffuse) then
+
+             do k = 1, zlevels
+
+                scalar => tke(k)%data(d)%elts
+                wc_s   => wav_tke(k)%data(d)%elts
+
+                call apply_interscale_d ( &
+                     Restrict_scalar, &
+                     grid(d), &
+                     ROOT_LEVEL, &
+                     k, 0, 1)
+
+                nullify (scalar, wc_s)
+
+             end do
+
+          end if
+
        end do
-
-       if (vert_diffuse) then
-
-          do k = 1, zlevels
-
-             scalar => tke(k)%data(d)%elts
-             wc_s   => wav_tke(k)%data(d)%elts
-
-             call apply_interscale_d ( &
-                  Restrict_scalar, &
-                  grid(d), &
-                  ROOT_LEVEL, &
-                  k, 0, 1)
-
-             nullify (scalar, wc_s)
-
-          end do
-
-       end if
-
-    end do
+    end if
 
 
     ! ---------------------------------------------------------------
