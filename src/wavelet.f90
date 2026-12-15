@@ -131,6 +131,10 @@ contains
              nullify (velo)
           end do
        end do
+       ! Restriction changed the scalars at level l (and l+1 at poles): their halos must be exchanged again before use.
+       ! (Without this, a field whose halos were current on entry kept its pre-restriction halo values, so the
+       ! wavelets depended on where Domain boundaries lie.)
+       scaling(scalars(1):scalars(2),:)%bdry_uptodate = .false.
     end do
 
     scaling%bdry_uptodate                          = .false.
