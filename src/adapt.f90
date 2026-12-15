@@ -244,6 +244,7 @@ contains
              nullify (velo)
           end do
        end do
+       scaling(S_VELO,:)%bdry_uptodate = .false. ! restriction changed level_start-1
     else
        l_start = level_start
     end if
@@ -366,6 +367,7 @@ contains
              nullify (velo)
           end do
        end do
+       scaling%bdry_uptodate = .false. ! restriction changed level_start-1
     end if
 
     call update_bdry (scaling, NONE, 907)
