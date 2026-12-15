@@ -14,7 +14,7 @@ module comm_mpi_mod
   use domain_ops_mod, only : apply_onescale, apply_onescale__int, apply_to_pole, sub8
 
   use comm_mod,       only : coord_get, coord_set, get9, set9, sync_val, rot_direction, domain_load, &
-       comm_communication, comm_masks, comm_nodes3, comm_nodes9, comm_patch_conn, cp_bdry_inside, unpack, unpack_comm_struct
+       comm_communication, comm_masks, comm_nodes3, comm_nodes9, comm_patch_conn, unpack, unpack_comm_struct
 
   implicit none
 
@@ -90,8 +90,15 @@ module comm_mpi_mod
      type(Int_Array) :: slots(AT_NODE:AT_EDGE)
   end type Boundary_Group
 
+  ! Copies between Domains of this rank, restricted to the plan's levels like the MPI exchange
+  type :: Local_Copy
+     integer :: src, dest
+     type(Int_Array) :: from(AT_NODE:AT_EDGE), to(AT_NODE:AT_EDGE)
+  end type Local_Copy
+
   type :: Boundary_Plan
      integer :: first_level, last_level
+     type(Local_Copy), allocatable :: local(:)
      type(Boundary_Group), allocatable :: outgoing(:), incoming(:)
      integer, allocatable :: outgoing_count(:,:), incoming_count(:,:)
      integer, allocatable :: send_peers(:), recv_peers(:)
@@ -132,6 +139,7 @@ contains
     plan%last_level = last_level
     call compile_boundary_groups(first_level, last_level, .true., plan%outgoing, plan%outgoing_count, plan%send_peers)
     call compile_boundary_groups(first_level, last_level, .false., plan%incoming, plan%incoming_count, plan%recv_peers)
+    call compile_local_copies(first_level, last_level, plan%local)
     plan%next => boundary_plans
     boundary_plans => plan
   end function get_boundary_plan
@@ -179,6 +187,108 @@ contains
     all_peers = [(peer, peer=1,n_process)]
     peers = pack(all_peers, any(counts > 0, dim=1))
   end subroutine compile_boundary_groups
+
+  subroutine compile_local_copies(first_level, last_level, pairs)
+    ! Same-rank Domain pairs in the order of the unfiltered copy (source outer, destination inner); a slot is
+    ! kept when its destination lies in [first_level, last_level], as on the receiving side of the MPI exchange
+    integer, intent(in) :: first_level, last_level
+    type(Local_Copy), allocatable, intent(out) :: pairs(:)
+
+    type(Local_Copy), allocatable :: work(:)
+    integer :: dest, i, kind, level_dest, level_src, m, src, used, width
+    integer, allocatable :: from(:), to(:)
+
+    allocate(work(size(grid)**2))
+    used = 0
+    do src = 1, size(grid)
+       do dest = 1, size(grid)
+          work(used+1)%src  = src
+          work(used+1)%dest = dest
+          do kind = AT_NODE, AT_EDGE
+             width = merge(EDGE, 1, kind == AT_EDGE)
+             associate (pk => grid(src)%pack(kind,glo_id(rank+1,dest)+1), uk => grid(dest)%unpk(kind,glo_id(rank+1,src)+1))
+               allocate(from(pk%length), to(pk%length))
+               m = 0
+               do i = 1, pk%length
+                  level_src  = grid(src)%level%elts(pk%elts(i)/width+1)
+                  level_dest = grid(dest)%level%elts(abs(uk%elts(i))/width+1)
+                  if ((level_src < first_level .or. level_src > last_level) .neqv. &
+                       (level_dest < first_level .or. level_dest > last_level)) then
+                     write (0,'(a,4(1x,i0))') 'compile_local_copies: source and destination levels differ', &
+                          src, dest, level_src, level_dest
+                     call abort_run
+                  end if
+                  if (level_dest < first_level .or. level_dest > last_level) cycle
+                  m = m+1
+                  from(m) = pk%elts(i)
+                  to(m)   = uk%elts(i)
+               end do
+               work(used+1)%from(kind)%length = m
+               work(used+1)%from(kind)%elts   = from(:m)
+               work(used+1)%to(kind)%length   = m
+               work(used+1)%to(kind)%elts     = to(:m)
+               deallocate(from, to)
+             end associate
+          end do
+          if (all(work(used+1)%from%length == 0)) cycle
+          used = used+1
+       end do
+    end do
+    pairs = work(:used)
+  end subroutine compile_local_copies
+
+  subroutine copy_local_0(field, plan)
+    type(Float_Field), intent(inout) :: field
+    type(Boundary_Plan), intent(in) :: plan
+    integer :: n, pos
+
+    pos = field%pos
+    do n = 1, size(plan%local)
+       call copy_slots(field, plan%local(n), pos)
+    end do
+  end subroutine copy_local_0
+
+  subroutine copy_local_1(field, plan)
+    type(Float_Field), intent(inout) :: field(:)
+    type(Boundary_Plan), intent(in) :: plan
+    integer :: i1, n
+
+    do n = 1, size(plan%local)
+       do i1 = 1, size(field)
+          call copy_slots(field(i1), plan%local(n), field(i1)%pos)
+       end do
+    end do
+  end subroutine copy_local_1
+
+  subroutine copy_local_2(field, plan)
+    type(Float_Field), intent(inout) :: field(:,:)
+    type(Boundary_Plan), intent(in) :: plan
+    integer :: i1, i2, n
+
+    do n = 1, size(plan%local)
+       do i2 = 1, size(field,2)
+          do i1 = 1, size(field,1)
+             call copy_slots(field(i1,i2), plan%local(n), field(i1,i2)%pos)
+          end do
+       end do
+    end do
+  end subroutine copy_local_2
+
+  subroutine copy_slots(field, pair, pos)
+    ! As cp_bdry_inside for one Domain pair and the kept slots
+    type(Float_Field), intent(inout) :: field
+    type(Local_Copy), intent(in) :: pair
+    integer, intent(in) :: pos
+    integer :: dest_id, i
+
+    do i = 1, pair%from(pos)%length
+       dest_id = pair%to(pos)%elts(i)
+       field%data(pair%dest)%elts(abs(dest_id)+1) = field%data(pair%src)%elts(pair%from(pos)%elts(i)+1)
+       if (dest_id < 0 .and. pos == AT_EDGE) then
+          field%data(pair%dest)%elts(abs(dest_id)+1) = -field%data(pair%dest)%elts(abs(dest_id)+1)
+       end if
+    end do
+  end subroutine copy_slots
 
   subroutine filter_boundary_slots(raw, levels, kind, first_level, last_level, filtered)
     type(Int_Array), intent(in) :: raw, levels
@@ -1247,7 +1357,7 @@ contains
 
     call post_boundary_exchange(tag, plan)
 
-    call cp_bdry_inside (field)
+    call copy_local_0 (field, plan)
   end subroutine update_bdry__start1_0
 
 
@@ -1279,7 +1389,7 @@ contains
 
     call post_boundary_exchange(tag, plan)
 
-    call cp_bdry_inside (field)
+    call copy_local_1 (field, plan)
   end subroutine update_bdry__start1_1
 
 
@@ -1314,7 +1424,7 @@ contains
 
     call post_boundary_exchange(tag, plan)
 
-    call cp_bdry_inside (field)
+    call copy_local_2 (field, plan)
   end subroutine update_bdry__start1_2
 
 
