@@ -251,6 +251,7 @@ contains
                    nullify (velo)
                 end do
              end do
+             scaling(S_VELO,:)%bdry_uptodate = .false. ! restriction changed level_start-1
           else ! computational root level: no level below (see root_scalar_wavelets and root_velo_wavelets)
              root_details = .true.
              l_start      = level_start
@@ -395,6 +396,7 @@ contains
              nullify (velo)
           end do
        end do
+       scaling%bdry_uptodate = .false. ! restriction changed level_start-1
        end if
     end if
 
