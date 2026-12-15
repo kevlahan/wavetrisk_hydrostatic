@@ -90,10 +90,12 @@ module comm_mpi_mod
      type(Int_Array) :: slots(AT_NODE:AT_EDGE)
   end type Boundary_Group
 
-  ! Copies between Domains of this rank, restricted to the plan's levels like the MPI exchange
+  ! Copies between Domains of this rank, restricted to the plan's levels like the MPI exchange: from and to hold the
+  ! storage indices (from 1) of the source and destination slots, flip marks the edge slots whose sign changes
   type :: Local_Copy
      integer :: src, dest
      type(Int_Array) :: from(AT_NODE:AT_EDGE), to(AT_NODE:AT_EDGE)
+     logical, allocatable :: flip(:)
   end type Local_Copy
 
   type :: Boundary_Plan
@@ -197,6 +199,7 @@ contains
     type(Local_Copy), allocatable :: work(:)
     integer :: dest, i, kind, level_dest, level_src, m, src, used, width
     integer, allocatable :: from(:), to(:)
+    logical, allocatable :: flip(:)
 
     allocate(work(size(grid)**2))
     used = 0
@@ -207,7 +210,7 @@ contains
           do kind = AT_NODE, AT_EDGE
              width = merge(EDGE, 1, kind == AT_EDGE)
              associate (pk => grid(src)%pack(kind,glo_id(rank+1,dest)+1), uk => grid(dest)%unpk(kind,glo_id(rank+1,src)+1))
-               allocate(from(pk%length), to(pk%length))
+               allocate(from(pk%length), to(pk%length), flip(pk%length))
                m = 0
                do i = 1, pk%length
                   level_src  = grid(src)%level%elts(pk%elts(i)/width+1)
@@ -220,14 +223,16 @@ contains
                   end if
                   if (level_dest < first_level .or. level_dest > last_level) cycle
                   m = m+1
-                  from(m) = pk%elts(i)
-                  to(m)   = uk%elts(i)
+                  from(m) = pk%elts(i)+1
+                  to(m)   = abs(uk%elts(i))+1
+                  flip(m) = uk%elts(i) < 0
                end do
                work(used+1)%from(kind)%length = m
                work(used+1)%from(kind)%elts   = from(:m)
                work(used+1)%to(kind)%length   = m
                work(used+1)%to(kind)%elts     = to(:m)
-               deallocate(from, to)
+               if (kind == AT_EDGE) work(used+1)%flip = flip(:m)
+               deallocate(from, to, flip)
              end associate
           end do
           if (all(work(used+1)%from%length == 0)) cycle
@@ -275,19 +280,24 @@ contains
   end subroutine copy_local_2
 
   subroutine copy_slots(field, pair, pos)
-    ! As cp_bdry_inside for one Domain pair and the kept slots
+    ! As cp_bdry_inside for one Domain pair and the kept slots, in the same order and with the same values: an edge
+    ! slot whose destination index is negative receives the negated source value
     type(Float_Field), intent(inout) :: field
     type(Local_Copy), intent(in) :: pair
     integer, intent(in) :: pos
-    integer :: dest_id, i
+    integer  :: i
+    real(dp) :: v
 
-    do i = 1, pair%from(pos)%length
-       dest_id = pair%to(pos)%elts(i)
-       field%data(pair%dest)%elts(abs(dest_id)+1) = field%data(pair%src)%elts(pair%from(pos)%elts(i)+1)
-       if (dest_id < 0 .and. pos == AT_EDGE) then
-          field%data(pair%dest)%elts(abs(dest_id)+1) = -field%data(pair%dest)%elts(abs(dest_id)+1)
-       end if
-    end do
+    if (pos == AT_EDGE) then
+       do i = 1, pair%from(AT_EDGE)%length
+          v = field%data(pair%src)%elts(pair%from(AT_EDGE)%elts(i))
+          field%data(pair%dest)%elts(pair%to(AT_EDGE)%elts(i)) = merge (-v, v, pair%flip(i))
+       end do
+    else
+       do i = 1, pair%from(pos)%length
+          field%data(pair%dest)%elts(pair%to(pos)%elts(i)) = field%data(pair%src)%elts(pair%from(pos)%elts(i))
+       end do
+    end if
   end subroutine copy_slots
 
   subroutine filter_boundary_slots(raw, levels, kind, first_level, last_level, filtered)
