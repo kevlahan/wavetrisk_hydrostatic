@@ -1394,9 +1394,8 @@ contains
 
     call finish_cached_boundary_0(field, l_start, l_end)
 
-    ! Assumes this is called either for one level or for all levels
-    ! whose boundaries are to be considered current.
-    if (l_start < l_end) field%bdry_uptodate = .true.
+    ! A ranged exchange makes the halos current only if it covered every level (level_start-1..level_end)
+    if (l_start <= level_start-1 .and. l_end >= level_end) field%bdry_uptodate = .true.
 
     field%bdry_tag = -1
     nreq = 0
@@ -1434,7 +1433,8 @@ contains
 
     call finish_cached_boundary_1(field, l_start, l_end)
 
-    if (l_start < l_end) field%bdry_uptodate = .true.
+    ! A ranged exchange makes the halos current only if it covered every level (level_start-1..level_end)
+    if (l_start <= level_start-1 .and. l_end >= level_end) field%bdry_uptodate = .true.
 
     field%bdry_tag = -1
     nreq = 0
@@ -1475,7 +1475,8 @@ contains
 
     call finish_cached_boundary_2(field, l_start, l_end)
 
-    if (l_start < l_end) field%bdry_uptodate = .true.
+    ! A ranged exchange makes the halos current only if it covered every level (level_start-1..level_end)
+    if (l_start <= level_start-1 .and. l_end >= level_end) field%bdry_uptodate = .true.
 
     field%bdry_tag = -1
     nreq = 0
