@@ -13,12 +13,13 @@ module physics_simple_mod
   
   use kind_mod,   only : dp, sp
   use shared_mod, only : DAY, EDGE, N_BDRY, N_VARIABLE, zlevels, S_MASS, S_TEMP, S_VELO, RT, DG, UP, &
-       Nsoil, dt, grav_accel, p_top, time, zlevels, zmin, z_null 
+       Nsoil, dt, grav_accel, p_top, time, zlevels, zmin, z_null, NONE
 
   use diagnostics_mod,    only : cal_surf_press, kinetic_energy, integrate_pressure_up
   use domain_mod,         only : Domain, Float_Field, exner, exner_fun, mass, temp, mean_m, mean_t, grid, sol, sol_mean, &
        topography, id_edge, idx
   use domain_ops_mod,     only : apply_no_bdry2
+  use comm_mpi_mod,       only : update_bdry
   use geom_mod,           only : cart2sph
   use init_physics_mod,   only : physics_firstcall_flag
   use single_column_mod,  only : change_latitude_longitude, physics_call_single_col
@@ -46,7 +47,8 @@ contains
     
     call cal_surf_press (sol(1:N_VARIABLE,1:zlevels))
 
-    ! Compute Simple Physics split step on all columns
+    ! Compute Simple Physics split step on all columns (the wind speed of a column reads neighbouring edges, halos included)
+    call update_bdry (sol(S_VELO,1:zlevels), NONE, 978)
     velo_new = sol(S_VELO,1:zlevels)
     call apply_no_bdry2 (physics_call, z_null)
     do k = 1, zlevels
