@@ -7,6 +7,7 @@ module mask_mod
   use dyn_arrays,     only : extend, init
   use domain_mod,     only : Domain, grid, wav_coeff, idx, id_edge
   use domain_ops_mod, only : apply_bdry, apply_interscale, apply_onescale, apply_onescale__int 
+  use patch_mod,      only : PATCH_SIZE
   
   use shared_mod, only : ROOT_LEVEL
   use shared_mod, only : ADJSPACE, ADJZONE, BDRY_THICKNESS, EDGE, N_BDRY, TOLRNZ, RT, DG, UP, TRSK, RESTRCT, ZERO, z_null, &
@@ -786,7 +787,9 @@ contains
     ! Label nodes/edges that are up to second nearest neighbours of adajcent zone nodes as TRSK
     implicit none
 
-    call apply_bdry (second_neigh, z_null, 0, 0) 
+    ! Halo nodes within two cells push their marks too, so the owners of all nodes in reach are marked whatever the
+    ! Domain layout (marks pushed into a halo are discarded by the next mask exchange)
+    call apply_bdry (second_neigh, z_null, -2, 2)
   end subroutine mask_second_neighbours
 
   
@@ -807,6 +810,8 @@ contains
     if (maxval (dom%mask_e%elts(id_edge(id))) >= ADJZONE) then
        do ii = -1, 1
           do jj = -1, 1
+             ! stencils centred more than two cells into the halo reach only halo nodes (and beyond the halo)
+             if (min (i+ii, j+jj) < -2 .or. max (i+ii, j+jj) > PATCH_SIZE+1) cycle
              call qe_trsk (dom, i+ii, j+jj, zlev, offs, dims)
           end do
        end do
