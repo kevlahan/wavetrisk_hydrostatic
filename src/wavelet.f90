@@ -997,6 +997,14 @@ contains
        end do
     end do
 
+    ! The edge missing at a pentagon corner of the level below (zero length; the pentagon corrections below remove its
+    ! contribution): no communication fills its halo slot, which stays zero on legacy grids. Its root-level halo slots
+    ! are not filled either, but time stepping can write there (drake's barotropic velocity update), and restricting
+    ! them gave wavelets that differ from legacy in the last bits.
+    if (dom%penta(IMINUSJPLUS)) below_velo(RT+1, -1,  B) = 0.0_dp
+    if (dom%penta(IPLUSJMINUS)) below_velo(UP+1,  B, -1) = 0.0_dp
+    if (dom%penta(IJMINUS))     below_velo(DG+1, -1, -1) = 0.0_dp
+
     do j = 0, PATCH_SIZE/2-1
        j_chd = 2*j
        do i = 0, PATCH_SIZE/2-1
