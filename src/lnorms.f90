@@ -17,7 +17,8 @@ contains
     ! The l1 and l2 norms are computed as area integrals over the adaptive triangular grid.
     
     use shared_mod,     only : MATH_PI, radius, zmin, zmax
-    use comm_mpi_mod,   only : sum_int, sum_real, sync_max_real, sync_min_real
+    use comm_mpi_mod,   only : sum_int, sum_real, sync_max_real, sync_min_real, update_bdry
+    use shared_mod,     only : NONE
     use domain_ops_mod, only : apply, apply_bdry
     use integrate_mod,  only : integrate_tri, integrate_tri3
     
@@ -30,6 +31,9 @@ contains
     real(dp), dimension(:,:), allocatable :: l2_sums
     
     Area = 4.0_dp*MATH_PI*radius**2
+
+    ! The integrands read halo nodes (neighbours of patch boundary nodes)
+    call update_bdry (sol, NONE, 979)
 
     ! Initialize norms.
     select case (order)
