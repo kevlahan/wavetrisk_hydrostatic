@@ -994,7 +994,7 @@ contains
 
     offs(1:N_BDRY)  = offs(1:N_BDRY)  - offs(0) ! make relative
     offs(SOUTH)     = offs(SOUTH)     + dims(1,SOUTH)*(dims(2,SOUTH)-1)
-    offs(SOUTHEAST) = offs(SOUTHEAST) + dims(1,SOUTHEAST)*(dims(2,SOUTH)-1)
+    offs(SOUTHEAST) = offs(SOUTHEAST) + dims(1,SOUTHEAST)*(dims(2,SOUTHEAST)-1)
     offs(WEST)      = offs(WEST)      + (dims(1,WEST)-1)
     offs(NORTHWEST) = offs(NORTHWEST) + (dims(1,NORTHWEST)-1)
     offs(SOUTHWEST) = offs(SOUTHWEST) + dims(1,SOUTHWEST)*dims(2,SOUTHWEST) - 1
