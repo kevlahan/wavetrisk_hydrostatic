@@ -373,6 +373,11 @@ contains
                 nullify (dscalar, h_flux)
              end do
           end do
+          ! cal_div fills only interior nodes and the first north/east halo row at Domain sides, but the flux
+          ! restriction of the next coarser level reads this level's divergence at a +-2 child stencil, i.e. in
+          ! Domain halos: exchange so every halo holds the owner's value whatever the Domain layout
+          layer_divu%bdry_uptodate = .false.
+          call update_bdry (layer_divu, l, 980)
        end do
     end if
 
