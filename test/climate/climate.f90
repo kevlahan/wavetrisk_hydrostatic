@@ -8,7 +8,7 @@ program climate
   use kind_mod,   only : dp
   use shared_mod, only : DAY, JOULE, KELVIN, KG, KM, METRE, N_VARIABLE, RAD, SECOND, &
        Hdim, Ldim, Mudim, Pdim, Tdim, Tempdim, Thetadim, Udim, &
-       adapt_dt, c_g, c_p, c_s, c_v, compressible, default_thresholds, gamma, grav_accel, mode_split, &
+       adapt_dt, c_g, c_p, c_s, c_v, compressible, default_thresholds, gamma, grav_accel, &
        kappa, level_start, log_min_mass, max_depth, omega, p_0, physics_model, physics_type, R_d, radius, &
        ref_density, ref_density_air, run_id, time, time_end, uniform, vtk_grid, wave_speed, zlevels
 
@@ -40,7 +40,6 @@ program climate
   adapt_dt                 = .true.                          ! adapt time step
   if (physics_type == "Held_Suarez") adapt_dt = .false.
   compressible             = .true.                           ! compressible equations
-  mode_split               = .false.                          ! no mode splitting for compressible equations
   default_thresholds       = .false.                          ! thresholding type
   log_min_mass             = .true.                           ! compute minimum mass at each dt (for checking stability issues)
   topo_test                = .false.                          ! no physics model stationary flow test

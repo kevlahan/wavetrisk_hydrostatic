@@ -55,7 +55,6 @@ program DCMIP2008c5
 
   ! Read test case parameters
   call read_test_case_parameters
-  mode_split = .false. ! no mode splitting for compressible equations
 
   ! Initialize functions
   call assign_functions
