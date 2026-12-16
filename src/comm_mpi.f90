@@ -9,6 +9,8 @@
 !    whatever it wrote and at whatever level. Nothing else clears the flag: never clear it just to force an
 !    exchange. If an exchange is skipped wrongly, a writer is missing its mark; fix the writer.
 !    Only this module reads the flag or sets it true.
+!    One exception: setting unfed slots (rule 6) needs no mark. Send lists hold interior slots only (create_pack_st2
+!    keeps 0 <= i, j < PATCH_SIZE; pack uses idx__fast on the patch), so an unfed slot is never sent.
 ! 3. Full and ranged exchanges. update_bdry (f, NONE) exchanges levels level_start-1 .. level_end (coarser levels
 !    are never exchanged) and makes the halos current. update_bdry (f, l) and update_bdry1 (f, l1, l2) exchange
 !    those levels only, between Domains on the same rank (cp_bdry_inside) and on different ranks (MPI) alike, and
@@ -20,10 +22,15 @@
 !    are shared), and the field must not be written, nor its flag changed, between start and finish.
 ! 5. Grid changes. When patches are added the receive lists and plans are rebuilt (comm_communication_mpi).
 !    That advances halo_epoch, so no exchange made before the change counts, for any field; nobody marks fields.
-! 6. Unfed slots. A halo slot with no patch at its level in any Domain is in no receive list (halo_slot_fed in
-!    comm_mod is false) and no exchange writes it. A routine may read such a slot only if something sets it first:
+! 6. Unfed slots. A halo slot is unfed when it is in no receive list (halo_slot_fed, halo_edge_fed in comm_mod are
+!    false), so no exchange writes it. There are two kinds: slots with no patch at their level in any Domain, and the
+!    degenerate corner slots of a pentagon, which duplicate a node or stand for one that does not exist.
+!    A routine may read an unfed slot only if something sets it first:
 !    in the inverse wavelet transforms Prolong_scalar sets the even scalar slots at PATCH_SIZE and
 !    fill_unowned_even those at -2, which are the ones Reconstruct_scalar reads.
+!    The velocity transforms set to zero the unfed pentagon corner edges that Interp_outer_velo reads
+!    (zero_penta_corners): where a pentagon correction cancels the term this makes the cancellation exact, elsewhere
+!    it makes the unfed fine halo values deterministic.
 
 module comm_mpi_mod
 

@@ -10,7 +10,7 @@ module wavelet_mod
 
   use arch_mod,       only : abort_run
   use arch_mod,       only : rank
-  use comm_mod,       only : halo_slot_fed
+  use comm_mod,       only : halo_edge_fed, halo_slot_fed
   use comm_mpi_mod,   only : sum_int, update_bdry, update_bdry1, update_bdry__finish, update_bdry__start
   use domain_mod,     only : chd_offs, get_offs_Domain, init_Field
   use domain_ops_mod, only : apply_interscale_d, apply_interscale_d2, apply_onescale_to_patch, apply_to_penta_d
@@ -155,6 +155,7 @@ contains
           do d = 1, size(grid)
              wc_u => wavelet(S_VELO,k)%data(d)%elts
              velo => scaling(S_VELO,k)%data(d)%elts
+             call apply_to_penta_d (zero_penta_corners, grid(d), l, z_null) ! Interp_outer_velo reads them at level l
              call apply_interscale_d (Compute_velo_wavelets, grid(d), l, z_null, 0, 0)
              call apply_to_penta_d (Compute_velo_wavelets_penta, grid(d), l, z_null)
              nullify (wc_u, velo)
@@ -330,6 +331,7 @@ contains
           do d = 1, size(grid)
              velo => scaling(S_VELO,k)%data(d)%elts
              wc_u => wavelet(S_VELO,k)%data(d)%elts
+             call apply_to_penta_d (zero_penta_corners, grid(d), l, z_null) ! Interp_outer_velo reads them at level l
              call apply_interscale_d2 (Reconstruct_outer_velo, grid(d), l, z_null, 0, 1) 
              call apply_to_penta_d (Reconstruct_velo_penta, grid(d), l, z_null)
              nullify (velo, wc_u)
@@ -529,6 +531,7 @@ contains
        do d = 1, size(grid)
           velo => scaling%data(d)%elts
           wc_u => wavelet%data(d)%elts
+          call apply_to_penta_d (zero_penta_corners, grid(d), l, z_null) ! Interp_outer_velo reads them at level l
           call apply_interscale_d2 (Reconstruct_outer_velo, grid(d), l, z_null, 0, 1) ! needs val
           call apply_to_penta_d (Reconstruct_velo_penta, grid(d), l, z_null)
           nullify (velo, wc_u)
@@ -589,6 +592,7 @@ contains
           do d = 1, size(grid)
              velo => scaling(k)%data(d)%elts
              wc_u => wavelet(k)%data(d)%elts
+             call apply_to_penta_d (zero_penta_corners, grid(d), l, z_null) ! Interp_outer_velo reads them at level l
              call apply_interscale_d2 (Reconstruct_outer_velo, grid(d), l, z_null, 0, 1) ! needs val
              call apply_to_penta_d (Reconstruct_velo_penta, grid(d), l, z_null)
              nullify (velo, wc_u)
@@ -1391,6 +1395,68 @@ contains
   end function Interp_outer_velo
 
   
+  subroutine zero_penta_corners (dom, p, c, offs, dims, zlev)
+    ! Sets to zero the corner edges of pentagon patch p that Interp_outer_velo reads and no exchange feeds
+    ! (HALO RULES, rule 6: an unfed slot is set before it is read). A fed edge is never touched.
+    !
+    ! At a pentagon one of the six directions is missing, so the regular stencil reads edges of a corner node that
+    ! is a duplicate (SE: (PATCH_SIZE,-1), NW: (-1,PATCH_SIZE), NE: (PATCH_SIZE+1,PATCH_SIZE+1)) or does not
+    ! exist (SW: (-1,-1)). Whole-array updates of the velocity (e.g. u_star) leave values in these slots, so
+    ! they are zeroed each time, just before the stencil runs. The slots fall into two groups.
+    !
+    ! 1. Slots whose stencil term a pentagon correction cancels (Reconstruct_velo_penta,
+    !    Compute_velo_wavelets_penta, velo_interp_penta_corr). With s the slot, x the other member of its term,
+    !    w the weight and r the real edge that belongs there:
+    !      SE  UP(PATCH_SIZE,-1), term 7 of parent (PATCH_SIZE-1,0) RT:  w7*(s - x) - w7*(r + s) = w7*(-r - x)
+    !      NW  RT(-1,PATCH_SIZE), term 8 of parent (0,PATCH_SIZE-1) UP:  w8*(s - x) - w8*(r + s) = w8*(-r - x)
+    !      SW  DG(-1,-1) (terms 9 and 6) and UP(-1,-1) (term 9) of the parents at (0,0): the whole term is
+    !          replaced, and RT(-1,-1) stays in it as a real (fed) edge.
+    !    The cancellation is exact in floating point for s = 0. Where the slot is
+    !    fed it is left alone: SW UP(-1,-1) is fed when the WEST neighbour is rotated; the cancellation is then
+    !    algebraic, not bitwise, but s is the owner's value, so the result is deterministic and does not depend
+    !    on where the Domains are placed.
+    ! 2. Slots read only by the halo-row parents (PATCH_SIZE,0), (0,PATCH_SIZE) and (PATCH_SIZE,PATCH_SIZE) of the
+    !    inverse transform (range 0..PATCH_SIZE): SE RT, DG, UP(PATCH_SIZE,-1) and UP(PATCH_SIZE+1,-1); NW RT, DG,
+    !    UP(-1,PATCH_SIZE) and RT(-1,PATCH_SIZE+1); NE RT and UP(PATCH_SIZE+1,PATCH_SIZE+1) (RT terms 8, DG terms
+    !    6 and 9, UP term 7 of parent (PATCH_SIZE,PATCH_SIZE)). Those parents write only halo edges at level l+1,
+    !    which the l+1 exchange overwrites where fed. No correction applies; zeroing these slots only makes the
+    !    unfed fine halo values deterministic.
+    implicit none
+
+    type(Domain),                   intent(inout) :: dom
+    integer,                        intent(in)    :: p, c, zlev
+    integer, dimension(N_BDRY+1),   intent(in)    :: offs
+    integer, dimension(2,N_BDRY+1), intent(in)    :: dims
+
+    if (dom%patch%elts(p+1)%neigh(c) >= 0) return ! not corner storage (cannot happen at a pentagon)
+
+    select case (c)
+    case (IPLUSJMINUS) ! SE
+       call zero_unfed (idx (PATCH_SIZE,   -1, offs, dims), RT)
+       call zero_unfed (idx (PATCH_SIZE,   -1, offs, dims), DG)
+       call zero_unfed (idx (PATCH_SIZE,   -1, offs, dims), UP)
+       call zero_unfed (idx (PATCH_SIZE+1, -1, offs, dims), UP)
+    case (IMINUSJPLUS) ! NW
+       call zero_unfed (idx (-1, PATCH_SIZE,   offs, dims), RT)
+       call zero_unfed (idx (-1, PATCH_SIZE,   offs, dims), DG)
+       call zero_unfed (idx (-1, PATCH_SIZE,   offs, dims), UP)
+       call zero_unfed (idx (-1, PATCH_SIZE+1, offs, dims), RT)
+    case (IJMINUS)     ! SW: RT(-1,-1) is fed and is read by velo_interp_penta_corr as a real edge
+       call zero_unfed (idx (-1, -1, offs, dims), DG)
+       call zero_unfed (idx (-1, -1, offs, dims), UP)
+    case (IJPLUS)      ! NE: DG(PATCH_SIZE+1,PATCH_SIZE+1) is not read
+       call zero_unfed (idx (PATCH_SIZE+1, PATCH_SIZE+1, offs, dims), RT)
+       call zero_unfed (idx (PATCH_SIZE+1, PATCH_SIZE+1, offs, dims), UP)
+    end select
+  contains
+    subroutine zero_unfed (id, e)
+      integer, intent(in) :: id, e
+
+      if (.not. halo_edge_fed (dom%id+1, EDGE*id+e)) velo(EDGE*id+e+1) = 0.0_dp
+    end subroutine zero_unfed
+  end subroutine zero_penta_corners
+
+
   subroutine Reconstruct_velo_penta (dom, p, c, offs, dims, z_null)
     ! Interpolate velocity to fine edges at pentagons
     implicit none

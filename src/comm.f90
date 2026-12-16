@@ -18,7 +18,7 @@ module comm_mod
   public :: coord_get, coord_set, get_coord, set_coord, get9, set9, unpack, unpack_comm_struct
   public :: domain_load, rot_direction, sync_val
   public :: comm_masks, cp_bdry_inside
-  public :: halo_slot_fed, set_halo_fed
+  public :: halo_edge_fed, halo_slot_fed, set_halo_fed
 
   
   integer, parameter  :: shift_arr(4,4) = reshape ([ 0, 1, 1, 1, 1, 1, 0, 1, 1, 0, 0, 0, 0, 0, 1, 0 ], [ 4, 4 ])
@@ -32,6 +32,7 @@ module comm_mod
   end type Logical_List
 
   type(Logical_List), allocatable :: halo_fed(:)
+  type(Logical_List), allocatable :: halo_fed_e(:) ! the same for edge slots: elts(EDGE*id+e+1)
 
   
   abstract interface
@@ -1264,14 +1265,15 @@ contains
 
   
   subroutine set_halo_fed
-    ! Marks the node slots that some exchange writes: every entry of every node receive list
+    ! Marks the node and edge slots that some exchange writes: every entry of every receive list
     implicit none
 
     integer :: d, i, src
 
     ! Rebuilt from scratch: a restart that rebalances changes the number of local Domains
-    if (allocated (halo_fed)) deallocate (halo_fed)
-    allocate (halo_fed(size(grid)))
+    if (allocated (halo_fed))   deallocate (halo_fed)
+    if (allocated (halo_fed_e)) deallocate (halo_fed_e)
+    allocate (halo_fed(size(grid)), halo_fed_e(size(grid)))
 
     do d = 1, size(grid)
        allocate (halo_fed(d)%elts(grid(d)%node%length))
@@ -1282,20 +1284,45 @@ contains
              halo_fed(d)%elts(abs(grid(d)%unpk(AT_NODE,src)%elts(i))+1) = .true.
           end do
        end do
+
+       allocate (halo_fed_e(d)%elts(EDGE*grid(d)%node%length))
+       halo_fed_e(d)%elts = .false.
+
+       do src = 1, N_GLO_DOMAIN
+          do i = 1, grid(d)%unpk(AT_EDGE,src)%length
+             halo_fed_e(d)%elts(abs(grid(d)%unpk(AT_EDGE,src)%elts(i))+1) = .true.
+          end do
+       end do
     end do
   end subroutine set_halo_fed
 
 
   pure logical function halo_slot_fed (d, id)
-    ! True if an exchange writes node slot id of local Domain d (a slot added since the last rebuild is not fed yet)
+    ! True if an exchange writes node slot id of local Domain d. Stops if the map does not cover the slot (not built,
+    ! or patches added since set_halo_fed): answering .false. there would let a caller overwrite a fed slot.
     implicit none
 
     integer, intent(in) :: d, id
 
-    halo_slot_fed = .false.
-    if (.not. allocated (halo_fed)) return
-    if (id+1 <= size (halo_fed(d)%elts)) halo_slot_fed = halo_fed(d)%elts(id+1)
+    if (.not. allocated (halo_fed)) error stop "halo_slot_fed: map not built (set_halo_fed)"
+    if (id < 0 .or. id+1 > size (halo_fed(d)%elts)) error stop "halo_slot_fed: slot outside the map (stale map?)"
+
+    halo_slot_fed = halo_fed(d)%elts(id+1)
   end function halo_slot_fed
+
+
+  pure logical function halo_edge_fed (d, ide)
+    ! True if an exchange writes edge slot ide = EDGE*id + e (e = RT, DG, UP) of local Domain d. Stops if the map
+    ! does not cover the slot, as halo_slot_fed.
+    implicit none
+
+    integer, intent(in) :: d, ide
+
+    if (.not. allocated (halo_fed_e)) error stop "halo_edge_fed: map not built (set_halo_fed)"
+    if (ide < 0 .or. ide+1 > size (halo_fed_e(d)%elts)) error stop "halo_edge_fed: slot outside the map (stale map?)"
+
+    halo_edge_fed = halo_fed_e(d)%elts(ide+1)
+  end function halo_edge_fed
 
   
   subroutine create_pack_st (dom, unpk_pos, src, i, j, pa, e, id)
