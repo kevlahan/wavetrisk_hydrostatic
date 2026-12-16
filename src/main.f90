@@ -91,6 +91,9 @@ contains
     implicit none
     character(*), intent(in) :: run_id
 
+    ! Mode splitting applies only to incompressible dynamics (before set_time_integrator, which uses it)
+    if (compressible) mode_split = .false.
+
     if (max_level < min_level) then
        if (rank == 0) then
           write (6,'(//,a)') "!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!"
@@ -118,12 +121,6 @@ contains
     end select
 
     call set_time_integrator
-
-    ! Check validity of various parameter choices
-    if (compressible .and. mode_split) then
-       if (rank == 0) write (6,'(a)') "Cannot use mode splitting with compressible dynamics ... aborting"
-       call abort_run
-    end if
 
     ! Ensure data and check point is saved at least once
     if (dt_write > time_end) then
