@@ -78,6 +78,7 @@ contains
     integer, intent(in) :: cp_idx
 
     integer                            :: d, r, n_domain_floor
+    logical                            :: next_fit
     integer                            :: order(N_GLO_DOMAIN)
     real(dp), dimension(:), allocatable :: wgt_d
 
@@ -94,9 +95,11 @@ contains
 
        call domain_order (order)
 
-       if (cp_idx >= 0 .and. &
+       next_fit = cp_idx >= 0 .and. &
             n_process > 1 .and. &
-            n_process < N_GLO_DOMAIN) then
+            n_process < N_GLO_DOMAIN
+
+       if (next_fit) then
 
           !
           ! Load values have already been read from the checkpoint
@@ -124,6 +127,17 @@ contains
 
           balanced_wgt = &
                sum(wgt_d) / real(n_process, kind=dp)
+
+          ! With every weight zero no domain reaches the balanced weight:
+          ! next-fit would never place one. Split equally instead.
+          next_fit = balanced_wgt > 0.0_dp
+
+          if (.not. next_fit) write(6,'(a,/)') &
+               'distribute_grid: every domain weight is zero; domains split equally'
+
+       end if
+
+       if (next_fit) then
 
           !
           ! Use a variant of next-fit to maximize balance subject to:
