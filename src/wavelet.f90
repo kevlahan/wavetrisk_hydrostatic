@@ -383,6 +383,10 @@ contains
 
        call update_bdry__finish (scaling(S_VELO,:), l+1)
 
+       ! The next level's Prolong_scalar reads level l+1 scalars in the halo (parents of its +1 row): exchange them now
+       ! that Reconstruct_scalar has computed the odd nodes (after the velocity exchange above has finished: one at a time)
+       if (l < jmax-1) call update_bdry (scaling(scalars(1):scalars(2),:), l+1, 826)
+
        ! Prolong inner velocities at finer edges (interpolate and add wavelet coefficients)
        do k = 1, size(scaling,2)
           do d = 1, size(grid)
@@ -448,6 +452,7 @@ contains
           nullify (scalar, wc_s)
        end do
        scaling%bdry_uptodate = .false.
+       if (l < jmax-1) call update_bdry (scaling, l+1, 827) ! next level's Prolong_scalar reads these as halo parents
     end do
   end subroutine inverse_scalar_transform_0
   
@@ -504,6 +509,7 @@ contains
           end do
        end do
        scaling%bdry_uptodate = .false.
+       if (l < jmax-1) call update_bdry (scaling, l+1, 828) ! next level's Prolong_scalar reads these as halo parents
     end do
   end subroutine inverse_scalar_transform_1
   
