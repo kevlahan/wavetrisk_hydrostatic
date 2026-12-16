@@ -92,6 +92,8 @@ contains
     call update_bdry (q(S_MASS,1:zlevels+1), NONE, 930)
     call update_bdry (q(S_TEMP,1:zlevels),   NONE, 931)
 
+    ! The loop below reads sol's free surface in the halo (st, en = 0, 1), whether or not q is sol
+    call update_bdry (sol(S_MASS,zlevels+1), NONE, 830)
     do l = level_end, level_start, -1
        call total_height (q(S_MASS,1:zlevels), exner_fun(1), l) ! sum mass perturbations
        do d = 1, size(grid)
@@ -463,6 +465,7 @@ contains
        end do
        nullify (scalar_2d)
     end do
+    q_2d%bdry_uptodate = .false. ! the sum was written at level l
   end subroutine total_height
   
 
@@ -548,16 +551,27 @@ contains
 
     ! Calculate external pressure gradient
     do l = level_end, level_start, -1 
+       if (l < level_end) then
+          ! Restrict eta at level l on every Domain, then exchange level l: step1 reads eta at neighbouring nodes,
+          ! which may belong to another Domain
+          do d = 1, size(grid)
+             scalar => sol(S_TEMP,zlevels+1)%data(d)%elts
+             call cpt_or_restr_eta (grid(d), l) ! restrict eta if possible
+             nullify (scalar)
+          end do
+          sol(S_TEMP,zlevels+1)%bdry_uptodate = .false.    ! restriction changed eta
+          call update_bdry (sol(S_TEMP,zlevels+1), l, 829) ! step1 below reads eta in the halo at level l
+       end if
        do d = 1, size(grid)
           h_flux => horiz_flux(S_TEMP)%data(d)%elts
           scalar => sol(S_TEMP,zlevels+1)%data(d)%elts
-          if (l < level_end) call cpt_or_restr_eta (grid(d), l) ! restrict eta if possible
           do j = 1, grid(d)%lev(l)%length
              call step1 (dom=grid(d), p=grid(d)%lev(l)%elts(j), itype=3)
           end do
           nullify (h_flux, scalar)
        end do
     end do
+    horiz_flux(S_TEMP)%bdry_uptodate = .false. ! step1 wrote the external pressure gradient
   end subroutine grad_eta
   
 end module barotropic_2d_mod
