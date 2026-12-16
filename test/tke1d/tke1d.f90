@@ -30,6 +30,7 @@ program tke1d
 
   ! Numerical method parameters
   compressible       = .false.                        ! always run with incompressible equations
+  mode_split         = .false.                        ! single column: no barotropic mode splitting
   remap              = .false.  
   adapt_dt           = .false.                        ! adapt time step
   penalize           = .false.                        ! penalize land regions

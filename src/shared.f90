@@ -349,7 +349,7 @@ module shared_mod
   logical :: init_checkpoint         = .true.                                   ! checkpoint/restart after initial adaptation (T)
   logical :: log_total_mass          = .false.                                  ! mass conservation, relatively expensive (F)
   logical :: match_time              = .false.                                  ! exactly match time interval dt_write when saving data (F)
-  logical :: mode_split              = .false.                                  ! calculate barotropic free surface mode separately (T)
+  logical :: mode_split              = .true.                                   ! calculate barotropic free surface mode separately (T); compressible cases must set F
   logical :: NCAR_topo               = .false.                                  ! use NCAR topography (requires pre-computation of float field topography) (T)
   logical :: penalize                = .false.                                  ! include penalization of topography (T)
   logical :: physics_model           = .false.                                  ! use physics model sub-step for compressible cases (T)
