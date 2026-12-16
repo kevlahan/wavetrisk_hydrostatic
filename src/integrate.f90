@@ -8,7 +8,7 @@ module integrate_mod
        level_start, level_end, z_null
 
   use arch_mod,       only : rank
-  use comm_mpi_mod,   only : sum_real
+  use comm_mpi_mod,   only : sum_real, XSUM_LIMBS, xsum_add, xsum_global
   use domain_mod,     only : Domain, Init_Field, Int_Field, Logical_Field, get_offs_Domain, grid, idx_hex_lort, idx_hex_uplt, idx
   use domain_ops_mod, only : apply_interscale, apply_onescale, fun3
   use dyn_arrays,     only : init
@@ -28,8 +28,8 @@ module integrate_mod
 
   procedure (fun3), pointer :: hex_fun => null ()
 
-  ! Three integrands evaluated together by integrate_tri3
-  real(dp), dimension(3)    :: integral3
+  ! Exact accumulators of the three integrals of integrate_tri3
+  integer(8), dimension(0:XSUM_LIMBS,3) :: xsum3
 
   ! Integrand values cached per node by integrate_tri3 (the integrands depend only on the node)
   type Node_Memo
@@ -148,12 +148,11 @@ contains
   subroutine integrate_tri3 (fun1, fun2, fun3_, zlo, zhi, vals)
     ! Integrate three functions over the complete adaptive triangular grid on layers zlo..zhi.
     !
-    ! Gives the same result, bit for bit, as calling integrate_tri for each layer and then
-    ! each function in turn: the triangle mask is built once instead of once per call, the
-    ! three integrands share one traversal, and each integrand is evaluated once per node
-    ! and layer instead of once per adjacent triangle pair. The integrands must depend only
-    ! on the node (as the L2 norm integrands do). Each integral keeps its own accumulation
-    ! order and its own global sum, issued in the same sequence.
+    ! The triangle mask is built once, the three integrands share one traversal, and each
+    ! integrand is evaluated once per node and layer instead of once per adjacent triangle
+    ! pair. The integrands must depend only on the node (as the L2 norm integrands do).
+    ! Each integral is summed exactly (xsum_add, xsum_global), so it does not depend on the
+    ! order of the triangles or on the Domain layout (integrate_tri rounds as it sums).
     implicit none
     procedure(fun3)                              :: fun1, fun2, fun3_
     integer,                         intent(in)  :: zlo, zhi
@@ -174,12 +173,12 @@ contains
        do d = 1, size(grid)
           memo(d)%set = .false.
        end do
-       integral3 = 0.0_dp
+       xsum3 = 0_8
        do l = level_start, level_end
           call apply_onescale (fdA_tri3, l, k, 0, 1)
        end do
        do n = 1, 3
-          vals(n,k) = sum_real (integral3(n))
+          vals(n,k) = xsum_global (xsum3(:,n))
        end do
     end do
 
@@ -246,8 +245,8 @@ contains
 
        FdTri = hex2tri3 (val, hex_area, tri_area)
 
-       if (keep_lort) integral3(n) = integral3(n) + FdTri(LORT)
-       if (keep_uplt) integral3(n) = integral3(n) + FdTri(UPLT)
+       if (keep_lort) call xsum_add (xsum3(:,n), FdTri(LORT))
+       if (keep_uplt) call xsum_add (xsum3(:,n), FdTri(UPLT))
     end do
   end subroutine fdA_tri3
 
