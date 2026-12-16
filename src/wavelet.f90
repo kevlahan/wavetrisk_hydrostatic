@@ -404,9 +404,9 @@ contains
           end do
        end do
 
-       if (l < jmax-1) call update_bdry__start (scaling(S_VELO,:), l+1) ! for next outer velocity
+       scaling%bdry_uptodate = .false. ! level l+1 was written above (marked before the split exchange opens)
 
-       scaling%bdry_uptodate = .false.
+       if (l < jmax-1) call update_bdry__start (scaling(S_VELO,:), l+1) ! for next outer velocity
     end do
 
     ! Diagnostic: unfed halo slots whose parent is itself unfed and odd (not set by anything). Printed at the first
@@ -581,9 +581,9 @@ contains
           nullify (velo, wc_u)
        end do
 
-       if (l < jmax-1) call update_bdry__start (scaling, l+1) ! for next outer velocity
+       scaling%bdry_uptodate = .false. ! level l+1 was written above (marked before the split exchange opens)
 
-       scaling%bdry_uptodate = .false.
+       if (l < jmax-1) call update_bdry__start (scaling, l+1) ! for next outer velocity
     end do
   end subroutine inverse_velo_transform_0
   
@@ -644,9 +644,9 @@ contains
           end do
        end do
 
+       scaling%bdry_uptodate = .false. ! level l+1 was written above (marked before the split exchange opens)
+
        if (l < jmax-1) call update_bdry__start (scaling, l+1) ! for next outer velocity
-       
-       scaling%bdry_uptodate = .false.
     end do
   end subroutine inverse_velo_transform_1
   
