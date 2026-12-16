@@ -112,11 +112,25 @@ module comm_mpi_mod
 
   type(Boundary_Plan), pointer :: boundary_plans => null()
 
+  ! Counts the changes of the communication structure (new patches, so new halo slots and new plans).
+  ! A field's halos are current only if its last full exchange was made in the present epoch.
+  integer :: halo_epoch = 1
+
 contains
 
 
+  elemental logical function halo_current (field)
+    ! True if every fed halo slot of the field holds its owner's value: no write since the last full exchange
+    ! (bdry_uptodate) and no change of the communication structure since then (bdry_epoch)
+    type(Float_Field), intent(in) :: field
+
+    halo_current = field%bdry_uptodate .and. field%bdry_epoch == halo_epoch
+  end function halo_current
+
   subroutine invalidate_boundary_plans
     type(Boundary_Plan), pointer :: old
+
+    halo_epoch = halo_epoch + 1 ! every exchange made before this change is out of date
 
     do while (associated(boundary_plans))
        old => boundary_plans
@@ -1245,7 +1259,7 @@ contains
     integer :: tag
     type(Boundary_Plan), pointer :: plan
 
-    if (field%bdry_uptodate) return
+    if (halo_current (field)) return
 
     tag = TAG_BDRY_S
     field%bdry_tag = tag
@@ -1277,7 +1291,7 @@ contains
     integer :: tag
     type(Boundary_Plan), pointer :: plan
 
-    if (all(field%bdry_uptodate)) return
+    if (all (halo_current (field))) return
 
     tag = TAG_BDRY_V
     field%bdry_tag = tag
@@ -1312,7 +1326,7 @@ contains
     integer :: tag
     type(Boundary_Plan), pointer :: plan
 
-    if (all(field%bdry_uptodate)) return
+    if (all (halo_current (field))) return
 
     tag = TAG_BDRY_A
     field%bdry_tag = tag
@@ -1393,7 +1407,7 @@ contains
     integer,           intent(in)    :: l_start, l_end
 
 
-    if (field%bdry_uptodate) return
+    if (halo_current (field)) return
 
     if (field%bdry_tag == -1) then
        error stop "update_bdry__finish1_0: finish without start"
@@ -1405,7 +1419,10 @@ contains
 
     ! A ranged exchange makes the halos current only if it covered every level, max (level_start-1, ROOT_LEVEL)..level_end
     ! (as update_bdry with l = NONE): with a computational root level there is no level below level_start
-    if (l_start <= max (level_start-1, ROOT_LEVEL) .and. l_end >= level_end) field%bdry_uptodate = .true.
+    if (l_start <= max (level_start-1, ROOT_LEVEL) .and. l_end >= level_end) then
+       field%bdry_uptodate = .true.
+       field%bdry_epoch    = halo_epoch
+    end if
 
     field%bdry_tag = -1
     nreq = 0
@@ -1432,9 +1449,9 @@ contains
     integer,           intent(in)    :: l_start, l_end
 
 
-    if (all(field%bdry_uptodate)) return
+    if (all (halo_current (field))) return
 
-    if (.not. all(field%bdry_uptodate .or. field%bdry_tag /= -1)) then
+    if (.not. all(halo_current (field) .or. field%bdry_tag /= -1)) then
        error stop &
             "update_bdry__finish1_1: finish without matching start"
     end if
@@ -1445,7 +1462,10 @@ contains
 
     ! A ranged exchange makes the halos current only if it covered every level, max (level_start-1, ROOT_LEVEL)..level_end
     ! (as update_bdry with l = NONE): with a computational root level there is no level below level_start
-    if (l_start <= max (level_start-1, ROOT_LEVEL) .and. l_end >= level_end) field%bdry_uptodate = .true.
+    if (l_start <= max (level_start-1, ROOT_LEVEL) .and. l_end >= level_end) then
+       field%bdry_uptodate = .true.
+       field%bdry_epoch    = halo_epoch
+    end if
 
     field%bdry_tag = -1
     nreq = 0
@@ -1475,9 +1495,9 @@ contains
     integer,           intent(in)    :: l_start, l_end
 
 
-    if (all(field%bdry_uptodate)) return
+    if (all (halo_current (field))) return
 
-    if (.not. all(field%bdry_uptodate .or. field%bdry_tag /= -1)) then
+    if (.not. all(halo_current (field) .or. field%bdry_tag /= -1)) then
        error stop &
             "update_bdry__finish1_2: finish without matching start"
     end if
@@ -1488,7 +1508,10 @@ contains
 
     ! A ranged exchange makes the halos current only if it covered every level, max (level_start-1, ROOT_LEVEL)..level_end
     ! (as update_bdry with l = NONE): with a computational root level there is no level below level_start
-    if (l_start <= max (level_start-1, ROOT_LEVEL) .and. l_end >= level_end) field%bdry_uptodate = .true.
+    if (l_start <= max (level_start-1, ROOT_LEVEL) .and. l_end >= level_end) then
+       field%bdry_uptodate = .true.
+       field%bdry_epoch    = halo_epoch
+    end if
 
     field%bdry_tag = -1
     nreq = 0
