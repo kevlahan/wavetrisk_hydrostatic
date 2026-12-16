@@ -44,7 +44,7 @@ contains
     end select
 
     if (order == "2") then
-       ! All layers and variables in one pass (same result as integrate_tri per layer and variable)
+       ! All layers and variables in one pass, summed exactly (independent of the Domain layout)
        allocate (l2_sums(3, zmin:zmax))
        call integrate_tri3 (l2_mass_fun, l2_temp_fun, l2_velo_fun, zmin, zmax, l2_sums)
        do k = zmin, zmax

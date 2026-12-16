@@ -89,8 +89,10 @@ contains
     integer :: l
 
     do l = level_end-1, level_start, -1
-       call apply_interscale (mask_adj_child,           l,   z_null, 0, 1)
-       call apply_onescale   (mask_edges_if_both_nodes, l+1, z_null, 0, 0)
+       call apply_interscale (mask_adj_child,           l,   z_null,  0, 1)
+       call apply_interscale (mask_adj_child_halo,      l,   z_null, -1, 0)
+       call comm_masks_mpi (l+1) ! mask_edges_if_both_nodes reads the node masks of halo children
+       call apply_onescale   (mask_edges_if_both_nodes, l+1, z_null,  0, 0)
     end do
     call comm_masks_mpi (NONE)
   end subroutine mask_adj_finer_scale
@@ -349,6 +351,25 @@ contains
   end subroutine mask_restrict_flux
 
   
+  subroutine mask_adj_child_halo (dom, i_par, j_par, i_chd, j_chd, zlev, offs_par, dims_par, offs_chd, dims_chd)
+    ! mask_adj_child marks children up to two cells from an active parent. From a parent in the last row or column of a
+    ! Domain, the marks two cells across (idN2E, id2NE) land in the neighbouring Domain's halo copy, which the mask
+    ! exchange overwrites. Make those two marks from this Domain's halo parents (row or column -1) instead: they reach
+    ! its own children (row or column 0).
+    implicit none
+    type(Domain), intent(inout) :: dom
+    integer,      intent(in)    :: i_par, j_par, i_chd, j_chd, zlev
+    integer,      intent(in)    :: offs_par(N_BDRY+1), offs_chd(N_BDRY+1)
+    integer,      intent(in)    :: dims_par(2,N_BDRY+1), dims_chd(2,N_BDRY+1)
+
+    if (i_chd >= 0 .and. j_chd >= 0) return ! not a halo parent
+    if (dom%mask_n%elts(idx (i_par, j_par, offs_par, dims_par)+1) < TOLRNZ) return
+
+    if (i_chd < 0 .and. j_chd >= 0) call set_at_least (dom%mask_n%elts(idx (i_chd+2, j_chd+1, offs_chd, dims_chd)+1), ADJZONE)
+    if (j_chd < 0 .and. i_chd >= 0) call set_at_least (dom%mask_n%elts(idx (i_chd+1, j_chd+2, offs_chd, dims_chd)+1), ADJZONE)
+  end subroutine mask_adj_child_halo
+
+
   subroutine mask_adj_child (dom, i_par, j_par, i_chd, j_chd, zlev, offs_par, dims_par, offs_chd, dims_chd)
     ! Add nearest node/edge child neighbours at finer scale to adjacent mask if parent is active
     ! (includes some edge->node and node->edge cross masking)

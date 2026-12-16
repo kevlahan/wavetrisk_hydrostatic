@@ -23,6 +23,7 @@ module comm_mpi_mod
   public :: comm_communication_mpi, comm_masks_mpi, comm_nodes3_mpi, comm_nodes9_mpi, comm_patch_conn_mpi
   public :: recv_lengths, send_lengths,recv_offsets, send_offsets, req
   public :: gather_int, gather_vec, sum_int, sync_array, sync_max_real, sync_max_int, sync_min_int, sync_min_real, sum_real
+  public :: XSUM_LIMBS, xsum_add, xsum_global
   public :: update_bdry, update_bdry1, update_bdry__finish, update_bdry__start
   public :: write_level_mpi, write_load_conn
 
@@ -37,6 +38,13 @@ module comm_mpi_mod
   integer,            parameter   :: TAG_BDRY_V = 1101
   integer,            parameter   :: TAG_BDRY_A = 1102
   logical,            parameter   :: deadlock = .false. ! test for communication deadlocks (use for debug only as it is slow)
+
+  ! Exact global sums (xsum_add, xsum_global). An accumulator integer(8) acc(0:XSUM_LIMBS) holds a sum of reals exactly,
+  ! as a fixed-point number in units of 2**-1074 (the smallest subnormal) with 32-bit limbs acc(0:XSUM_LIMBS-1), and
+  ! counts its non-finite terms in acc(XSUM_LIMBS). The global sum does not depend on the order of the terms or on how
+  ! they are distributed among Domains and ranks. 66 limbs span the range of doubles; two more take carries and the
+  ! sign. A term adds less than 2**33 to a limb, so a global sum may have up to 2**30 terms.
+  integer,            parameter   :: XSUM_LIMBS = 68
 
   interface sum_real
      procedure :: sum_real_0, sum_real_1
@@ -1958,6 +1966,91 @@ contains
     call MPI_Allreduce (val, val_glo, n, MPI_DP, MPI_MIN, comm)
     value = val_glo
   end function sync_min_real_1
+
+
+  subroutine xsum_add (acc, x)
+    ! Add x exactly to the accumulator acc (see XSUM_LIMBS)
+    implicit none
+    integer(8), dimension(0:XSUM_LIMBS), intent(inout) :: acc
+    real(dp),                            intent(in)    :: x
+
+    integer(8), parameter :: M32 = 4294967295_8 ! 2**32 - 1
+    integer(8)            :: a0, a1, a2, b, m, t1, t2
+    integer               :: eb, k, p, s
+
+    b = transfer (x, 0_8)
+    if (ibclr (b, 63) == 0_8) return ! +0 or -0
+
+    eb = int (ibits (b, 52, 11)) ! biased exponent
+    if (eb == 2047) then ! infinity or NaN
+       acc(XSUM_LIMBS) = acc(XSUM_LIMBS) + 1
+       return
+    end if
+
+    m = ibits (b, 0, 52)
+    if (eb == 0) then ! subnormal: |x| = m * 2**-1074
+       p = 0
+    else              ! normal:    |x| = (2**52 + m) * 2**(eb-1075)
+       m = ibset (m, 52)
+       p = eb - 1
+    end if
+
+    ! |x| = m * 2**(32*k + s) units: add m * 2**s to limbs k, k+1 and k+2
+    k = p / 32; s = mod (p, 32)
+    t1 = ishft (iand (m, M32), s)  ! low 32 bits of m, shifted (< 2**63)
+    t2 = ishft (ishft (m, -32), s) ! high 21 bits of m, shifted (< 2**52)
+    a0 = iand (t1, M32)
+    a1 = ishft (t1, -32) + iand (t2, M32)
+    a2 = ishft (t2, -32)
+    if (btest (b, 63)) then
+       acc(k) = acc(k) - a0; acc(k+1) = acc(k+1) - a1; acc(k+2) = acc(k+2) - a2
+    else
+       acc(k) = acc(k) + a0; acc(k+1) = acc(k+1) + a1; acc(k+2) = acc(k+2) + a2
+    end if
+  end subroutine xsum_add
+
+
+  real(dp) function xsum_global (acc)
+    ! Exact sum of the accumulators acc of all ranks (see XSUM_LIMBS), converted to real in one fixed way, so that the
+    ! result depends only on the exact sum. NaN if any term is not finite.
+    use, intrinsic :: ieee_arithmetic, only : ieee_quiet_nan, ieee_value
+    implicit none
+    integer(8), dimension(0:XSUM_LIMBS), intent(in) :: acc
+
+    integer                             :: k
+    integer(8)                          :: c
+    integer(8), dimension(0:XSUM_LIMBS) :: g
+    logical                             :: neg
+
+    call MPI_Allreduce (acc, g, XSUM_LIMBS+1, MPI_INTEGER8, MPI_SUM, comm)
+
+    if (g(XSUM_LIMBS) /= 0_8) then
+       xsum_global = ieee_value (xsum_global, ieee_quiet_nan)
+       return
+    end if
+
+    call normalize
+    neg = g(XSUM_LIMBS-1) < 0_8
+    if (neg) then ! convert the magnitude
+       g(0:XSUM_LIMBS-1) = - g(0:XSUM_LIMBS-1)
+       call normalize
+    end if
+
+    xsum_global = 0.0_dp
+    do k = XSUM_LIMBS-1, 0, -1
+       if (g(k) /= 0_8) xsum_global = xsum_global + scale (real (g(k), dp), 32*k - 1074)
+    end do
+    if (neg) xsum_global = - xsum_global
+  contains
+    subroutine normalize
+      ! Carry so that limbs 0 to XSUM_LIMBS-2 lie in [0, 2**32): unique for a given sum, with the sign in the top limb
+      do k = 0, XSUM_LIMBS-2
+         c      = shifta (g(k), 32)
+         g(k)   = g(k)   - ishft (c, 32)
+         g(k+1) = g(k+1) + c
+      end do
+    end subroutine normalize
+  end function xsum_global
 
 
   function sum_real_0 (val) result(value)
