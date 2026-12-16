@@ -40,6 +40,7 @@ program make_NCAR_topo
   tol           = 0d0                         ! non-adaptive grid
   resume        = -1                          ! fresh start
   analytic_topo = .false.                     ! use analytic topography
+  mode_split    = .false.                     ! compressible defaults: no mode splitting
 
   ! Initialize functions
   call assign_functions

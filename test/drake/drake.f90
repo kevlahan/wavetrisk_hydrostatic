@@ -25,7 +25,7 @@ program Drake
   compressible            = .false.
   default_thresholds      = .false. ! needed because do not have good initial estimate of layer dependence on variable norms
   log_min_mass            = .false.
-  mode_split              = .false.
+  mode_split              = .true.
   penalize                = .true.                
   split_mean_perturbation = .true.
 
