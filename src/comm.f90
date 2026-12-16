@@ -957,8 +957,11 @@ contains
   end subroutine create_comm_pole
 
   
-  subroutine comm_masks
+  subroutine comm_masks (l)
+    ! Copies the masks of level l (every level if l = NONE) between Domains on this rank
     implicit none
+
+    integer, intent(in) :: l
 
     integer :: dest_glo, dest_id, dest_loc
     integer :: src_glo, src_id, src_loc
@@ -977,6 +980,8 @@ contains
              dest_id = &
                   grid(dest_loc)%unpk(AT_NODE,src_glo+1)%elts(i)
 
+             if (l /= NONE .and. l /= grid(dest_loc)%level%elts(abs(dest_id)+1)) cycle
+
              grid(dest_loc)%mask_n%elts(abs(dest_id)+1) = &
                   grid(src_loc)%mask_n%elts(abs(src_id)+1)
           end do
@@ -987,6 +992,8 @@ contains
 
              dest_id = &
                   grid(dest_loc)%unpk(AT_EDGE,src_glo+1)%elts(i)
+
+             if (l /= NONE .and. l /= grid(dest_loc)%level%elts(abs(dest_id)/EDGE+1)) cycle
 
              grid(dest_loc)%mask_e%elts(abs(dest_id)+1) = &
                   grid(src_loc)%mask_e%elts(abs(src_id)+1)
@@ -1285,16 +1292,20 @@ contains
   end subroutine create_pack_st
 
   
-  subroutine cp_bdry_inside_0 (field)
+  subroutine cp_bdry_inside_0 (field, l_start, l_end)
+    ! Copies the halo slots of levels l_start..l_end between Domains on this rank
+    ! (the same slots an exchange of these levels moves between ranks)
     implicit none
 
     type(Float_Field), intent(inout) :: field
+    integer,           intent(in)    :: l_start, l_end
 
     integer :: dest_id, dest_loc, dest_glo
     integer :: src_id, src_loc, src_glo
-    integer :: i, pos
+    integer :: i, level, pos, width
 
-    pos = field%pos
+    pos   = field%pos
+    width = merge (EDGE, 1, pos == AT_EDGE)
 
     do src_loc = 1, size(grid)
        src_glo = glo_id(rank+1, src_loc)
@@ -1303,18 +1314,16 @@ contains
           dest_glo = glo_id(rank+1, dest_loc)
 
           do i = 1, grid(src_loc)%pack(pos,dest_glo+1)%length
-             src_id = &
-                  grid(src_loc)%pack(pos,dest_glo+1)%elts(i)
+             src_id  = grid(src_loc)%pack(pos,dest_glo+1)%elts(i)
+             dest_id = grid(dest_loc)%unpk(pos,src_glo+1)%elts(i)
 
-             dest_id = &
-                  grid(dest_loc)%unpk(pos,src_glo+1)%elts(i)
+             level = grid(dest_loc)%level%elts(abs(dest_id)/width+1)
+             if (level < l_start .or. level > l_end) cycle
 
-             field%data(dest_loc)%elts(abs(dest_id)+1) = &
-                  field%data(src_loc)%elts(src_id+1)
+             field%data(dest_loc)%elts(abs(dest_id)+1) = field%data(src_loc)%elts(src_id+1)
 
              if (dest_id < 0 .and. pos == AT_EDGE) then
-                field%data(dest_loc)%elts(abs(dest_id)+1) = &
-                     -field%data(dest_loc)%elts(abs(dest_id)+1)
+                field%data(dest_loc)%elts(abs(dest_id)+1) = -field%data(dest_loc)%elts(abs(dest_id)+1)
              end if
           end do
        end do
@@ -1322,81 +1331,31 @@ contains
   end subroutine cp_bdry_inside_0
 
   
-  subroutine cp_bdry_inside_1 (field)
+  subroutine cp_bdry_inside_1 (field, l_start, l_end)
     implicit none
 
     type(Float_Field), intent(inout) :: field(:)
+    integer,           intent(in)    :: l_start, l_end
 
-    integer :: dest_id, dest_loc, dest_glo
-    integer :: src_id, src_loc, src_glo
-    integer :: i, i1, pos
+    integer :: i1
 
-    do src_loc = 1, size(grid)
-       src_glo = glo_id(rank+1, src_loc)
-
-       do dest_loc = 1, size(grid)
-          dest_glo = glo_id(rank+1, dest_loc)
-
-          do i1 = 1, size(field)
-             pos = field(i1)%pos
-
-             do i = 1, grid(src_loc)%pack(pos,dest_glo+1)%length
-                src_id = &
-                     grid(src_loc)%pack(pos,dest_glo+1)%elts(i)
-
-                dest_id = &
-                     grid(dest_loc)%unpk(pos,src_glo+1)%elts(i)
-
-                field(i1)%data(dest_loc)%elts(abs(dest_id)+1) = &
-                     field(i1)%data(src_loc)%elts(src_id+1)
-
-                if (dest_id < 0 .and. pos == AT_EDGE) then
-                   field(i1)%data(dest_loc)%elts(abs(dest_id)+1) = &
-                        -field(i1)%data(dest_loc)%elts(abs(dest_id)+1)
-                end if
-             end do
-          end do
-       end do
+    do i1 = 1, size(field)
+       call cp_bdry_inside_0 (field(i1), l_start, l_end)
     end do
   end subroutine cp_bdry_inside_1
 
   
-  subroutine cp_bdry_inside_2 (field)
+  subroutine cp_bdry_inside_2 (field, l_start, l_end)
     implicit none
 
     type(Float_Field), intent(inout) :: field(:,:)
+    integer,           intent(in)    :: l_start, l_end
 
-    integer :: dest_id, dest_loc, dest_glo
-    integer :: src_id, src_loc, src_glo
-    integer :: i, i1, i2, pos
+    integer :: i1, i2
 
-    do src_loc = 1, size(grid)
-       src_glo = glo_id(rank+1, src_loc)
-
-       do dest_loc = 1, size(grid)
-          dest_glo = glo_id(rank+1, dest_loc)
-
-          do i2 = 1, size(field,2)
-             do i1 = 1, size(field,1)
-                pos = field(i1,i2)%pos
-
-                do i = 1, grid(src_loc)%pack(pos,dest_glo+1)%length
-                   src_id = &
-                        grid(src_loc)%pack(pos,dest_glo+1)%elts(i)
-
-                   dest_id = &
-                        grid(dest_loc)%unpk(pos,src_glo+1)%elts(i)
-
-                   field(i1,i2)%data(dest_loc)%elts(abs(dest_id)+1) = &
-                        field(i1,i2)%data(src_loc)%elts(src_id+1)
-
-                   if (dest_id < 0 .and. pos == AT_EDGE) then
-                      field(i1,i2)%data(dest_loc)%elts(abs(dest_id)+1) = &
-                           -field(i1,i2)%data(dest_loc)%elts(abs(dest_id)+1)
-                   end if
-                end do
-             end do
-          end do
+    do i2 = 1, size(field,2)
+       do i1 = 1, size(field,1)
+          call cp_bdry_inside_0 (field(i1,i2), l_start, l_end)
        end do
     end do
   end subroutine cp_bdry_inside_2
