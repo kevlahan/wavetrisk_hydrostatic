@@ -3,7 +3,7 @@ module arch_mod
   use mpi_f08
 
   use kind_mod,   only : dp
-  use shared_mod, only : N_GLO_DOMAIN, n_domain, run_id
+  use shared_mod, only : MIN_LEVEL, N_GLO_DOMAIN, N_SUB_DOM, N_SUB_DOM_PER_DIM, n_domain, ROOT_LEVEL, run_id
 
   implicit none
 
@@ -63,12 +63,16 @@ contains
     !
     ! For cp_idx < 0, or when balancing is not appropriate, domains are
     ! distributed equally by number.
+    !
+    ! Both walk the domains in the order given by domain_order, so that
+    ! each rank receives a contiguous run of that order.
 
     implicit none
 
     integer, intent(in) :: cp_idx
 
     integer                            :: d, r, n_domain_floor
+    integer                            :: order(N_GLO_DOMAIN)
     integer, dimension(:), allocatable :: wgt_d
 
     real(dp)                           :: balanced_wgt
@@ -81,6 +85,8 @@ contains
     allocate(wgt_d(N_GLO_DOMAIN))
 
     if (rank == 0) then
+
+       call domain_order (order)
 
        if (cp_idx >= 0 .and. &
             n_process > 1 .and. &
@@ -123,10 +129,10 @@ contains
                      wgt_cur_rank(r) < balanced_wgt .and. &
                      N_GLO_DOMAIN - d > n_process - r)
 
-                   owner(d+1) = r - 1
+                   owner(order(d+1)) = r - 1
 
                    wgt_cur_rank(r) = &
-                        wgt_cur_rank(r) + real(wgt_d(d+1), kind=dp)
+                        wgt_cur_rank(r) + real(wgt_d(order(d+1)), kind=dp)
 
                    d = d + 1
 
@@ -141,7 +147,7 @@ contains
                         balanced_wgt * (1.0_dp + imbalance_goal)) then
 
                       wgt_cur_rank(r) = &
-                           wgt_cur_rank(r) - real(wgt_d(d), kind=dp)
+                           wgt_cur_rank(r) - real(wgt_d(order(d)), kind=dp)
 
                       d = d - 1
 
@@ -176,12 +182,12 @@ contains
           do r = 1, n_process
 
              if (n_domain_floor > 0) then
-                owner(d+1:d+n_domain_floor) = r - 1
+                owner(order(d+1:d+n_domain_floor)) = r - 1
                 d = d + n_domain_floor
              end if
 
              if (r <= N_GLO_DOMAIN - n_process*n_domain_floor) then
-                owner(d+1) = r - 1
+                owner(order(d+1)) = r - 1
                 d = d + 1
              end if
 
@@ -232,6 +238,56 @@ contains
     deallocate(wgt_d)
 
   end subroutine distribute_grid
+
+  subroutine domain_order (order)
+    ! Order in which distribute_grid walks the domains (order(k) is the k-th domain, numbered from 1).
+    !
+    ! Scaffold root (ROOT_LEVEL < MIN_LEVEL): global id order, i.e. the rows of each lozenge (unchanged).
+    !
+    ! Computational root (ROOT_LEVEL == MIN_LEVEL): lozenge by lozenge, a Hilbert curve through the
+    ! N_SUB_DOM_PER_DIM x N_SUB_DOM_PER_DIM domains of the lozenge. Consecutive domains on the curve are
+    ! neighbours, so a rank's contiguous run is a connected block; with equal loads, 2^(2m) consecutive domains form
+    ! an aligned square (2x2 for 4 domains per rank) and 2^(2m+1) an aligned 2:1 rectangle.
+    implicit none
+    integer, intent(out) :: order(N_GLO_DOMAIN)
+
+    integer :: k, loz, h, s, t, x, y, rx, ry, tmp
+
+    if (ROOT_LEVEL /= MIN_LEVEL) then
+       order = [(k, k = 1, N_GLO_DOMAIN)]
+       return
+    end if
+
+    k = 0
+    do loz = 0, N_GLO_DOMAIN/N_SUB_DOM - 1
+       do h = 0, N_SUB_DOM - 1
+          ! Position h on the curve -> domain (x, y) of the lozenge, x the fastest index of the global id
+          x = 0
+          y = 0
+          t = h
+          s = 1
+          do while (s < N_SUB_DOM_PER_DIM)
+             rx = iand (1, t/2)
+             ry = iand (1, ieor (t, rx))
+             if (ry == 0) then
+                if (rx == 1) then
+                   x = s - 1 - x
+                   y = s - 1 - y
+                end if
+                tmp = x
+                x   = y
+                y   = tmp
+             end if
+             x = x + s*rx
+             y = y + s*ry
+             t = t/4
+             s = 2*s
+          end do
+          k = k + 1
+          order(k) = loz*N_SUB_DOM + N_SUB_DOM_PER_DIM*y + x + 1
+       end do
+    end do
+  end subroutine domain_order
 
 
   subroutine finalize
