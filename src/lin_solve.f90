@@ -5,10 +5,10 @@ module lin_solve_mod
        MATH_PI, N_BDRY, NONE, RT, DG, UP, S_MASS, S_TEMP, z_null
 
   use arch_mod,       only : rank
-  use comm_mpi_mod,   only : sum_real, update_bdry
+  use comm_mpi_mod,   only : update_bdry, XSUM_LIMBS, xsum_add, xsum_global
   use geom_mod,       only : geodesic, sph2cart
   use domain_mod,     only : Domain, Float_Field, grid, h_flux, horiz_flux, idx, scalar, wav_coeff
-  use domain_ops_mod, only : apply_onescale_to_patch 
+  use domain_ops_mod, only : apply_no_bdry_to_patch, apply_onescale_to_patch
   use utils_mod,      only : zero_float_field
   use wavelet_mod,    only : forward_scalar_transform, inverse_scalar_transform
 
@@ -38,7 +38,7 @@ module lin_solve_mod
   real(dp), parameter :: k1            = 3e-2_dp  ! empirically optimized, 0 < k1 <= k2
   real(dp), parameter :: k2            = 1.8_dp
 
-  real(dp)                        :: dot_product_loc, l2_loc
+  integer(8)                      :: xsum(0:XSUM_LIMBS) ! exact accumulator of l2 and dot_product_ff
   real(dp)                        :: s_test
   real(dp), pointer               :: mu1, mu2
   real(dp), dimension(:), pointer :: scalar1, scalar2
@@ -506,6 +506,7 @@ contains
   
   function l2 (s, l) result(val)
     ! Returns l_2 norm of scalar s at scale l
+    ! (exact sum over the nodes of the adjacent zone, each counted once: independent of the Domain layout)
     
     implicit none
     
@@ -515,15 +516,15 @@ contains
 
     integer :: d, j
 
-    l2_loc = 0.0_dp
+    xsum = 0_8
     do d = 1, size(grid)
        scalar => s%data(d)%elts
        do j = 1, grid(d)%lev(l)%length
-          call apply_onescale_to_patch (cal_l2, grid(d), grid(d)%lev(l)%elts(j), z_null, 0, 1)
+          call apply_no_bdry_to_patch (cal_l2, grid(d), grid(d)%lev(l)%elts(j), z_null)
        end do
        nullify (scalar)
     end do
-    val= sqrt (sum_real (l2_loc))
+    val = sqrt (xsum_global (xsum))
   end function l2
 
   
@@ -540,12 +541,13 @@ contains
 
     id = idx (i, j, offs, dims) + 1
 
-    if (dom%mask_n%elts(id) >= ADJZONE) l2_loc = l2_loc + scalar(id)**2
+    if (dom%mask_n%elts(id) >= ADJZONE) call xsum_add (xsum, scalar(id)**2)
   end subroutine cal_l2
 
   
   function dot_product_ff (s1, s2, l) result(val)
     ! Calculates dot product of s1 and s2 at scale l
+    ! (exact sum over the nodes, each counted once: independent of the Domain layout)
     ! (the boundaries of s1 and s2 at scale l must be current: they are not exchanged here)
     implicit none
     integer,                   intent(in)    :: l
@@ -554,17 +556,17 @@ contains
 
     integer :: d, j
 
-    dot_product_loc = 0.0_dp
+    xsum = 0_8
     do d = 1, size(grid)
        scalar1 => s1%data(d)%elts
        scalar2 => s2%data(d)%elts
        do j = 1, grid(d)%lev(l)%length
-          call apply_onescale_to_patch (cal_dotproduct, grid(d), grid(d)%lev(l)%elts(j), z_null, 0, 1)
+          call apply_no_bdry_to_patch (cal_dotproduct, grid(d), grid(d)%lev(l)%elts(j), z_null)
        end do
        nullify (scalar1, scalar2)
     end do
 
-    val = sum_real (dot_product_loc)
+    val = xsum_global (xsum)
   end function dot_product_ff
 
   
@@ -581,7 +583,7 @@ contains
 
     id = idx (i, j, offs, dims) + 1
 
-    dot_product_loc = dot_product_loc + scalar1(id) * scalar2(id)
+    call xsum_add (xsum, scalar1(id) * scalar2(id))
   end subroutine cal_dotproduct
 
   

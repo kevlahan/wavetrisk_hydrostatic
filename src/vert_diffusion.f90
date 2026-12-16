@@ -25,9 +25,10 @@ module vert_diffusion_mod
   use kind_mod,   only : dp
   use shared_mod, only : MIN_LEVEL_PATCH ! first patch at MIN_LEVEL
   use shared_mod, only : Coord, EDGE, METRE, N_BDRY, N_VARIABLE, a_0, c_p, dt, eps, grav_accel, istep, level_start, level_end, &
-       mode_split,ref_density, tke_closure, S_MASS, S_TEMP, S_VELO,  zlevels, zmax, z_null      
+       mode_split,ref_density, tke_closure, NONE, S_MASS, S_TEMP, S_VELO,  zlevels, zmax, z_null      
 
   use arch_mod,        only : rank
+  use comm_mpi_mod,    only : update_bdry
   use diagnostics_mod, only : free_surface, kinetic_energy
   use domain_ops_mod,  only : apply_onescale, apply_onescale_to_patch
   use init_mod,        only : bottom_buoy_flux, bottom_friction, tau_mag, top_buoy_flux, wind_flux
@@ -123,6 +124,10 @@ contains
     integer :: l
 
     alpha_k = a_0 / ref_density
+
+    ! The velocity columns use the layer thicknesses at both ends of each edge (dz_e), which are halo copies along
+    ! Domain boundaries: make the halos current (the dynamics step leaves them stale)
+    call update_bdry (sol, NONE, 982)
 
     ! Compute eddy diffusivity and eddy viscosity at nodes and layer interfaces at all grid points
     do l = level_end, level_start, -1
