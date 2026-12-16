@@ -1140,7 +1140,7 @@ contains
           n_par = -dom%patch%elts(p_par+1)%neigh(s+1)
           typ   = dom%bdry_patch%elts(n_par+1)%side
 
-          if (typ < 1) return
+          if (typ < 1) error stop "update_comm: a deferred connection points to a boundary patch with side < 1"
 
           if (dom%neigh(typ) == POLE) then
              p_chd = dom%patch%elts(p_par+1)%children(s-3)
@@ -1205,7 +1205,7 @@ contains
 
           typ = grid(src)%bdry_patch%elts(b+1)%side
 
-          if (typ < 1) return
+          if (typ < 1) error stop "comm_patch_conn: a pending connection points to a boundary patch with side < 1"
 
           dest = grid(src)%neigh(typ)
           is_pole = dest == POLE
