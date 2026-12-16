@@ -3,7 +3,7 @@ module io_vtk_mod
   use kind_mod,   only : dp, sp
   use shared_mod, only : ADJZONE, Coord, DAY, EDGE, N_BDRY, N_VARIABLE, NONE, TRIAG, zlevels, S_MASS, S_TEMP, S_VELO, &
        LORT, UPLT, RT, DG, UP, b_vert, compressible, dx_avg, grav_accel, kappa, max_level, mode_split, &
-       p_0, radius, ref_density, iwrite, level_start, level_end, run_id, time, vert_diffuse, z_null, zmin, zlevels, lf
+       p_0, radius, ref_density, iwrite, level_start, level_end, run_id, time, z_null, zmin, zlevels, lf
 
   use domain_mod, only : Domain, Float_Field, grid, exner_fun, exner, h_flux, horiz_flux, &
        dscalar, mass, temp, mean_m, mean_t, scalar, velo, velo1, velo2, vort, &
@@ -18,7 +18,6 @@ module io_vtk_mod
   use ops_mod,            only : step1
   use multi_level_mod,    only : cpt_or_restr_flux
   use utils_mod,          only : interp_UVW_latlon, hex2tri2, interp, z_i, zero_float
-  use vert_diffusion_mod, only : vertical_diffusion
   
   implicit none
 
@@ -57,15 +56,10 @@ contains
     end if
 
 
-    ! Recalculate eddy viscosity and diffusivity so they can be saved.
-    if (vert_diffuse) call vertical_diffusion
-
-
     vel_vert = sol(S_MASS,1:zlevels)
     call zero_float (vel_vert)
 
 
-    sol%bdry_uptodate = .false.
     call update_bdry (sol, NONE, 911)
 
 
