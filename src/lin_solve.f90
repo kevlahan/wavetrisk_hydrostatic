@@ -272,7 +272,6 @@ contains
          call res_err (f, u, Lu, nrm_f(l), l, nrm_res(l,2))
          iterations(l) = iter; if (nrm_res(l,2) <= fine_tol) exit
       end do
-      u%bdry_uptodate = .false.
     end subroutine SRJ_iter
     
   end subroutine Scheduled_Relaxation_Jacobi
@@ -288,7 +287,6 @@ contains
 
     ! forward_scalar_transform (jmin, jmax) restricts down to jmin-1, so jmin = coarse+1 stops at coarse
     call forward_scalar_transform (scaling, wav_coeff(S_TEMP,1), coarse+1, coarse+1)
-    scaling%bdry_uptodate = .false.
   end subroutine restrict
 
   
@@ -301,8 +299,6 @@ contains
     type(Float_Field), intent(inout) :: scaling
 
     call inverse_scalar_transform (wav_coeff(S_MASS,1), scaling, fine-1, fine)
-
-    scaling%bdry_uptodate = .false.
   end subroutine prolong
 
   
@@ -318,8 +314,6 @@ contains
 
     val = scaling
     call inverse_scalar_transform (wav_coeff(S_TEMP,1), val, fine-1, fine)
-
-    val%bdry_uptodate = .false.
   end function prol_fun
 
   
@@ -497,7 +491,6 @@ contains
        call lc (p,    1.0_dp, res,   b, corr, l)
        Ap = Lu (p, l); call update_bdry (Ap, l, 953)
     end do
-    u%bdry_uptodate = .false.
 
     if (present(err_out))  err_out  = err
     if (present(iter_out)) iter_out = iter
@@ -784,9 +777,6 @@ contains
 
     ! Add constant term
     call lc (val, 1.0_dp, val, -10.0_dp/s_test**2, u, l)
-
-    val%bdry_uptodate = .false.
-    call update_bdry (val, l, 961)
     
   contains
     
