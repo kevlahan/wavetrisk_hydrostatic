@@ -18,12 +18,21 @@ module comm_mod
   public :: coord_get, coord_set, get_coord, set_coord, get9, set9, unpack, unpack_comm_struct
   public :: domain_load, rot_direction, sync_val
   public :: comm_masks, cp_bdry_inside
+  public :: halo_slot_fed, set_halo_fed
   public :: root_corner_e
 
   
   integer, parameter  :: shift_arr(4,4) = reshape ([ 0, 1, 1, 1, 1, 1, 0, 1, 1, 0, 0, 0, 0, 0, 1, 0 ], [ 4, 4 ])
   
   real(dp) :: sync_val
+
+  ! halo_fed(d)%elts(id+1) is true if node slot id of local Domain d is in a receive list, i.e. an exchange
+  ! writes it (from a Domain on this rank or on another). Rebuilt by set_halo_fed with the exchange plans.
+  type Logical_List
+     logical, allocatable :: elts(:)
+  end type Logical_List
+
+  type(Logical_List), allocatable :: halo_fed(:)
 
   
   abstract interface
@@ -1272,6 +1281,41 @@ contains
        grid(src)%send_pa_all%length = unused_elements
     end do
   end subroutine comm_patch_conn
+
+  
+  subroutine set_halo_fed
+    ! Marks the node slots that some exchange writes: every entry of every node receive list
+    implicit none
+
+    integer :: d, i, src
+
+    ! Rebuilt from scratch: a restart that rebalances changes the number of local Domains
+    if (allocated (halo_fed)) deallocate (halo_fed)
+    allocate (halo_fed(size(grid)))
+
+    do d = 1, size(grid)
+       allocate (halo_fed(d)%elts(grid(d)%node%length))
+       halo_fed(d)%elts = .false.
+
+       do src = 1, N_GLO_DOMAIN
+          do i = 1, grid(d)%unpk(AT_NODE,src)%length
+             halo_fed(d)%elts(abs(grid(d)%unpk(AT_NODE,src)%elts(i))+1) = .true.
+          end do
+       end do
+    end do
+  end subroutine set_halo_fed
+
+
+  pure logical function halo_slot_fed (d, id)
+    ! True if an exchange writes node slot id of local Domain d (a slot added since the last rebuild is not fed yet)
+    implicit none
+
+    integer, intent(in) :: d, id
+
+    halo_slot_fed = .false.
+    if (.not. allocated (halo_fed)) return
+    if (id+1 <= size (halo_fed(d)%elts)) halo_slot_fed = halo_fed(d)%elts(id+1)
+  end function halo_slot_fed
 
   
   subroutine create_pack_st (dom, unpk_pos, src, i, j, pa, e, id)

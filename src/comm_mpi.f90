@@ -14,7 +14,8 @@ module comm_mpi_mod
   use domain_ops_mod, only : apply_onescale, apply_onescale__int, apply_to_pole, sub8
 
   use comm_mod,       only : coord_get, coord_set, get9, set9, sync_val, rot_direction, domain_load, &
-       comm_communication, comm_masks, comm_nodes3, comm_nodes9, comm_patch_conn, cp_bdry_inside, unpack, unpack_comm_struct
+       comm_communication, comm_masks, comm_nodes3, comm_nodes9, comm_patch_conn, cp_bdry_inside, set_halo_fed, unpack, &
+       unpack_comm_struct
 
   implicit none
 
@@ -652,6 +653,7 @@ contains
     call comm_communication()
     call recreate_send_patch_lists()
     call invalidate_boundary_plans
+    call set_halo_fed ! the receive lists changed: mark again the halo slots that an exchange writes
   end subroutine comm_communication_mpi
 
 

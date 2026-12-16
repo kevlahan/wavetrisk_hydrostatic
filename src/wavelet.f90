@@ -6,13 +6,13 @@ module wavelet_mod
        end_pt, opp_no, N_BDRY, ORIGIN, IJMINUS, IJPLUS, IMINUS, IMINUSJPLUS, IPLUS, IPLUSJMINUS, JMINUS, JPLUS, RT, DG, UP, &
        Z_NULL, INSIDE, OUTER1, OUTER2, N_VARIABLE, vert_diffuse, zmin, zmax, zlevels, AT_NODE, radius, &
        UPZ, UZM, UZP, VMM, VMP, VMPP, VPP, UMZ, VPM, VPMM, WMM, WMMM, WMP, WPM, WPP, WPPP, &
-       S_VELO, TRIAG, FROZEN, LORT, UPLT, NONE, POSIT, level_start, level_end, eps
+       S_VELO, TRIAG, FROZEN, LORT, UPLT, NONE, POSIT, level_start, level_end, eps, N_CHDRN
 
 
   use arch_mod,       only : abort_run, glo_id, rank
-  use comm_mod,       only : root_corner_e
-  use comm_mpi_mod,   only : update_bdry, update_bdry1, update_bdry__finish, update_bdry__start
-  use domain_mod,     only : get_offs_Domain, init_Field
+  use comm_mod,       only : halo_slot_fed, root_corner_e
+  use comm_mpi_mod,   only : sum_int, update_bdry, update_bdry1, update_bdry__finish, update_bdry__start
+  use domain_mod,     only : chd_offs, get_offs_Domain, init_Field
   use domain_ops_mod, only : apply_interscale_d, apply_interscale_d2, apply_onescale_to_patch, apply_to_penta_d
   use dyn_arrays,     only : init
   use geom_mod,       only : arc_intersect_test, cross, direction, dist, inner, mid_pt, normalize_Coord, vector, triarea
@@ -33,6 +33,11 @@ module wavelet_mod
   public :: Restrict_scalar, scalar_restriction, init_wavelets, set_RF_wgts, set_WT_wgts
   public :: check_m, Prolong_full_weighting
   public :: root_scalar_wavelets, root_velo_wavelets, prepare_root_corner_velo
+
+  ! Diagnostic of fill_unowned_even: number of unfed halo slots whose parent is itself unfed and odd, in the last
+  ! inverse_wavelet_transform on this rank
+  integer :: unfed_odd_parents = 0
+  logical :: unfed_reported    = .false.
 
   
   real(dp), parameter :: Iu_Base_Wgt(9) = [16.0_dp, -1.0_dp, 1.0_dp, 1.0_dp, -1.0_dp, -1.0_dp, -1.0_dp, 1.0_dp, 1.0_dp] / 16.0_dp
@@ -315,7 +320,7 @@ contains
     integer, optional                         :: jmin_in, jmax_in
     type(Float_Field), dimension(:,:), target :: scaling, wavelet
 
-    integer :: d, jmin, jmax, k, l, v
+    integer :: d, jmin, jmax, k, l, n_unfed, v
 
     if (present(jmin_in)) then
        jmin = jmin_in
@@ -338,6 +343,7 @@ contains
     call update_bdry1 (scaling, jmin,                    jmax, 803)
 
     scaling%bdry_uptodate = .false.
+    unfed_odd_parents = 0
     do l = jmin, jmax-1
        ! Prolong scalars to finer nodes existing at coarser grid (undo lifting)
        do k = 1, size(scaling,2)
@@ -346,6 +352,7 @@ contains
                 scalar => scaling(v,k)%data(d)%elts
                 wc_s   => wavelet(v,k)%data(d)%elts
                 call apply_interscale_d2 (Prolong_scalar, grid(d), l, z_null, 0, 1) 
+                call fill_unowned_even (grid(d), l, count_parents = k == 1 .and. v == scalars(1)) ! Reconstruct_scalar reads them
                 nullify (scalar, wc_s)
              end do
           end do
@@ -401,6 +408,13 @@ contains
 
        scaling%bdry_uptodate = .false.
     end do
+
+    ! Diagnostic: unfed halo slots whose parent is itself unfed and odd (not set by anything). Printed at the first
+    ! transform and whenever it is not zero.
+    n_unfed = sum_int (unfed_odd_parents)
+    if (rank == 0 .and. (n_unfed /= 0 .or. .not. unfed_reported)) &
+         write (6,'(a,i0)') "inverse_wavelet_transform: unfed halo slots with an unfed odd parent = ", n_unfed
+    unfed_reported = .true.
   end subroutine inverse_wavelet_transform
   
   
@@ -440,6 +454,7 @@ contains
           scalar => scaling%data(d)%elts
           wc_s   => wavelet%data(d)%elts
           call apply_interscale_d2 (Prolong_scalar, grid(d), l, z_null, 0, 1) ! needs wc
+          call fill_unowned_even (grid(d), l, count_parents = .false.) ! Reconstruct_scalar reads them
           nullify (scalar, wc_s)
        end do
        call update_bdry (scaling, l+1, 925)
@@ -494,6 +509,7 @@ contains
              scalar => scaling(k)%data(d)%elts
              wc_s   => wavelet(k)%data(d)%elts
              call apply_interscale_d2 (Prolong_scalar, grid(d), l, z_null, 0, 1) ! needs wc
+             call fill_unowned_even (grid(d), l, count_parents = .false.) ! Reconstruct_scalar reads them
              nullify (scalar, wc_s)
           end do
        end do
@@ -775,6 +791,85 @@ contains
          ) * dom%areas%elts(id_par+1)%hex_inv
   end subroutine Prolong_scalar
   
+
+  subroutine fill_unowned_even (dom, l, count_parents)
+    ! Prolong_scalar with zero wavelets, for slots outside Prolong_scalar's range that no exchange feeds.
+    !
+    ! Reconstruct_scalar reads the even level l+1 nodes at -2 and PATCH_SIZE around each patch. Prolong_scalar
+    ! (range 0..PATCH_SIZE) writes those at PATCH_SIZE, with the update step of this patch's own wavelets. The
+    ! ones at -2 (x = -2 or y = -2) are written only by the exchange. Where no patch exists at level l+1 (in this
+    ! Domain or in another) they are in no receive list, so they are set here to the value of the level l node
+    ! at the same place: Prolong_scalar with the missing patch's wavelets taken as zero (it drops the update
+    ! terms of any wavelet in the stencil that does belong to an existing patch). The corners (-2,-2),
+    ! (-2,PATCH_SIZE) and (PATCH_SIZE,-2) are not read and are left alone. A halo index that lies in a real
+    ! patch of this Domain (neigh > 0) is that patch's own node and is left alone.
+    implicit none
+
+    type(Domain), intent(inout) :: dom
+    integer,      intent(in)    :: l
+    logical,      intent(in)    :: count_parents ! add to unfed_odd_parents (once per transform: first field only)
+
+    integer                        :: c, d, i_par, id_chd, id_par, j, j_par, n, p_chd, p_par, s, s_par, x, y
+    integer, dimension(N_BDRY+1)   :: offs_chd, offs_par
+    integer, dimension(2,N_BDRY+1) :: dims_chd, dims_par
+
+    d = dom%id + 1
+
+    do j = 1, dom%lev(l)%length
+       p_par = dom%lev(l)%elts(j)
+       call get_offs_Domain (dom, p_par, offs_par, dims_par)
+
+       do c = 1, N_CHDRN
+          p_chd = dom%patch%elts(p_par+1)%children(c)
+          if (p_chd == 0) cycle
+          call get_offs_Domain (dom, p_chd, offs_chd, dims_chd)
+
+          do y = -2, PATCH_SIZE, 2
+             do x = -2, PATCH_SIZE, 2
+                if (x == -2 .and. (y == -2 .or. y == PATCH_SIZE)) cycle ! corners Reconstruct_scalar does not read
+                if (y == -2 .and. x == PATCH_SIZE) cycle
+
+                s = halo_side (x, y)
+                if (s == 0) cycle                                  ! inside the patch
+                if (dom%patch%elts(p_chd+1)%neigh(s) >= 0) cycle   ! a real patch of this Domain (or no storage)
+
+                id_chd = idx (x, y, offs_chd, dims_chd)
+                if (halo_slot_fed (d, id_chd)) cycle               ! an exchange writes it
+                if (dom%mask_n%elts(id_chd+1) == FROZEN) cycle     ! as Prolong_scalar
+
+                i_par = x/2 + chd_offs(1,c)
+                j_par = y/2 + chd_offs(2,c)
+                id_par = idx (i_par, j_par, offs_par, dims_par)
+
+                ! Slots at PATCH_SIZE were written by Prolong_scalar from the same parent: only counted below
+                if (x == -2 .or. y == -2) scalar(id_chd+1) = scalar(id_par+1)
+
+                if (count_parents .and. (modulo (i_par, 2) == 1 .or. modulo (j_par, 2) == 1)) then
+                   s_par = halo_side (i_par, j_par)
+                   if (s_par /= 0) then
+                      n = dom%patch%elts(p_par+1)%neigh(s_par)
+                      if (n < 0 .and. .not. halo_slot_fed (d, id_par)) unfed_odd_parents = unfed_odd_parents + 1
+                   end if
+                end if
+             end do
+          end do
+       end do
+    end do
+  contains
+    pure integer function halo_side (i, j)
+      ! Side (NORTH..NORTHWEST numbering of patch%neigh) of the halo region holding node (i,j); 0 inside the patch
+      integer, intent(in) :: i, j
+
+      if (i < 0) then
+         halo_side = merge (IJMINUS, merge (IMINUSJPLUS, IMINUS, j >= PATCH_SIZE), j < 0)
+      else if (i >= PATCH_SIZE) then
+         halo_side = merge (IPLUSJMINUS, merge (IJPLUS, IPLUS, j >= PATCH_SIZE), j < 0)
+      else
+         halo_side = merge (JMINUS, merge (JPLUS, 0, j >= PATCH_SIZE), j < 0)
+      end if
+    end function halo_side
+  end subroutine fill_unowned_even
+
 
   subroutine Reconstruct_scalar (dom, i_par, j_par, i_chd, j_chd, zlev, offs_par, dims_par, offs_chd, dims_chd)
     ! Prolong scalars to fine nodes not existing at coarse scale by interpolating and adding wavelet coefficients
