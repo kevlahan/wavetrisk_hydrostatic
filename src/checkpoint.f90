@@ -12,7 +12,7 @@ module checkpoint_mod
   use shared_mod, only : N_BDRY,  N_CHDRN, N_VARIABLE, MULT, cp_idx, iremap, istep_cumul, itime, iwrite, level_end, &
      min_level, max_level,  n_glo_domain, run_id, scalars, threshold, time, vert_diffuse, zmin, zmax, zlevels, NONE, z_null
   
-  use arch_mod,         only : barrier, comm, glo_id, n_process, rank, cp_load
+  use arch_mod,         only : barrier, comm, glo_id, n_process, rank, cp_load, cp_nbytes
   use comm_mod,         only : domain_load
   use comm_mpi_mod,     only : update_bdry
   use domain_mod,       only : Domain, Float_Field, grid, idx, sol, tke, scalar, wav_coeff, wav_tke, wc_s
@@ -39,9 +39,6 @@ module checkpoint_mod
 
   ! Absolute byte offset of each global domain within the checkpoint file.
   integer(int64), allocatable :: cp_offset(:)
-
-  ! Serialized size (bytes) of each global domain.
-  integer(int64), allocatable :: cp_nbytes(:)
 
   ! True if the restart .bin file was temporarily decompressed
   ! from the persistent .bin.zst checkpoint.
