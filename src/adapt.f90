@@ -405,7 +405,6 @@ contains
     end do
     call inverse_wavelet_transform (wav_coeff, sol, jmin_in=old_level_start)
     
-    sol%bdry_uptodate = .false.
     call update_bdry (sol, NONE, 908)
   end subroutine fill_up_grid_and_IWT
 
