@@ -226,6 +226,11 @@ contains
     keep_lort = save_tri(LORT)%data(d)%elts(id+1)
     keep_uplt = save_tri(UPLT)%data(d)%elts(id+1)
 
+    ! A node that owns no counted triangle is not evaluated. That is every node of the halo row (i or j = PATCH_SIZE,
+    ! visited because the range is (0,1)): save_tri is set at patch nodes only. Its triangles belong to the
+    ! neighbouring patch, and their vertices at PATCH_SIZE+1 can be slots that no exchange feeds (HALO RULES, rule 6).
+    if (.not. (keep_lort .or. keep_uplt)) return
+
     ! Nodes of val(0), val(RT+1), val(DG+1) and val(UP+1), as in fdA_tri
     ids = [id, idE, idNE, idN]
     ii  = [i,  i+1, i+1,  i  ]
@@ -282,6 +287,11 @@ contains
     hex_area(4) = dom%areas%elts(idNE+1)%part(4)
     hex_area(5) = dom%areas%elts(idNE+1)%part(5)
     hex_area(6) = dom%areas%elts(idN+1 )%part(6)
+
+    ! A node that owns no counted triangle is not evaluated. That is every node of the halo row (i or j = PATCH_SIZE,
+    ! visited because the range is (0,1)): save_tri is set at patch nodes only. Its triangles belong to the
+    ! neighbouring patch, and their vertices at PATCH_SIZE+1 can be slots that no exchange feeds (HALO RULES, rule 6).
+    if (.not. (save_tri(LORT)%data(d)%elts(id+1) .or. save_tri(UPLT)%data(d)%elts(id+1))) return
 
     val(0)    = hex_fun (dom, i,   j,   zlev, offs, dims)
     val(RT+1) = hex_fun (dom, i+1, j,   zlev, offs, dims)
