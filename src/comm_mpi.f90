@@ -998,7 +998,7 @@ contains
     end if
 
     ! Communicate between domains owned by the same process.
-    call comm_masks
+    call comm_masks (l) ! Domains on this rank: the same level as between ranks
 
     ! Unpack data received from remote processes.
     kk = 0
@@ -1268,7 +1268,7 @@ contains
 
     call post_boundary_exchange(tag, plan)
 
-    call cp_bdry_inside (field)
+    call cp_bdry_inside (field, l_start, l_end) ! Domains on this rank: the same levels as the plan
   end subroutine update_bdry__start1_0
 
 
@@ -1300,7 +1300,7 @@ contains
 
     call post_boundary_exchange(tag, plan)
 
-    call cp_bdry_inside (field)
+    call cp_bdry_inside (field, l_start, l_end) ! Domains on this rank: the same levels as the plan
   end subroutine update_bdry__start1_1
 
 
@@ -1335,7 +1335,7 @@ contains
 
     call post_boundary_exchange(tag, plan)
 
-    call cp_bdry_inside (field)
+    call cp_bdry_inside (field, l_start, l_end) ! Domains on this rank: the same levels as the plan
   end subroutine update_bdry__start1_2
 
 
