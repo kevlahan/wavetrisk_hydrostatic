@@ -98,6 +98,7 @@ module domain_mod
      integer                        :: pos
      integer                        :: bdry_tag = -1
      logical                        :: bdry_uptodate
+     integer                        :: bdry_epoch = 0 ! halo_epoch (comm_mpi_mod) at the last full exchange
      type(Float_Array), allocatable :: data(:)
   end type Float_Field
 
