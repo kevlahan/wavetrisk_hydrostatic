@@ -3,15 +3,16 @@ module remap_mod
   
   use kind_mod,   only : dp
   use shared_mod, only : ADJZONE, EDGE, N_BDRY, NONE, S_MASS, S_TEMP, S_VELO, RT, DG, UP, &
-       a_vert, b_vert, compressible, grav_accel, p_top, ref_density, remap_type, sigma_z, z_null, zlevels
+       a_vert, b_vert, compressible, grav_accel, p_top, ref_density, remap_type, sigma_z, tke_closure, z_null, zlevels
   
   use arch_mod,        only : abort_run, rank
   use comm_mpi_mod,    only : update_bdry
   use diagnostics_mod, only : buoyancy
-  use domain_mod,      only : Domain, Float_Field, sol, sol_mean, topography, idx
+  use domain_mod,      only : Domain, Float_Field, sol, sol_mean, tke, topography, idx
   use domain_ops_mod,  only : apply_no_bdry2
   use init_mod,        only : z_coords 
   use utils_mod,       only :  phi_node, porous_density
+  use vert_diffusion_mod, only : e_0
   
   implicit none
 
@@ -228,6 +229,9 @@ contains
        ! Remap density
        call interpolate (zlevels, theta_new, z_new, theta_old, z_old)
 
+       ! TKE closure: move tke to the new layer interfaces
+       if (tke_closure) call remap_tke (z_new, z_old, d, id_i)
+
        ! Interpolate velocity
        do e = 1, EDGE
           call interpolate (zlevels, flux_new(:,e), z_edge_new(:,e), flux_old(:,e), z_edge_old(:,e))
@@ -253,6 +257,39 @@ contains
        end do
     end if
   end subroutine remap_incompressible
+  
+
+  subroutine remap_tke (z_new, z_old, d, id_i)
+    ! The TKE closure's tke lives at the layer interfaces 0 <= l <= zlevels: tke(l) at the top of layer l, l = 1..zlevels.
+    ! The two boundary interfaces hold Dirichlet values, which the TKE step sets again: the bottom (interface 0, not
+    ! stored, e_0) and the free surface (interface zlevels, which the remap does not move). Interpolate the interior
+    ! interfaces 1..zlevels-1 linearly in z from the old interface heights to the new ones: monotone, so the new values
+    ! lie between neighbouring old values
+    implicit none
+
+    integer,                        intent(in) :: d, id_i
+    real(dp), dimension(0:zlevels), intent(in) :: z_new, z_old
+
+    integer                        :: k, l
+    real(dp)                       :: w
+    real(dp), dimension(0:zlevels) :: e_old
+
+    e_old(0) = e_0
+    do l = 1, zlevels
+       e_old(l) = tke(l)%data(d)%elts(id_i)
+    end do
+
+    k = 1
+    do l = 1, zlevels-1
+       do while (k < zlevels .and. z_old(k) < z_new(l))
+          k = k + 1
+       end do
+       ! now z_old(k-1) <= z_new(l) <= z_old(k), up to the column's ends (clipped below)
+       w = (z_new(l) - z_old(k-1)) / max (z_old(k) - z_old(k-1), tiny (w))
+       w = min (max (w, 0.0_dp), 1.0_dp)
+       tke(l)%data(d)%elts(id_i) = (1.0_dp - w) * e_old(k-1) + w * e_old(k)
+    end do
+  end subroutine remap_tke
   
 
   subroutine find_coordinates (p_new, p_old, d, id_i)
