@@ -170,7 +170,11 @@ contains
        call adapt (set_thresholds) ; dt_new = cpt_dt ()
        call count_active
 
-       if (trim (test_case) /= "make_NCAR_topo" .and. init_checkpoint) call write_checkpoint
+       if (trim (test_case) /= "make_NCAR_topo" .and. init_checkpoint) then
+          call write_checkpoint
+       else if (log_total_mass) then
+          call cal_total_mass (.true.) ! reference for the mass log, which the restart sets after an initial checkpoint
+       end if
     end if
     if (trim (test_case) /= "make_NCAR_topo" .and. trim (test_case) /= "spherical_harmonics") call write_and_export (vtk_grid)
     call barrier
