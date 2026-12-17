@@ -34,8 +34,14 @@ module checkpoint_mod
        int(z'5741564554524953', int64)
 
   ! Version number of the checkpoint file layout.
-  integer(int64), parameter :: CP_VERSION = 2_int64
+  ! Version 3: the domain record adds remap_pending after the remap phase.
+  integer(int64), parameter :: CP_VERSION = 3_int64
   integer(int64) :: loaded_version = CP_VERSION
+
+  ! The checkpoint holds the state before its step's vertical remap. time_step sets it before writing a checkpoint, as
+  ! the remap changes sol at every level but not wav_coeff, from which the restart rebuilds the finer levels; the
+  ! restart applies the remap decision and clears it. Version 1 and 2 checkpoints load it as .false.
+  logical, public :: remap_pending = .false.
 
   ! Absolute byte offset of each global domain within the checkpoint file.
   integer(int64), allocatable :: cp_offset(:)
@@ -801,7 +807,7 @@ contains
           error stop "read_checkpoint_directory: bad checkpoint magic"
        end if
 
-       if (header(2) /= 1_int64 .and. header(2) /= CP_VERSION) then
+       if (header(2) < 1_int64 .or. header(2) > CP_VERSION) then
           error stop "read_checkpoint_directory: unsupported version"
        end if
 
@@ -908,6 +914,7 @@ contains
     write(fid) itime
     write(fid) iwrite
     write(fid) iremap
+    write(fid) merge (1, 0, remap_pending)
     write(fid) threshold
 
     call dump(fid)
@@ -1306,27 +1313,33 @@ contains
   subroutine validate_clocks(unit,positions)
     integer,intent(in) :: unit
     integer(int64),intent(in) :: positions(:)
-    integer(int64) :: ticks, state(5), lo(5), hi(5), global_lo(5), global_hi(5)
+    integer(int64) :: ticks, state(6), lo(6), hi(6), global_lo(6), global_hi(6)
     real(dp) :: seconds
-    integer :: d, step, output, phase, rc
+    integer :: d, step, output, phase, pending, rc
     character(32) :: setting
 
     lo=huge(lo)
     hi=-huge(hi)
     do d=1,size(positions)
        phase=0
+       pending=0
        read(unit,pos=positions(d)) step,seconds,ticks,output
        if (loaded_version>=2) then
           read(unit) phase
           if (phase < 1) error stop 'invalid saved remap phase'
        end if
-       state=[int(step,int64),transfer(seconds,0_int64),ticks,int(output,int64),int(phase,int64)]
+       if (loaded_version>=3) then
+          read(unit) pending
+          if (pending /= 0 .and. pending /= 1) error stop 'invalid saved remap flag'
+       end if
+       state=[int(step,int64),transfer(seconds,0_int64),ticks,int(output,int64),int(phase,int64),int(pending,int64)]
        lo=min(lo,state)
        hi=max(hi,state)
     end do
-    call MPI_Allreduce(lo,global_lo,5,MPI_INTEGER8,MPI_MIN,comm)
-    call MPI_Allreduce(hi,global_hi,5,MPI_INTEGER8,MPI_MAX,comm)
+    call MPI_Allreduce(lo,global_lo,6,MPI_INTEGER8,MPI_MIN,comm)
+    call MPI_Allreduce(hi,global_hi,6,MPI_INTEGER8,MPI_MAX,comm)
     if (any(global_lo/=global_hi)) error stop 'checkpoint domain clocks or remap phases disagree'
+    remap_pending = global_lo(6) == 1_int64
     if (loaded_version>=2) then
        iremap=int(global_lo(5))
     else
@@ -1359,6 +1372,7 @@ contains
     integer(int64), intent(inout) :: domain_pos(:)
 
     integer :: c, d
+    integer :: pending ! remap flag (version 3), kept by validate_clocks
     integer :: ibeg, iend
     integer :: j, k, l
     integer :: old_n_patch
@@ -1391,6 +1405,7 @@ contains
        read(fid) itime
        read(fid) iwrite
        if (loaded_version >= 2) read(fid) iremap
+       if (loaded_version >= 3) read(fid) pending
        read(fid) threshold
 
        !

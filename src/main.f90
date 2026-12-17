@@ -24,7 +24,7 @@ module main_mod
   use geom_mod,           only : number_hex
   use init_mod,           only : z_coords
   use integrate_mod,      only : integrate_hex, integrate_tri
-  use checkpoint_mod,     only : dump_adapt_mpi, load_adapt_mpi, read_checkpoint_directory
+  use checkpoint_mod,     only : dump_adapt_mpi, load_adapt_mpi, read_checkpoint_directory, remap_pending
   use io_vtk_mod,         only : write_and_export
   use lin_solve_mod,      only : Full_Multigrid, Scheduled_Relaxation_Jacobi
   use lnorms_mod,         only : lnorm
@@ -335,6 +335,13 @@ contains
     call inverse_wavelet_transform (wav_coeff, sol, jmin_in=level_start-1)
     if (vert_diffuse) call inverse_scalar_transform (wav_tke, tke, jmin_in=level_start-1)
 
+    ! A checkpoint written by time_step precedes that step's vertical remap (CP_VERSION 3): take the remap decision now,
+    ! as the step did not
+    if (remap_pending) then
+       call remap_step
+       remap_pending = .false.
+    end if
+
     if (trim(test_case) /= "spherical_harmonics") then
        call initialize_dt_viscosity
        call initialize_thresholds
@@ -364,7 +371,7 @@ contains
   subroutine time_step 
     implicit none
     integer(8) :: idt, ialign
-    logical    :: save_data 
+    logical    :: cp_now, save_data 
 
     ! New time step
     istep       = istep       + 1
@@ -426,6 +433,36 @@ contains
     ! !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
     !    Vertical remapping (after grid adaptation to ensure ADJCENT_ZONE and ZERO cells are remapped consistently)
     ! !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+    ! A checkpoint written at this step holds the state before the remap: the remap changes sol at every level but not
+    ! wav_coeff, from which the restart rebuilds the finer levels. The restart takes the remap decision (remap_pending)
+    cp_now = .false.
+    if (save_data) cp_now = modulo (iwrite+1, CP_EVERY) == 0
+    if (.not. cp_now) then
+       call remap_step
+       if (log_total_mass) call cal_total_mass (.false.) ! change in total mass
+    end if
+
+    ! !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+    !    Update time step and save data
+    ! !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+    itime  = itime + idt
+    time   = itime / time_mult
+    if (.not. cp_now) dt_new = cpt_dt ()
+
+    if (save_data) then
+       iwrite = iwrite + 1
+       if (cp_now) then
+          remap_pending = .true.
+          call write_checkpoint ! its restart takes the remap decision and sets dt_new
+       end if
+       call write_and_export (vtk_grid)
+    end if
+  end subroutine time_step
+
+  subroutine remap_step
+    ! Vertical remapping when due: minimum relative mass below min_mass_remap, or every iremap_max steps
+    implicit none
+
     min_mass = cpt_min_mass () 
     if (remap .and. min_mass < min_mass_remap .or. iremap == iremap_max) then
        if (rank == 0 .and. log_min_mass) write (6,'(a)') 'Remapping vertical coordinates ...'
@@ -434,21 +471,7 @@ contains
     else
        iremap = iremap + 1
     end if
-    if (log_total_mass) call cal_total_mass (.false.) ! change in total mass
-
-    ! !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
-    !    Update time step and save data
-    ! !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
-    itime  = itime + idt
-    time   = itime / time_mult
-    dt_new = cpt_dt ()
-
-    if (save_data) then
-       iwrite = iwrite + 1
-       if (modulo (iwrite, CP_EVERY) == 0) call write_checkpoint
-       call write_and_export (vtk_grid)
-    end if
-  end subroutine time_step
+  end subroutine remap_step
 
   subroutine init_basic
     

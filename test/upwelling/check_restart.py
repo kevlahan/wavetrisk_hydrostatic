@@ -58,7 +58,7 @@ def main():
         # Flip one domain's phase while preserving a valid compression frame.
         raw = bytearray(subprocess.check_output([zstd, "-dc", writer / name]))
         magic, version, domains = struct.unpack_from("=3q", raw)
-        assert (magic, version, domains) == (0x5741564554524953, 2, 160)
+        assert (magic, version, domains) == (0x5741564554524953, 3, 160)
         offset = struct.unpack_from("=q", raw, 24 + 4 * domains + 8 * 54)[0]
         phase = struct.unpack_from("=i", raw, offset + 24)[0]
         struct.pack_into("=i", raw, offset + 24, phase + 1)
