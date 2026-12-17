@@ -484,11 +484,11 @@ contains
   end subroutine time_step
 
   subroutine remap_step
-    ! Vertical remapping when due: minimum relative mass below min_mass_remap, or every iremap_max steps
+    ! Vertical remapping when due (remap = .true.): minimum relative mass below min_mass_remap, or every iremap_max steps
     implicit none
 
     min_mass = cpt_min_mass () 
-    if (remap .and. min_mass < min_mass_remap .or. iremap == iremap_max) then
+    if (remap .and. (min_mass < min_mass_remap .or. iremap == iremap_max)) then ! without remap, never (was every iremap_max)
        if (rank == 0 .and. log_min_mass) write (6,'(a)') 'Remapping vertical coordinates ...'
        call remap_vertical_coordinates
        iremap = 1
