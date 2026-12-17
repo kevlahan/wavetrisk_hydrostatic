@@ -29,11 +29,12 @@ contains
     real, dimension(ngrid),          intent(out) :: pFluxIR ! infrared flux through surface
     real, dimension(ngrid,nlayer),   intent(out) :: pdTlw   ! cooling rate
 
-    integer                         :: ig, il, ilev
-    real                            :: zcoef
-    real, dimension(ngrid)          :: dUp, lwtr1, lwtr2, Flux
-    real, dimension(ngrid,nlayer+1) :: zPlanck
-    real, dimension(ngrid,nlayer+1) :: zFluxup, zFluxdn, zFlux, zup
+    integer                                  :: ig, il, ilev
+    real                                     :: zcoef
+    real, dimension(ngrid)                   :: dUp, Flux
+    real, dimension(ngrid,nlayer+1)          :: zPlanck
+    real, dimension(ngrid,nlayer+1)          :: zFluxup, zFluxdn, zFlux, zup
+    real, dimension(ngrid,nlayer+1,nlayer+1) :: zTrans  ! transmission between interfaces il <= ilev
 
     ! Absorption coefficients
     if (lstrong) then ! strong absorption
@@ -47,19 +48,24 @@ contains
     ! Black body function
     zPlanck(:,1:nlayer) = Stephan * pT**4
 
+    ! Transmission between interfaces il <= ilev, zTrans(:,il,ilev). The two sweeps below use each one (formerly each
+    ! computed its own): computed once, by the same expression with the operands in the same order
+    do ilev = 1, nlayer + 1
+       do il = 1, ilev
+          dUp = zup(:,il) - zup(:,ilev)
+          zTrans(:,il,ilev) = exp ( - zcoef * sqrt (dUp))
+       end do
+    end do
+
     ! Downwards fluxes
     !
     ! Downwards flux at interface ilev is a sum of contributions from layers above it
-    ! each contribution depends on the layer itself (zPlanck) and its lower (lwtr1) and upPer (lwtr2) interfaces
+    ! each contribution depends on the layer itself (zPlanck) and its lower (zTrans(:,ilev,il)) and upper
+    ! (zTrans(:,ilev,il+1)) interfaces
     do ilev = 1, nlayer
        Flux  = 0.0
-       dUp   = zup(:,ilev) - zup(:,nlayer)
-       lwtr1 = exp ( - zcoef * sqrt (dUp))
        do il = nlayer-1, ilev, -1
-          dUp  = zup(:,ilev) - zup(:,il)
-          lwtr2 = lwtr1
-          lwtr1 = exp ( - zcoef * sqrt (dUp))
-          Flux  = Flux + zPlanck(:,il) * (lwtr1 - lwtr2)
+          Flux  = Flux + zPlanck(:,il) * (zTrans(:,ilev,il) - zTrans(:,ilev,il+1))
        end do
        zFluxdn(:,ilev) = Flux
     end do
@@ -74,16 +80,12 @@ contains
 
     ! Upwards flux at interface ilev>1 equals the surface flux times an absorption coefficient
     ! plus a sum of contributions from layers below it (il<ilev).
-    ! each contribution depends on the layer itself (zPlanck) and its lower (lwtr2) and upPer (lwtr1) interfaces
+    ! each contribution depends on the layer itself (zPlanck) and its lower (zTrans(:,il,ilev)) and upper
+    ! (zTrans(:,il+1,ilev)) interfaces
     do ilev = 2, nlayer + 1
-       dUp   = zup(:,1) - zup(:,ilev)
-       lwtr1 = exp ( - zcoef * sqrt (dUp))
-       Flux  = zfluxup(:,1) * lwtr1
+       Flux  = zfluxup(:,1) * zTrans(:,1,ilev)
        do il = 1, ilev - 1
-          dUp   = zup(:,il+1 ) - zup(:,ilev)
-          lwtr2 = lwtr1
-          lwtr1 = exp ( - zcoef * sqrt (dUp))
-          Flux  = Flux + zPlanck(:,il) * (lwtr1 - lwtr2)
+          Flux  = Flux + zPlanck(:,il) * (zTrans(:,il+1,ilev) - zTrans(:,il,ilev))
        end do
        zFluxup(:,ilev) = Flux
     end do
