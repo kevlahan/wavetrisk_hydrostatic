@@ -144,7 +144,7 @@ contains
 
       integer           :: j
       real(dp)          :: nrm_rhs
-      type(Float_Field) :: corr
+      type(Float_Field) :: corr, rhs
 
       ! Initialize
       corr = u
@@ -152,10 +152,13 @@ contains
          call zero_float_field (corr, AT_NODE, level_start, l)
       end do
 
-      ! Down V-cycle
+      ! Down V-cycle. The sweep overwrites res(j) with the residual left after pre-smoothing (restricted to j-1 as
+      ! the coarser level's right-hand side): keep each level's own right-hand side in rhs for its post-smoothing
       call residual (f, u, Lu, l, res)
+      rhs = res
       do j = l, level_start+1, -1
          call Jacobi (corr, res, Lu, Lu_diag, j, down_iter)
+         call lc (rhs, 1.0_dp, res, 0.0_dp, res, j)
          call residual (res, corr, Lu, j, res)
          call restrict (res, j-1)
       end do
@@ -168,7 +171,7 @@ contains
       ! Up V-cycle
       do j = level_start+1, l
          call lc (corr, 1.0_dp, corr, 1.0_dp, prol_fun(corr,j), j)
-         call Jacobi (corr, res, Lu, Lu_diag, j, up_iter)                ! smoother
+         call Jacobi (corr, rhs, Lu, Lu_diag, j, up_iter)                ! post-smoother on level j's own equation
       end do
 
       call lc (u, 1.0_dp, u, 1.0_dp, corr, l)                            ! V-cycle correction to solution
