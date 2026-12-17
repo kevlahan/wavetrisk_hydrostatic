@@ -418,7 +418,13 @@ contains
     ! !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
 
     ! Ocean (incompressible) 
-    if (vert_diffuse) call vertical_diffusion ! ocean (incompressible) models
+    if (vert_diffuse) then ! ocean (incompressible) models
+       call vertical_diffusion
+       ! It updates every level separately, after the dynamics' last wavelet transform: restrict the new values onto
+       ! the coarser levels and recompute all wavelets, so that adapt and the inverse transform below give back the
+       ! diffused finer levels (WT_after_step would keep the unrestricted coarse values and spread their mismatch up)
+       call forward_wavelet_transform (sol, wav_coeff)
+    end if
 
     ! Atmosphere (compressible) 
 #ifdef PHYSICS
