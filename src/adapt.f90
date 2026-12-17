@@ -19,7 +19,7 @@ module adapt_mod
   use mask_mod,    only : complete_masks, init_masks_zero, mask_active, mask_adj_finer_scale, mask_adj_same_scale, &
        mask_restrict_same_scale, mask_second_neighbours
 
-  use wavelet_mod, only : compute_scalar_wavelets, compute_velo_wavelets, compute_velo_wavelets_penta, &
+  use wavelet_mod, only : compute_scalar_wavelets, compute_velo_wavelets, compute_velo_wavelets_penta, zero_penta_corners, &
        inverse_scalar_transform, inverse_velo_transform, inverse_wavelet_transform, restrict_velo, &
        root_scalar_wavelets, root_velo_wavelets, prepare_root_corner_velo
 
@@ -290,6 +290,7 @@ contains
              end do
              velo => scaling(S_VELO,k)%data(d)%elts
              wc_u => wavelet(S_VELO,k)%data(d)%elts
+             call apply_to_penta_d (zero_penta_corners, grid(d), l, z_null) ! Interp_outer_velo reads them at level l
              call apply_interscale_d (compute_velo_wavelets, grid(d), l, z_null, 0, 0)
              call apply_to_penta_d (compute_velo_wavelets_penta, grid(d), l, z_null)
              nullify (velo, wc_u)
@@ -407,6 +408,7 @@ contains
           do d = 1, size(grid)
              velo => scaling(k)%data(d)%elts
              wc_u => wavelet(k)%data(d)%elts
+             call apply_to_penta_d (zero_penta_corners, grid(d), l, z_null) ! Interp_outer_velo reads them at level l
              call apply_interscale_d (compute_velo_wavelets, grid(d), l, z_null, 0, 0)
              call apply_to_penta_d (compute_velo_wavelets_penta, grid(d), l, z_null)
              nullify (velo, wc_u)

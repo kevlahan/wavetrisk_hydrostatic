@@ -29,7 +29,7 @@ module wavelet_mod
   private
   public :: forward_wavelet_transform, forward_scalar_transform
   public :: inverse_wavelet_transform, inverse_scalar_transform, inverse_velo_transform
-  public :: Compute_scalar_wavelets, Compute_velo_wavelets, Compute_velo_wavelets_penta, Restrict_velo
+  public :: Compute_scalar_wavelets, Compute_velo_wavelets, Compute_velo_wavelets_penta, Restrict_velo, zero_penta_corners
   public :: Restrict_scalar, scalar_restriction, init_wavelets, set_RF_wgts, set_WT_wgts
   public :: check_m, Prolong_full_weighting
   public :: root_scalar_wavelets, root_velo_wavelets, prepare_root_corner_velo
