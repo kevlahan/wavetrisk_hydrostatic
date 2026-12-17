@@ -164,10 +164,11 @@ program Drake
   call assign_functions
   call initialize (run_id)
   ! An evolved checkpoint is saved inside time_step, before the driver's
-  ! relaxation. Automatic restart returns with dt set to the recomputed
-  ! step size; fresh initialization also runs the viscosity initializer.
+  ! relaxation: replay it with the size of the step taken (dt_taken, from
+  ! the checkpoint). dt no longer holds it: the restart set it to the next
+  ! step's size, and initialize's viscosity initializer then to dt_init.
   if (relax .and. resume_init >= 0 .and. istep_cumul > 0) then
-     call euler (sol, wav_coeff, trend_relax, dt_new)
+     call euler (sol, wav_coeff, trend_relax, dt_taken)
   end if
   call print_test_case_parameters
   
@@ -180,7 +181,7 @@ program Drake
   do while (time < time_end)
      call start_timing
      call time_step
-     if (relax) call euler (sol, wav_coeff, trend_relax, dt)
+     if (relax) call euler (sol, wav_coeff, trend_relax, dt_taken) ! after a checkpoint, dt is the next step's size
      call stop_timing
       
      call print_log

@@ -147,7 +147,7 @@ program jet
 
      if (tau_nudge > 1e-16_dp) then
         if (modulo (istep, 10) == 0) call zonal_mean (zonal, y2)
-        call euler (sol, wav_coeff, trend_nudge, dt)
+        call euler (sol, wav_coeff, trend_nudge, dt_taken) ! after a checkpoint, dt is the next step's size
      end if
 
      call stop_timing

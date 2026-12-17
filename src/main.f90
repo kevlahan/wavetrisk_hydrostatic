@@ -24,7 +24,7 @@ module main_mod
   use geom_mod,           only : number_hex
   use init_mod,           only : z_coords
   use integrate_mod,      only : integrate_hex, integrate_tri
-  use checkpoint_mod,     only : dump_adapt_mpi, load_adapt_mpi, read_checkpoint_directory, remap_pending
+  use checkpoint_mod,     only : dump_adapt_mpi, load_adapt_mpi, loaded_version, read_checkpoint_directory, remap_pending
   use io_vtk_mod,         only : write_and_export
   use lin_solve_mod,      only : Full_Multigrid, Scheduled_Relaxation_Jacobi
   use lnorms_mod,         only : lnorm
@@ -64,12 +64,17 @@ module main_mod
 
   private
   public :: cpt_min_mass, initialize, restart, time_step
-  public :: dt_new
-  protected :: dt_new
+  public :: dt_taken
+  protected :: dt_taken
 
   integer, dimension(:), allocatable :: n_active_edges, n_active_nodes, node_level_start, edge_level_start
   real(dp)                           :: dt_new, initial_total_mass, time_mult
   real(dp)                           :: dt_loc, min_mass_loc
+
+  ! Size of the step time_step took last (0 before the first step). A driver that completes the step after time_step
+  ! (drake's relaxation, jet's nudging) uses it, not dt: a checkpoint's restart sets dt to the next step's size.
+  ! Checkpoints save it (version 3), so a restart leaves it unchanged and a fresh restart from a save at a step gets it
+  real(dp)                           :: dt_taken = 0.0_dp
 
   
   type Initial_State
@@ -305,7 +310,7 @@ contains
        write (6,'(a,i4,a,es10.4,/)') 'Saving checkpoint ', cp_idx, ' at time [day] = ', time / DAY
     end if
 
-    call dump_adapt_mpi (cp_idx)
+    call dump_adapt_mpi (cp_idx, dt_taken)
     call restart
 
   end subroutine write_checkpoint
@@ -327,7 +332,7 @@ contains
     call barrier
 
     call init_structures          ! initialize coarsest grid and distribute load
-    call load_adapt_mpi (cp_idx)  ! load checkpoint data
+    call load_adapt_mpi (cp_idx, dt_taken) ! load checkpoint data (and the size of the step taken before the save)
     if (NCAR_topo) call load_topo ! load topography data
 
     ! Compute masks based on active wavelets in saved data
@@ -352,6 +357,9 @@ contains
 
        dt_new = cpt_dt ()
        dt = dt_new
+
+       ! Versions 1 and 2 do not hold the size of the step taken before the save: use the next step's, as before
+       if (loaded_version < 3) dt_taken = dt_new
 
        if (rank == 0) then
           write (6,'(/,A,es12.6,3(A,es8.2),A,I2,A,I9,/)') &
@@ -394,6 +402,7 @@ contains
           dt = idt / time_mult
        end if
     end if
+    dt_taken = dt ! the step's size, which the driver needs after time_step (a checkpoint's restart below changes dt)
 
     ! !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
     !    Dynamics time step
