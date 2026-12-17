@@ -114,11 +114,15 @@ contains
     icount  = icount + 1
     zFluxId = 0.0
 
-    ! Height at middle of layers
-    zZlay = pPhi / g
+    ! Height above the ground at middle of layers: the surface drag (Vdif_Cd) and the mixing length (Vdif_K), the only
+    ! users, take log(z/z0) and Karman*z of the height above the surface. pPhi is the geopotential above sea level (it
+    ! starts from the surface geopotential), so subtract that: without topography (pPhi_surf = 0) nothing changes
+    do il = 1, nlayer
+       zZlay(:,il) = (pPhi(:,il) - pPhi_surf) / g
+    end do
 
-    ! Height at layer interfaces
-    zZint(:,1) = pPhi_surf / g ! surface height
+    ! Height above the ground at layer interfaces
+    zZint(:,1) = 0.0 ! the surface
 
     z1 = (pPlay(:,1:nlayer-1) + pPint(:,2:nlayer)) / (pPlay(:,1:nlayer-1) - pPint(:,2:nlayer))
     z2 = (pPint(:,2:nlayer)   + pPlay(:,2:nlayer)) / (pPint(:,2:nlayer)   - pPlay(:,2:nlayer))
