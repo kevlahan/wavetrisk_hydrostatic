@@ -416,6 +416,8 @@ contains
     implicit none
     integer :: k, l
 
+    call init_penal_params
+
     do l = level_end, level_start, -1
        call apply_onescale (set_bathymetry, l, z_null, -BDRY_THICKNESS, BDRY_THICKNESS)
        do k = 1, zmax
@@ -568,6 +570,8 @@ contains
     use wavelet_mod
     implicit none
     integer :: d, k, l, p
+
+    call init_penal_params
 
     if (istep /= 0) then
        do d = 1, size(grid)
@@ -958,7 +962,7 @@ contains
   subroutine initialize_dt_viscosity_case 
     ! Initializes viscosity, time step and penalization parameter eta
     implicit none
-    real(8) :: C, C_b, C_divu, C_mu, C_rotu, dlat, tau_b, tau_divu, tau_mu, tau_rotu
+    real(8) :: C, C_b, C_divu, C_mu, C_rotu, tau_b, tau_divu, tau_mu, tau_rotu
 
     ! Initial CFL limit for time step
     dt_cfl = min (cfl_safety*dx_avg(max_level)/wave_speed, 1.4d0*dx_avg(max_level)/Udim, 1.2d0*dx_avg(max_level)/c1)
@@ -999,8 +1003,15 @@ contains
             " Viscosity_temp = ", visc_sclr(S_TEMP)/n_diffuse, &
             " Viscosity_divu = ", visc_divu/n_diffuse, " Viscosity_rotu = ", visc_rotu/n_diffuse
     end if
-    
-    ! Penalization parameterss
+  end subroutine initialize_dt_viscosity_case
+
+  subroutine init_penal_params
+    ! Parameters of the land mask (function mask, used by set_penal). Called before each use of set_penal: on a restart,
+    ! update sets the mask (in adapt) before initialize_dt_viscosity runs, so these cannot be set there (a fresh process
+    ! then built the mask with zero widths, 2 exp(-1) everywhere, until a save in the same process rebuilt it)
+    implicit none
+    real(8) :: dlat
+
     dlat = 0.5d0*npts_penal * (dx_avg(min_level)/radius) / DEG ! widen channel to account for boundary smoothing
 
     width_S = 90d0 + (lat_c - (lat_width/2d0 + dlat))
@@ -1009,7 +1020,7 @@ contains
     ! Smoothing exponent for land mass
     n_smth_S = 4d0*radius * width_S*DEG / (dx_avg(min_level) * npts_penal)
     n_smth_N = 4d0*radius * width_N*DEG / (dx_avg(min_level) * npts_penal)
-  end subroutine initialize_dt_viscosity_case
+  end subroutine init_penal_params
 
   subroutine set_bathymetry (dom, i, j, zlev, offs, dims)
     ! Set bathymetry
