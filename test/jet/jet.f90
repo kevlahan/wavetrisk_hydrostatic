@@ -8,6 +8,9 @@ program jet
   use test_case_mod
   
   implicit none
+
+  integer :: cp_zonal ! checkpoint whose zonal means have been written
+  logical :: resumed_zonal
   
   ! Initialize mpi, shared variables and domainss
   call init_arch_mod 
@@ -127,7 +130,18 @@ program jet
   call initialize_projection (Nproj)
   allocate (y2(Ny(1):Ny(2),1:zlevels,1:4),       y2_0(Ny(1):Ny(2),1:zlevels,1:4))
   allocate (zonal(Ny(1):Ny(2),1:zlevels,1:4), zonal_0(Ny(1):Ny(2),1:zlevels,1:4))
-  call zonal_mean (zonal_0, y2_0) ; zonal = zonal_0 ; y2 = y2_0
+  ! Zonal means: the nudging target (zonal_0) and the current means (zonal), updated every 10 steps. A resume reads
+  ! them as the saved run had them at its checkpoint
+  resumed_zonal = .false.
+  if (resume_init >= 0) resumed_zonal = read_zonal_state (cp_idx)
+  if (.not. resumed_zonal) then
+     call zonal_mean (zonal_0, y2_0) ; zonal = zonal_0 ; y2 = y2_0
+  end if
+  cp_zonal = cp_idx
+  if (tau_nudge > 1e-16_dp .and. resume_init < 0 .and. cp_idx >= 0) call write_zonal_state (cp_idx)
+
+  ! An evolved checkpoint is saved inside time_step, before the nudging: replay that step's nudging
+  if (tau_nudge > 1e-16_dp .and. resume_init >= 0 .and. istep_cumul > 0) call nudge
 
   ! Initialize diagnostic variables
   call init_diagnostics
@@ -146,8 +160,11 @@ program jet
      call time_step
 
      if (tau_nudge > 1e-16_dp) then
-        if (modulo (istep, 10) == 0) call zonal_mean (zonal, y2)
-        call euler (sol, wav_coeff, trend_nudge, dt_taken) ! after a checkpoint, dt is the next step's size
+        if (cp_idx /= cp_zonal) then ! time_step saved a checkpoint: save the zonal means it needs with it
+           call write_zonal_state (cp_idx)
+           cp_zonal = cp_idx
+        end if
+        call nudge
      end if
 
      call stop_timing
@@ -160,6 +177,17 @@ program jet
      write (6,'(A,ES11.4)') 'Total cpu time = ', total_cpu_time
   end if
   call finalize
+
+contains
+
+  subroutine nudge
+    ! Relaxation to the initial zonal flow after a time step. The schedule counts all steps of the run (istep_cumul):
+    ! istep restarts at every checkpoint. After a checkpoint, dt is the next step's size: use the step taken
+    implicit none
+
+    if (modulo (istep_cumul, 10) == 0) call zonal_mean (zonal, y2)
+    call euler (sol, wav_coeff, trend_nudge, dt_taken)
+  end subroutine nudge
 end program jet
 
 

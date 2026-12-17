@@ -1413,6 +1413,53 @@ contains
     end do
   end subroutine zonal_mean
 
+  subroutine write_zonal_state (idx)
+    ! Writes the nudging target and the current zonal means with checkpoint idx: a resume from it needs them
+    implicit none
+    integer, intent(in) :: idx
+
+    character(4) :: cp4
+
+    if (rank /= 0) return
+    write (cp4,'(i4.4)') idx
+    open (unit=13, file=trim (run_id)//'_jet_zonal_'//cp4//'.bin', form='UNFORMATTED', access='STREAM', &
+         status='REPLACE')
+    write (13) shape (zonal)
+    write (13) zonal_0, y2_0, zonal, y2
+    close (13)
+  end subroutine write_zonal_state
+
+  logical function read_zonal_state (idx) result(found)
+    ! Reads the zonal means written with checkpoint idx; .false. if there is no such file (older checkpoints)
+    implicit none
+    integer, intent(in) :: idx
+
+    integer      :: n(3)
+    character(4) :: cp4
+
+    if (rank == 0) then
+       write (cp4,'(i4.4)') idx
+       inquire (file=trim (run_id)//'_jet_zonal_'//cp4//'.bin', exist=found)
+       if (found) then
+          open (unit=13, file=trim (run_id)//'_jet_zonal_'//cp4//'.bin', form='UNFORMATTED', access='STREAM', &
+               status='OLD', action='READ')
+          read (13) n
+          found = all (n == shape (zonal))
+          if (found) read (13) zonal_0, y2_0, zonal, y2
+          close (13)
+       end if
+       if (.not. found) write (6,'(a,i4,a)') "WARNING: no zonal means saved with checkpoint ", idx, &
+            ": nudging relaxes to the resumed state's zonal mean"
+    end if
+    call MPI_Bcast (found, 1, MPI_LOGICAL, 0, MPI_COMM_WORLD)
+    if (found) then
+       call MPI_Bcast (zonal_0, size (zonal_0), MPI_DOUBLE_PRECISION, 0, MPI_COMM_WORLD)
+       call MPI_Bcast (y2_0,    size (y2_0),    MPI_DOUBLE_PRECISION, 0, MPI_COMM_WORLD)
+       call MPI_Bcast (zonal,   size (zonal),   MPI_DOUBLE_PRECISION, 0, MPI_COMM_WORLD)
+       call MPI_Bcast (y2,      size (y2),      MPI_DOUBLE_PRECISION, 0, MPI_COMM_WORLD)
+    end if
+  end function read_zonal_state
+
   subroutine write_zonal_avg (var, y2, filename)
     ! Tests cubic spline interpolation of zonally averaged values
     implicit none
