@@ -106,10 +106,11 @@ contains
     ! Save layer values
     z(0) = 0.0_dp
     do k = 1, zlevels
-       rho(k)  = density_i (dom, i, j, k, offs, dims, sol)     ! density
+       rho(k)  = density_i (dom, i, j, k, offs, dims, sol(:,1:)) ! density (sol(:,1:): see dz_i below)
        vel     = uvw2zonal_merid (dom, i, j, k, offs, dims)    ! zonal and meridional velocities at node
        umag(k) = sqrt (sum (vel**2))                           ! velocity magnitude
-       z(k)    = z(k-1) + dz_i (dom, i, j, k, offs, dims, sol) ! height of upper interface above topography
+       ! sol(:,1:): q(:,:) is re-based to 1, and sol starts at zmin (< 1 with soil levels)
+       z(k)    = z(k-1) + dz_i (dom, i, j, k, offs, dims, sol(:,1:)) ! height of upper interface above topography
 
        if (.not. circle) then
           phi(k) = atan2 (vel(2), vel(1))                      ! angle of incident flow
@@ -122,7 +123,7 @@ contains
        H = 0.0_dp
        do k = zlevels, 1, -1
           if (z(k) <= H_peak) then
-             H = H + N_bv(k) * dz_i (dom, i, j, k, offs, dims, sol) / umag(k) ! non-dimensional height
+             H = H + N_bv(k) * dz_i (dom, i, j, k, offs, dims, sol(:,1:)) / umag(k) ! non-dimensional height
              if (H >= H_crit) then
                 Z_block = z(k)
                 exit

@@ -168,7 +168,8 @@ contains
     id = idx (i, j, offs, dims) + 1
 
     if (compressible) then ! dz = mu alpha = mu (kappa theta pi) / p = kappa Theta pi / p
-       p         = pressure_i (dom, i, j, zlev, offs, dims, sol)
+       ! sol(:,1:): q(:,:) is re-based to 1, and sol starts at zmin (< 1 with soil levels)
+       p         = pressure_i (dom, i, j, zlev, offs, dims, sol(:,1:))
        exner     = c_p * (p/p_0)**kappa
        rho_dz_theta = sol_mean(S_TEMP,zlev)%data(d)%elts(id) + q(S_TEMP,zlev)%data(d)%elts(id)
 
