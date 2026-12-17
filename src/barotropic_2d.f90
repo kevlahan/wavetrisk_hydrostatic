@@ -89,7 +89,8 @@ contains
     
     integer :: d, j, k, l
 
-    call update_bdry (q(S_MASS,1:zlevels+1), NONE, 930)
+    ! Layers only: q is declared 1:zlevels. The free surface the loop reads is sol's, exchanged by the 830 call
+    call update_bdry (q(S_MASS,1:zlevels),   NONE, 930)
     call update_bdry (q(S_TEMP,1:zlevels),   NONE, 931)
 
     ! The loop below reads sol's free surface in the halo (st, en = 0, 1), whether or not q is sol
