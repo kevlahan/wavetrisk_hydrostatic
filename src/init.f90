@@ -439,10 +439,14 @@ contains
   subroutine init_connections
     implicit none
     logical, dimension(2) :: pole_assigned
+    ! Global id of the first Domain at each pole, which owns it (HALO RULES, rule 7). Indexed as pole_assigned:
+    ! 1 = NORTHWEST pole, 2 = SOUTHEAST pole. Domain%pole_master and Domain%pole_owner use c/2-2: 1 = SOUTHEAST, 2 = NORTHWEST.
+    integer, dimension(2) :: first_pole_dom
     integer, dimension(2) :: neigh_over_pole
     integer               :: d, d_glo, i, ii, j, jj, loz, ngb_loz, rot, s, split
 
     pole_assigned = .false.
+    first_pole_dom = NONE
 
     do ii = 1, 2
        do jj = 1, 5
@@ -453,8 +457,14 @@ contains
                 d_glo = N_SUB_DOM * loz + split
 
                 if (.not. owner(d_glo+1) == rank) then ! check if pole master on other rank
-                   if (ii-1 == 1 .and. i-1 == 0 .and. j-1 == N_SUB_DOM_PER_DIM - 1) pole_assigned(1) = .true.
-                   if (ii-1 == 0 .and. j-1 == 0 .and. i-1 == N_SUB_DOM_PER_DIM - 1) pole_assigned(2) = .true.
+                   if (ii-1 == 1 .and. i-1 == 0 .and. j-1 == N_SUB_DOM_PER_DIM - 1) then
+                      if (.not. pole_assigned(1)) first_pole_dom(1) = d_glo
+                      pole_assigned(1) = .true.
+                   end if
+                   if (ii-1 == 0 .and. j-1 == 0 .and. i-1 == N_SUB_DOM_PER_DIM - 1) then
+                      if (.not. pole_assigned(2)) first_pole_dom(2) = d_glo
+                      pole_assigned(2) = .true.
+                   end if
                    cycle
                 end if
 
@@ -470,7 +480,9 @@ contains
                    if (.not. pole_assigned(1)) then
                       grid(d+1)%pole_master(2) = .true.
                       pole_assigned(1)         = .true.
+                      first_pole_dom(1)        = d_glo
                    end if
+                   grid(d+1)%pole_owner(2) = first_pole_dom(1) ! the same Domain on every rank: the loop order is global
                 else
                    if (ii-1 == 0 .and. j-1 == 0 .and. i-1 == N_SUB_DOM_PER_DIM - 1) then
                       grid(d+1)%neigh(SOUTHEAST) = POLE
@@ -478,7 +490,9 @@ contains
                       if (.not. pole_assigned(2)) then
                          grid(d+1)%pole_master(1) = .true.
                          pole_assigned(2)         = .true.
+                         first_pole_dom(2)        = d_glo
                       end if
+                      grid(d+1)%pole_owner(1) = first_pole_dom(2)
                    end if
                 end if
 

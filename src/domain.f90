@@ -53,6 +53,7 @@ module domain_mod
      integer, dimension(2)      :: neigh_over_pole
      integer, dimension(N_BDRY) :: neigh, neigh_rot
      logical, dimension(2)      :: pole_master
+     integer, dimension(2)      :: pole_owner  ! global id of the Domain that owns the pole at corner c: pole_owner(c/2-2)
      logical, dimension(N_BDRY) :: penta
      type(Int_Array)            :: neigh_pa_over_pole
      type(Coord_Array)          :: ccentre     ! circumcentres
@@ -228,6 +229,7 @@ contains
     end do
 
     self%pole_master = .false.
+    self%pole_owner  = -1
   end subroutine init_Domain
 
   

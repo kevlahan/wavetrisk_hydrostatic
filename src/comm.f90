@@ -751,6 +751,15 @@ contains
        call create_comm_e(dom, p, s, e)
     end do
 
+    ! A Domain side that ends at a pole (EAST, SOUTH at SOUTHEAST; NORTH, WEST at NORTHWEST): the corner patch
+    ! receives its pole slot across that side if the neighbour there owns the pole
+    if (s == typ .and. src /= NONE) then
+       if ((typ == EAST  .or. typ == SOUTH) .and. is_penta (dom, p, SOUTHEAST-1)) &
+            call create_comm_pole_node (dom, p, SOUTHEAST, src, pa)
+       if ((typ == NORTH .or. typ == WEST)  .and. is_penta (dom, p, NORTHWEST-1)) &
+            call create_comm_pole_node (dom, p, NORTHWEST, src, pa)
+    end if
+
     corner_record = corner_root ! pentagon corner packs of the root patch (init_comm)
 
     if (rot == 1 .and. typ == WEST) then
@@ -836,6 +845,36 @@ contains
   end subroutine create_comm
 
   
+  subroutine create_comm_pole_node (dom, p, c, src, pa)
+    ! The pole node (HALO RULES, rule 7). Corner patch p of dom touches the pole at Domain corner c (SOUTHEAST or
+    ! NORTHWEST); pa is the corner patch of Domain src at the same level. If src owns this pole, the pole slot of p
+    ! becomes a fed halo slot: it receives the owner's pole slot, which the owner holds at the same position,
+    ! (PATCH_SIZE,0) or (0,PATCH_SIZE). The entry is a node entry like any other, so every node exchange carries the
+    ! pole: fields, masks (comm_masks), areas (comm_nodes9) and coordinates (comm_nodes3).
+    ! The id is positive, so values are copied as they are. Of the node data only overl_areas depends on the
+    ! orientation of the Domain that holds it, and overl_areas is read at odd nodes only, never at the pole.
+    implicit none
+
+    type(Domain), intent(inout) :: dom
+    integer,      intent(in)    :: p, c, src, pa
+
+    integer :: offs(N_BDRY+1)
+    integer :: dims(2,N_BDRY+1)
+    integer :: ij(2)
+
+    if (dom%neigh(c) /= POLE)            return ! corner c of this Domain is not a pole
+    if (src /= dom%pole_owner(c/2-2))    return ! src holds a copy, as dom does
+
+    if (pa <= 0) error stop "create_comm_pole_node: the owner's corner patch is not known"
+
+    ij = merge ([PATCH_SIZE, 0], [0, PATCH_SIZE], c == SOUTHEAST)
+
+    call get_offs_Domain (dom, p, offs, dims)
+
+    call create_pack_st (dom, AT_NODE, src, ij(1), ij(2), pa, NODE, idx (ij(1), ij(2), offs, dims))
+  end subroutine create_comm_pole_node
+
+
   subroutine create_comm_pole (dom, p, s, i)
     implicit none
 
@@ -877,6 +916,8 @@ contains
     pa  = dom%neigh_pa_over_pole%elts(i + 2*lev + 1)
 
     call get_offs_Domain(dom, p, offs, dims)
+
+    call create_comm_pole_node (dom, p, s, src, pa) ! the pole slot itself, if this neighbour over the pole owns it
 
     if (i == 0) then
        ij_node = [0, 1]
@@ -1046,12 +1087,34 @@ contains
 
   
   subroutine unpack_comm_struct (dom, src, i, j, p, e)
+    ! Adds to the send list of dom for Domain src the slot (i, j) of patch p (node, or edge e)
     implicit none
 
     type(Domain), intent(inout) :: dom
     integer,      intent(in)    :: src, i, j, p, e
 
-    integer :: offs
+    integer :: c, offs
+    integer :: offs_p(N_BDRY+1)
+    integer :: dims_p(2,N_BDRY+1)
+
+    ! The pole (HALO RULES, rule 7): the one halo slot that is ever sent. Its owner holds it at (PATCH_SIZE,0) or
+    ! (0,PATCH_SIZE) of its corner patch, outside the range of idx__fast, so the slot is found with idx.
+    ! Every other request is for an interior slot.
+    if (e == NODE .and. ((i == PATCH_SIZE .and. j == 0) .or. (i == 0 .and. j == PATCH_SIZE))) then
+       c = merge (SOUTHEAST, NORTHWEST, j == 0)
+
+       if (dom%neigh(c) /= POLE .or. .not. dom%pole_master(c/2-2)) &
+            error stop "unpack_comm_struct: pole slot requested from a Domain that does not own the pole"
+       if (p < 1 .or. p >= dom%patch%length) error stop "unpack_comm_struct: pole slot requested from a patch that does not exist"
+       if (.not. is_penta (dom, p, c-1))     error stop "unpack_comm_struct: pole slot requested from a patch away from the pole"
+
+       call get_offs_Domain (dom, p, offs_p, dims_p)
+       call append (dom%pack(AT_NODE,src+1), idx (i, j, offs_p, dims_p))
+       return
+    end if
+
+    if (i < 0 .or. i >= PATCH_SIZE .or. j < 0 .or. j >= PATCH_SIZE) &
+         error stop "unpack_comm_struct: only interior slots (and the owner's pole slot) are sent"
 
     offs = dom%patch%elts(p+1)%elts_start
 

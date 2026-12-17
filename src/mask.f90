@@ -3,7 +3,7 @@ module mask_mod
   ! (required by adapt_mod and refine_patch_mod)
 
   use kind_mod,       only : dp
-  use comm_mpi_mod,   only : comm_masks_mpi, update_bdry1
+  use comm_mpi_mod,   only : comm_masks_mpi, sync_pole_masks, update_bdry1
   use dyn_arrays,     only : extend, init
   use domain_mod,     only : Domain, grid, wav_coeff, idx, id_edge
   use domain_ops_mod, only : apply_bdry, apply_interscale, apply_onescale, apply_onescale__int 
@@ -811,6 +811,10 @@ contains
     ! Halo nodes within two cells push their marks too, so the owners of all nodes in reach are marked whatever the
     ! Domain layout (marks pushed into a halo are discarded by the next mask exchange)
     call apply_bdry (second_neigh, z_null, -2, 2)
+
+    ! A pole is within two cells of nodes that its owner does not hold, even in its halo: collect the marks of all five
+    ! Domains (otherwise the owner would not compute a pole value that the stencils of the others read)
+    call sync_pole_masks
   end subroutine mask_second_neighbours
 
   

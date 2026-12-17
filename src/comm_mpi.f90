@@ -9,8 +9,10 @@
 !    whatever it wrote and at whatever level. Nothing else clears the flag: never clear it just to force an
 !    exchange. If an exchange is skipped wrongly, a writer is missing its mark; fix the writer.
 !    Only this module reads the flag or sets it true.
-!    One exception: setting unfed slots (rule 6) needs no mark. Send lists hold interior slots only (create_pack_st2
-!    keeps 0 <= i, j < PATCH_SIZE; pack uses idx__fast on the patch), so an unfed slot is never sent.
+!    One exception: setting the unfed slots of rule 6 (a) and (b) needs no mark, because they are never sent.
+!    Send lists hold only interior slots (create_pack_st2 keeps 0 <= i, j < PATCH_SIZE; pack uses idx__fast on the
+!    patch) and the owner's pole slot, rule 6 (c). The owner's pole slot is sent, so writing it needs the mark like
+!    any interior value.
 ! 3. Full and ranged exchanges. update_bdry (f, NONE) exchanges levels max (level_start-1, ROOT_LEVEL) .. level_end
 !    (coarser levels are never exchanged) and makes the halos current. update_bdry (f, l) and update_bdry1 (f, l1,
 !    l2) exchange those levels only, between Domains on the same rank (cp_bdry_inside) and on different ranks (MPI)
@@ -23,14 +25,35 @@
 ! 5. Grid changes. When patches are added the receive lists and plans are rebuilt (comm_communication_mpi).
 !    That advances halo_epoch, so no exchange made before the change counts, for any field; nobody marks fields.
 ! 6. Unfed slots. A halo slot is unfed when it is in no receive list (halo_slot_fed, halo_edge_fed in comm_mod are
-!    false), so no exchange writes it. There are two kinds: slots with no patch at their level in any Domain, and the
-!    degenerate corner slots of a pentagon, which duplicate a node or stand for one that does not exist.
-!    A routine may read an unfed slot only if something sets it first:
+!    false), so no exchange writes it. There are three kinds: (a) slots with no patch at their level in any Domain;
+!    (b) the degenerate corner slots of a pentagon, which duplicate a node or stand for one that does not exist;
+!    (c) the pole slot of the Domain that owns the pole (rule 7), which that Domain computes and sends.
+!    A routine may read a slot of kind (a) or (b) only if something sets it first:
 !    in the inverse wavelet transforms Prolong_scalar sets the even scalar slots at PATCH_SIZE and
 !    fill_unowned_even those at -2, which are the ones Reconstruct_scalar reads.
 !    The velocity transforms set to zero the unfed pentagon corner edges that Interp_outer_velo reads
 !    (zero_penta_corners): where a pentagon correction cancels the term this makes the cancellation exact, elsewhere
 !    it makes the unfed fine halo values deterministic.
+! 7. The poles. Five Domains meet at each pole and none holds it as an interior node: it is the halo slot
+!    (PATCH_SIZE,0) of the SOUTHEAST corner patch, or (0,PATCH_SIZE) of the NORTHWEST one. One Domain owns the pole
+!    (pole_master; Domain%pole_owner names it on all five) and computes it there: most writers reach it through
+!    the (0,1) ranges, some use (0,0) plus apply_to_pole (to_all) or apply_to_pole2. Either way the writer runs in
+!    all five Domains: in the owner it computes the pole, in the other four it writes a halo value.
+!    In the other four the pole is a fed halo slot that receives the owner's slot (create_comm_pole_node).
+!    What a non-owner computes at its pole slot is a halo value: it is replaced by the next exchange of that field
+!    and level, and the five values are identical only after that exchange. So rules 1 and 2 apply to the pole as
+!    to any halo slot. One addition for masks: after a pass that pushes marks onto neighbours, the pole takes the
+!    largest mark of the five copies (sync_pole_masks), because the owner cannot see every node that marks it.
+!    Carried by an exchange: every Float_Field passed to update_bdry, mask_n (comm_masks), and
+!    hex_inv and overl_areas (comm_nodes9, each time patches are added). The node coordinate is exchanged at
+!    initialisation only (comm_nodes3) and inherited by child patches. Not exchanged, so per copy: areas%part and any
+!    field that is never passed to update_bdry (e.g. diagnostics computed over (0,1) and used in place).
+!    Sums over all nodes count the pole once, in its owner (integrate_hex, apply_to_pole_one_patch).
+!    With a computational root level (ROOT_LEVEL == MIN_LEVEL) the root halo coordinates and geometry are read from
+!    the root file after the exchanges (read_root_halo, read_root_halo_geometry): the pole copies are identical at
+!    the root level only with a root file written by tools/j5_root from a build that has this rule.
+!    The five corner patches at a pole exist at a level together (complete_pole_rings in post_refine, pole_ring_required
+!    in the checkpoint save): the owner's stencil at the pole takes a node and an edge from each of the five.
 
 module comm_mpi_mod
 
@@ -43,8 +66,10 @@ module comm_mpi_mod
 
   use arch_mod,       only : abort_run, barrier, comm, MPI_IN, MPI_DP, MPI_SP, glo_id, n_process, owner, rank
   use comm_mod,       only : init_comm
+  use patch_mod,      only : PATCH_SIZE
+  use shared_mod,     only : NORTHWEST, SOUTHEAST, ZERO, max_level, min_level
   use dyn_arrays,     only : Int_Array, Float_Array, append, extend, init
-  use domain_mod,     only : Domain, Float_Field, grid
+  use domain_mod,     only : Domain, Float_Field, get_offs_Domain, grid, idx
   use domain_ops_mod, only : apply_onescale, apply_onescale__int, apply_to_pole, sub8
 
   use comm_mod,       only : coord_get, coord_set, get9, set9, sync_val, rot_direction, domain_load, &
@@ -54,6 +79,7 @@ module comm_mpi_mod
   implicit none
 
   private
+  public :: sync_pole_masks
   public :: cal_load_balance, check_alltoall_lengths, init_comm_mpi, init_comm_mpi_mod
   public :: get_timing, start_timing, stop_timing
   public :: comm_communication_mpi, comm_masks_mpi, comm_nodes3_mpi, comm_nodes9_mpi, comm_patch_conn_mpi
@@ -923,6 +949,58 @@ contains
          send_buf_i%elts, send_lengths, send_offsets, MPI_IN, &
          recv_buf_i%elts, recv_lengths, recv_offsets, MPI_IN, comm)
   end subroutine alltoall
+
+
+  subroutine sync_pole_masks
+    ! Gives the pole slot of all five Domains, at every level, the largest node mask that any of them holds there
+    ! (HALO RULES, rule 7).
+    ! A mask routine that pushes marks from a node to its neighbours relies on the owner of each neighbour seeing the
+    ! same source nodes in its own halo. The owner of a pole does not: over the pole its halo holds only the first
+    ! ring of the two opposite Domains, so a mark that one of them pushes onto the pole from further out never
+    ! reaches the owner, and the next mask exchange would replace it by the owner's smaller mask.
+    ! Call it after such a pass (mask_second_neighbours). One reduction for both poles and all levels, made by every
+    ! rank; the result does not depend on the Domain layout.
+    implicit none
+
+    integer :: m(2,min_level-1:max_level), m_glo(2,min_level-1:max_level)
+
+    m = ZERO
+    call pole_masks (.false.)
+    call MPI_Allreduce (m, m_glo, size (m), MPI_IN, MPI_MAX, comm)
+    call pole_masks (.true.)
+  contains
+    subroutine pole_masks (set)
+      ! Collects (set false) or sets (set true) mask_n at the pole slot of every local corner patch at a pole
+      logical, intent(in) :: set
+
+      integer :: c, d, i, id, k, l, p
+      integer :: offs(N_BDRY+1)
+      integer :: dims(2,N_BDRY+1)
+
+      do d = 1, size(grid)
+         do c = SOUTHEAST, NORTHWEST, 2
+            if (grid(d)%neigh(c) /= POLE) cycle
+            k = c/2 - 2
+            i = merge (PATCH_SIZE, 0, c == SOUTHEAST)
+
+            p = 1
+            do while (p > 0)
+               call get_offs_Domain (grid(d), p, offs, dims)
+               id = idx (i, PATCH_SIZE-i, offs, dims) + 1
+               l  = grid(d)%patch%elts(p+1)%level
+
+               if (set) then
+                  grid(d)%mask_n%elts(id) = m_glo(k,l)
+               else
+                  m(k,l) = max (m(k,l), grid(d)%mask_n%elts(id))
+               end if
+
+               p = grid(d)%patch%elts(p+1)%children(c-4)
+            end do
+         end do
+      end do
+    end subroutine pole_masks
+  end subroutine sync_pole_masks
 
 
   subroutine comm_masks_mpi (l)
