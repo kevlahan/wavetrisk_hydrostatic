@@ -317,7 +317,7 @@ contains
        write (6,'(a,i4,a,es10.4,/)') 'Saving checkpoint ', cp_idx, ' at time [day] = ', time / DAY
     end if
 
-    call dump_adapt_mpi (cp_idx, dt_taken)
+    call dump_adapt_mpi (cp_idx, dt_taken, prepare_load=.true.) ! restart loads it next
     call restart
 
   end subroutine write_checkpoint

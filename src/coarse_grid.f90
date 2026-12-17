@@ -18,7 +18,7 @@ module coarse_grid_mod
        N_SUB_DOM, N_SUB_DOM_PER_DIM, PATCH_LEVEL, nghb_pt, NONE, ORIGIN, &
        RT, DG, UP, LORT, UPLT, TRIAG, SOUTHWEST, level_end, level_start, min_level, grid_type, z_null, theta_grid, dx_avg
   
-  use arch_mod,       only : abort_run, barrier, loc_id, n_process, owner, rank
+  use arch_mod,       only : abort_run, loc_id, owner, rank
   use comm_mod,       only : get_coord, set_coord
   use comm_mpi_mod,   only : comm_nodes3_mpi, sum_real, sync_max_real
   use domain_mod,     only : Domain, get_offs_domain, grid, idx, idx2, root_below_len, root_below_triarea
@@ -49,7 +49,7 @@ contains
     
     implicit none
     
-    integer        :: d_glo, d_HR, d_sub, fid, loz, p, r
+    integer        :: d_glo, d_HR, d_sub, fid, loz, p
     integer        :: offs(N_BDRY+1)
     integer        :: dims(2,N_BDRY+1)
     character(999) :: filename
@@ -73,28 +73,21 @@ contains
        return
     end if
 
-    do r = 1, n_process
+    ! Every rank reads at once: the file is only read, so no turn-taking (one rank at a time between barriers) is needed
+    write (filename, '(a,a,a,i3.3)')  "grids/", trim (grid_type), "_WT_", ROOT_LEVEL
+    open (unit = fid, file = trim(filename), status = "old", form = "formatted", access = "stream", action = "read")
 
-       if (r /= rank+1) then ! read only if our turn, otherwise wait at barrier
-          call barrier
-          cycle 
-       end if
-
-       write (filename, '(a,a,a,i3.3)')  "grids/", trim (grid_type), "_WT_", ROOT_LEVEL
-       open (unit = fid, file = trim(filename), status = "old", form = "formatted", access = "stream", action = "read")
-
-       p = 1
-       do d_HR = 1, N_ICOSAH_LOZENGE
-          loz = dom_id_from_HR_id (d_HR)
-          do d_sub = 1, N_SUB_DOM
-             d_glo = loz * N_SUB_DOM + sub_dom_id_from_HR_sub_id (d_sub)
-             if (owner(d_glo+1) == rank) call get_offs_Domain (grid(loc_id(d_glo+1)+1), p, offs, dims)
-             
-             call coord_from_file (d_glo, PATCH_LEVEL, fid, offs, dims, [ 0, 0])
-          end do
+    p = 1
+    do d_HR = 1, N_ICOSAH_LOZENGE
+       loz = dom_id_from_HR_id (d_HR)
+       do d_sub = 1, N_SUB_DOM
+          d_glo = loz * N_SUB_DOM + sub_dom_id_from_HR_sub_id (d_sub)
+          if (owner(d_glo+1) == rank) call get_offs_Domain (grid(loc_id(d_glo+1)+1), p, offs, dims)
+          
+          call coord_from_file (d_glo, PATCH_LEVEL, fid, offs, dims, [ 0, 0])
        end do
-       close (fid)
     end do
+    close (fid)
 
     call update_geom_check_grid
 
@@ -167,7 +160,7 @@ contains
     integer, parameter :: VERSION = 4, NREC = 18, NB = PATCH_SIZE + 2*BDRY_THICKNESS, NBELOW = 35, NG4 = 47
     integer(8), parameter :: HEADER_BYTES = 24
 
-    integer        :: d, d_glo, e, fid, hdr(4), i, id, j, r, t
+    integer        :: d, d_glo, e, fid, hdr(4), i, id, j, t
     integer(8)     :: pos
     integer        :: offs(N_BDRY+1)
     integer        :: dims(2,N_BDRY+1)
@@ -185,104 +178,98 @@ contains
     end if
 
     fid = get_fid ()
-    do r = 1, n_process
-       if (r /= rank+1) then ! read only if our turn, otherwise wait at barrier
-          call barrier
-          cycle
-       end if
+    ! Every rank reads at once: the file is only read, so no turn-taking (one rank at a time between barriers) is needed
+    open (unit = fid, file = trim (filename), status = "old", form = "unformatted", access = "stream", action = "read")
+    read (fid) hdr, theta_file
+    ! theta must match bit for bit (compared as bits: -Werror=compare-reals rejects a real comparison)
+    if (any (hdr /= [VERSION, ROOT_LEVEL, N_GLO_DOMAIN, PATCH_SIZE]) .or. &
+         transfer (theta_file, 0_int64) /= transfer (theta_grid, 0_int64)) then
+       write (0,'(a)') "read_root_file: "//trim (filename)//" does not match this grid ... aborting"
+       call abort_run
+    end if
 
-       open (unit = fid, file = trim (filename), status = "old", form = "unformatted", access = "stream", action = "read")
-       read (fid) hdr, theta_file
-       ! theta must match bit for bit (compared as bits: -Werror=compare-reals rejects a real comparison)
-       if (any (hdr /= [VERSION, ROOT_LEVEL, N_GLO_DOMAIN, PATCH_SIZE]) .or. &
-            transfer (theta_file, 0_int64) /= transfer (theta_grid, 0_int64)) then
-          write (0,'(a)') "read_root_file: "//trim (filename)//" does not match this grid ... aborting"
-          call abort_run
+    do d_glo = 0, N_GLO_DOMAIN-1
+       if (owner(d_glo+1) /= rank) cycle
+       d = loc_id(d_glo+1) + 1
+       call get_offs_Domain (grid(d), 1, offs, dims)
+       if (part == 2) then
+          pos = 1 + HEADER_BYTES + 8_8 * NREC * N_GLO_DOMAIN * PATCH_SIZE**2 + 8_8 * 3 * N_GLO_DOMAIN * NB**2 &
+               + 8_8 * NBELOW * d_glo
+          read (fid, pos=pos) below
+          root_below_len(:,:,:,d)     = reshape (below(1:27),  [EDGE,3,3])
+          root_below_triarea(:,:,:,d) = reshape (below(28:35), [TRIAG,2,2])
        end if
-
-       do d_glo = 0, N_GLO_DOMAIN-1
-          if (owner(d_glo+1) /= rank) cycle
-          d = loc_id(d_glo+1) + 1
-          call get_offs_Domain (grid(d), 1, offs, dims)
-          if (part == 2) then
-             pos = 1 + HEADER_BYTES + 8_8 * NREC * N_GLO_DOMAIN * PATCH_SIZE**2 + 8_8 * 3 * N_GLO_DOMAIN * NB**2 &
-                  + 8_8 * NBELOW * d_glo
-             read (fid, pos=pos) below
-             root_below_len(:,:,:,d)     = reshape (below(1:27),  [EDGE,3,3])
-             root_below_triarea(:,:,:,d) = reshape (below(28:35), [TRIAG,2,2])
-          end if
-          if (part == 4) then
-             do j = -BDRY_THICKNESS, PATCH_SIZE+BDRY_THICKNESS-1
-                do i = -BDRY_THICKNESS, PATCH_SIZE+BDRY_THICKNESS-1
-                   visits(i,j) = count_storage (idx (i, j, offs, dims))
-                end do
+       if (part == 4) then
+          do j = -BDRY_THICKNESS, PATCH_SIZE+BDRY_THICKNESS-1
+             do i = -BDRY_THICKNESS, PATCH_SIZE+BDRY_THICKNESS-1
+                visits(i,j) = count_storage (idx (i, j, offs, dims))
              end do
-             do j = -BDRY_THICKNESS, PATCH_SIZE+BDRY_THICKNESS-1
-                do i = -BDRY_THICKNESS, PATCH_SIZE+BDRY_THICKNESS-1
-                   if (i >= 0 .and. i < PATCH_SIZE .and. j >= 0 .and. j < PATCH_SIZE) cycle
-                   if (visits(i,j) /= 1) cycle
-                   pos = 1 + HEADER_BYTES + 8_8 * NREC * N_GLO_DOMAIN * PATCH_SIZE**2 + 8_8 * 3 * N_GLO_DOMAIN * NB**2 &
-                        + 8_8 * NBELOW * N_GLO_DOMAIN &
-                        + 8_8 * NG4 * (int (d_glo, 8) * NB**2 + (j + BDRY_THICKNESS) * NB + i + BDRY_THICKNESS)
-                   read (fid, pos=pos) h
-                   id = idx (i, j, offs, dims)
-                   associate (dom => grid(d))
-                     do e = 0, EDGE-1
-                        dom%midpt%elts(EDGE*id+e+1)%x = h(1+3*e)
-                        dom%midpt%elts(EDGE*id+e+1)%y = h(2+3*e)
-                        dom%midpt%elts(EDGE*id+e+1)%z = h(3+3*e)
-                        dom%len%elts(EDGE*id+e+1)     = h(16+e)
-                        dom%pedlen%elts(EDGE*id+e+1)  = h(19+e)
-                     end do
-                     do t = 0, TRIAG-1
-                        dom%ccentre%elts(TRIAG*id+t+1)%x = h(10+3*t)
-                        dom%ccentre%elts(TRIAG*id+t+1)%y = h(11+3*t)
-                        dom%ccentre%elts(TRIAG*id+t+1)%z = h(12+3*t)
-                        dom%triarea%elts(TRIAG*id+t+1)   = h(22+t)
-                        dom%coriolis%elts(TRIAG*id+t+1)  = h(24+t)
-                     end do
-                     dom%areas%elts(id+1)%part          = h(26:31)
-                     dom%areas%elts(id+1)%hex_inv       = h(32)
-                     dom%overl_areas%elts(id+1)%a       = h(33:36)
-                     dom%overl_areas%elts(id+1)%split   = h(37:38)
-                     dom%I_u_wgt%elts(id+1)%enc         = h(39:47)
-                   end associate
-                end do
+          end do
+          do j = -BDRY_THICKNESS, PATCH_SIZE+BDRY_THICKNESS-1
+             do i = -BDRY_THICKNESS, PATCH_SIZE+BDRY_THICKNESS-1
+                if (i >= 0 .and. i < PATCH_SIZE .and. j >= 0 .and. j < PATCH_SIZE) cycle
+                if (visits(i,j) /= 1) cycle
+                pos = 1 + HEADER_BYTES + 8_8 * NREC * N_GLO_DOMAIN * PATCH_SIZE**2 + 8_8 * 3 * N_GLO_DOMAIN * NB**2 &
+                     + 8_8 * NBELOW * N_GLO_DOMAIN &
+                     + 8_8 * NG4 * (int (d_glo, 8) * NB**2 + (j + BDRY_THICKNESS) * NB + i + BDRY_THICKNESS)
+                read (fid, pos=pos) h
+                id = idx (i, j, offs, dims)
+                associate (dom => grid(d))
+                  do e = 0, EDGE-1
+                     dom%midpt%elts(EDGE*id+e+1)%x = h(1+3*e)
+                     dom%midpt%elts(EDGE*id+e+1)%y = h(2+3*e)
+                     dom%midpt%elts(EDGE*id+e+1)%z = h(3+3*e)
+                     dom%len%elts(EDGE*id+e+1)     = h(16+e)
+                     dom%pedlen%elts(EDGE*id+e+1)  = h(19+e)
+                  end do
+                  do t = 0, TRIAG-1
+                     dom%ccentre%elts(TRIAG*id+t+1)%x = h(10+3*t)
+                     dom%ccentre%elts(TRIAG*id+t+1)%y = h(11+3*t)
+                     dom%ccentre%elts(TRIAG*id+t+1)%z = h(12+3*t)
+                     dom%triarea%elts(TRIAG*id+t+1)   = h(22+t)
+                     dom%coriolis%elts(TRIAG*id+t+1)  = h(24+t)
+                  end do
+                  dom%areas%elts(id+1)%part          = h(26:31)
+                  dom%areas%elts(id+1)%hex_inv       = h(32)
+                  dom%overl_areas%elts(id+1)%a       = h(33:36)
+                  dom%overl_areas%elts(id+1)%split   = h(37:38)
+                  dom%I_u_wgt%elts(id+1)%enc         = h(39:47)
+                end associate
              end do
-          else if (part == 3) then
-             do j = -BDRY_THICKNESS, PATCH_SIZE+BDRY_THICKNESS-1
-                do i = -BDRY_THICKNESS, PATCH_SIZE+BDRY_THICKNESS-1
-                   if (i >= 0 .and. i < PATCH_SIZE .and. j >= 0 .and. j < PATCH_SIZE) cycle
-                   pos = 1 + HEADER_BYTES + 8_8 * NREC * N_GLO_DOMAIN * PATCH_SIZE**2 &
-                        + 8_8 * 3 * (int (d_glo, 8) * NB**2 + (j + BDRY_THICKNESS) * NB + i + BDRY_THICKNESS)
-                   read (fid, pos=pos) rec(1:3)
-                   id = idx (i, j, offs, dims) + 1
+          end do
+       else if (part == 3) then
+          do j = -BDRY_THICKNESS, PATCH_SIZE+BDRY_THICKNESS-1
+             do i = -BDRY_THICKNESS, PATCH_SIZE+BDRY_THICKNESS-1
+                if (i >= 0 .and. i < PATCH_SIZE .and. j >= 0 .and. j < PATCH_SIZE) cycle
+                pos = 1 + HEADER_BYTES + 8_8 * NREC * N_GLO_DOMAIN * PATCH_SIZE**2 &
+                     + 8_8 * 3 * (int (d_glo, 8) * NB**2 + (j + BDRY_THICKNESS) * NB + i + BDRY_THICKNESS)
+                read (fid, pos=pos) rec(1:3)
+                id = idx (i, j, offs, dims) + 1
+                grid(d)%node%elts(id)%x = rec(1)
+                grid(d)%node%elts(id)%y = rec(2)
+                grid(d)%node%elts(id)%z = rec(3)
+             end do
+          end do
+       else
+          do j = 0, PATCH_SIZE-1
+             do i = 0, PATCH_SIZE-1
+                pos = 1 + HEADER_BYTES + 8_8 * NREC * (int (d_glo, 8) * PATCH_SIZE**2 + j * PATCH_SIZE + i)
+                read (fid, pos=pos) rec
+                id = idx (i, j, offs, dims) + 1
+                if (part == 2) then
+                   grid(d)%overl_areas%elts(id)%a     = rec(4:7)
+                   grid(d)%overl_areas%elts(id)%split = rec(8:9)
+                   grid(d)%I_u_wgt%elts(id)%enc       = rec(10:18)
+                else
                    grid(d)%node%elts(id)%x = rec(1)
                    grid(d)%node%elts(id)%y = rec(2)
                    grid(d)%node%elts(id)%z = rec(3)
-                end do
+                end if
              end do
-          else
-             do j = 0, PATCH_SIZE-1
-                do i = 0, PATCH_SIZE-1
-                   pos = 1 + HEADER_BYTES + 8_8 * NREC * (int (d_glo, 8) * PATCH_SIZE**2 + j * PATCH_SIZE + i)
-                   read (fid, pos=pos) rec
-                   id = idx (i, j, offs, dims) + 1
-                   if (part == 2) then
-                      grid(d)%overl_areas%elts(id)%a     = rec(4:7)
-                      grid(d)%overl_areas%elts(id)%split = rec(8:9)
-                      grid(d)%I_u_wgt%elts(id)%enc       = rec(10:18)
-                   else
-                      grid(d)%node%elts(id)%x = rec(1)
-                      grid(d)%node%elts(id)%y = rec(2)
-                      grid(d)%node%elts(id)%z = rec(3)
-                   end if
-                end do
-             end do
-          end if
-       end do
-       close (fid)
+          end do
+       end if
     end do
+    close (fid)
   contains
     integer function count_storage (id0)
       ! Number of positions of the root patch and its halo whose storage is node id0

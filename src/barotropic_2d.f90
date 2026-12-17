@@ -90,9 +90,9 @@ contains
     
     integer :: d, j, k, l
 
-    ! Layers only: q is declared 1:zlevels. The free surface the loop reads is sol's, exchanged by the 830 call
-    call update_bdry (q(S_MASS,1:zlevels),   NONE, 930)
-    call update_bdry (q(S_TEMP,1:zlevels),   NONE, 931)
+    ! Layers only: q is declared 1:zlevels. The loop reads q's mass and buoyancy pointwise (total_height and the
+    ! correction at the same node), so q is not exchanged: its halo values are not its owners' until the next exchange
+    ! (WT_after_step's, in free_surface_update). The free surface it reads is sol's, exchanged by the 830 call
 
     ! The loop below reads sol's free surface in the halo (st, en = 0, 1), whether or not q is sol
     call update_bdry (sol(S_MASS,zlevels+1), NONE, 830)
@@ -249,7 +249,7 @@ contains
 
     call update_bdry (q, l, 933)
 
-    val = q; call zero_float_field (val, AT_NODE)
+    val = q ! every node of level l is set below (complete_elliptic_lo, no mask); no other level of the result is read
 
     ! Calculate external pressure gradient flux
     do d = 1, size(grid)
@@ -273,8 +273,7 @@ contains
        end do
        nullify (dscalar, h_flux)
     end do
-    Laplacian_scalar(S_MASS)%bdry_uptodate = .false.
-    call update_bdry (Laplacian_scalar(S_MASS), l, 935)
+    Laplacian_scalar(S_MASS)%bdry_uptodate = .false. ! read pointwise below: not exchanged
 
     ! Form complete linear operator
     lo_q => q; call point_to (lo_val, val)

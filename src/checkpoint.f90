@@ -85,10 +85,13 @@ module checkpoint_mod
 contains
 
 
-  subroutine dump_adapt_mpi (id, dt_taken)
+  subroutine dump_adapt_mpi (id, dt_taken, prepare_load)
     ! Serialize local domains and stream their buffers to one filesystem writer.
     ! Verify the compressed archive against the directory and the original
     ! rank-local buffers before atomically publishing it on the same filesystem.
+    ! With prepare_load, for a caller that loads this checkpoint next (write_checkpoint's restart), the verified
+    ! uncompressed file (the archive decompressed, checked byte by byte) is kept as the file load_adapt_mpi reads and
+    ! deletes, instead of being deleted here and decompressed again by the load.
     !
     ! NOTE: Checkpoint generation modifies the adaptive grid structure
     ! by deleting patches that are not required in the adjacent zone.
@@ -97,11 +100,13 @@ contains
 
     integer,  intent(in) :: id
     real(dp), intent(in) :: dt_taken ! size of the step taken before the save (0 before the first step)
+    logical,  intent(in), optional :: prepare_load
 
     integer :: d, k, v
     integer :: fid
     integer :: ierr
     character(:), allocatable :: stage
+    logical                   :: keep_stage
 
     integer(int64) :: p0, p1
     integer(int64) :: rank_bytes
@@ -326,8 +331,19 @@ contains
 
 
     call temporary_file(filename, stage)
-    call publish_checkpoint(filename, stage, buf, rank_disp)
+    keep_stage = .false.
+    if (present(prepare_load)) keep_stage = prepare_load
+    call publish_checkpoint(filename, stage, buf, rank_disp, keep_stage)
     loaded_version = CP_VERSION
+    if (keep_stage) then
+       if (allocated(prepared_file)) then ! a file prepared for another load: not read now
+          if (cp_temporary_bin .and. rank == 0) call delete_file(prepared_file)
+          deallocate(prepared_file)
+       end if
+       prepared_file    = stage
+       prepared_id      = id
+       cp_temporary_bin = .true.
+    end if
 
     deallocate(buf)
 
@@ -646,10 +662,12 @@ contains
     close(unit,status='delete')
   end subroutine delete_file
 
-  subroutine publish_checkpoint(filename,stage,buf,disp)
+  subroutine publish_checkpoint(filename,stage,buf,disp,keep_stage)
+    ! keep_stage: leave the verified uncompressed file (stage) in place for the load that follows
     character(*), intent(in) :: filename, stage
     integer(int8), intent(in) :: buf(:)
     integer(int64), intent(in) :: disp
+    logical, intent(in) :: keep_stage
     integer, parameter :: chunk = 1048576
     integer(int8), allocatable :: scratch(:)
     integer(int64) :: header(3), offsets(N_GLO_DOMAIN), sizes(N_GLO_DOMAIN), bytes
@@ -673,7 +691,9 @@ contains
           end do
        end do
        close(unit)
-       call run_zstd('-1 -o '//shell_path(stage//'.zst')//' -- '//shell_path(stage))
+       ! -T4: zstd's output does not depend on its thread count (checked for v1.5.5 on bb and v1.5.7: same archive bytes
+       ! for -T0, -T1, -T4 and the default), so threads only shorten the time all other ranks wait here
+       call run_zstd('-1 -T4 -o '//shell_path(stage//'.zst')//' -- '//shell_path(stage))
        call run_zstd('-df -o '//shell_path(stage)//' -- '//shell_path(stage//'.zst'))
     else
        bytes=size(buf,kind=int64)
@@ -714,7 +734,7 @@ contains
     if (rank==0) then
        call rename(stage//'.zst',filename//'.zst',rc)
        if (rc/=0) error stop 'cannot publish verified checkpoint'
-       call delete_file(stage)
+       if (.not. keep_stage) call delete_file(stage)
     end if
     call MPI_Barrier(comm)
   end subroutine publish_checkpoint

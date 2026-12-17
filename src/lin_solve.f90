@@ -1,11 +1,19 @@
 module lin_solve_mod
   ! Module providing two adaptive multi-grid linear equation solvers: Full Multigrid and Scheduled Relaxation Jacobi
+  !
+  ! Halo exchanges (HALO RULES in comm_mpi). Only the operator Lu and the transfers between scales (restrict, prolong,
+  ! prol_fun) read halo values, and each exchanges what it reads: Lu its argument and the flux it computes, the
+  ! transforms their operands. Everything else here is pointwise on the (0,1) range (lc, the Jacobi update, residual)
+  ! or a sum over the nodes each Domain owns (l2 and the dot products: the (0,0) range and the pole in the Domain that
+  ! owns it, which computes the pole itself in every (0,1) pass). None of these reads a halo value, so their operands
+  ! are not exchanged and their results are only marked stale: the halo values of a pointwise result are not its
+  ! owner's until the next exchange of that field, which every reader of its halo makes first.
   use kind_mod,   only : dp
   use shared_mod, only : ADJZONE, AT_NODE, Coord, EDGE, eps, level_start, level_end, log_iter, &
        MATH_PI, N_BDRY, NONE, RT, DG, UP, S_MASS, S_TEMP, z_null
 
   use arch_mod,       only : rank
-  use comm_mpi_mod,   only : update_bdry, XSUM_LIMBS, xsum_add, xsum_global
+  use comm_mpi_mod,   only : update_bdry, XSUM_LIMBS, xsum_add, xsum_global, xsum_global_n
   use geom_mod,       only : geodesic, sph2cart
   use domain_mod,     only : Domain, Float_Field, grid, h_flux, horiz_flux, idx, scalar, wav_coeff
   use domain_ops_mod, only : apply_no_bdry_to_patch, apply_onescale_to_patch
@@ -39,9 +47,10 @@ module lin_solve_mod
   real(dp), parameter :: k2            = 1.8_dp
 
   integer(8)                      :: xsum(0:XSUM_LIMBS) ! exact accumulator of l2 and dot_product_ff
+  integer(8)                      :: xsum2(0:XSUM_LIMBS,2) ! the two accumulators of dot_products2 and l2_dot
   real(dp)                        :: s_test
   real(dp), pointer               :: mu1, mu2
-  real(dp), dimension(:), pointer :: scalar1, scalar2
+  real(dp), dimension(:), pointer :: scalar1, scalar2, scalar3, scalar4
 
   ! Operands of cal_jacobi and cal_res, set before each traversal. Module procedures that read
   ! them need no trampolines, which would fail on a non-executable stack.
@@ -92,9 +101,6 @@ contains
          type(Float_Field), target :: Lu_diag
        end function Lu_diag
     end interface
-
-    call update_bdry (f, NONE, 942)
-    if (log_iter) call update_bdry (u, NONE, 943)
 
     res = u; call zero_float_field (res, AT_NODE)
     call zero_float_field (wav_coeff(S_MASS,1), AT_NODE)
@@ -147,10 +153,7 @@ contains
       type(Float_Field) :: corr, rhs
 
       ! Initialize
-      corr = u
-      do j = level_start, l
-         call zero_float_field (corr, AT_NODE, level_start, l)
-      end do
+      corr = u; call zero_float_field (corr, AT_NODE, level_start, l)
 
       ! Down V-cycle. The sweep overwrites res(j) with the residual left after pre-smoothing (restricted to j-1 as
       ! the coarser level's right-hand side): keep each level's own right-hand side in rhs for its post-smoothing
@@ -215,9 +218,6 @@ contains
          type(Float_Field), target :: Lu_diag
        end function Lu_diag
     end interface
-
-    call update_bdry (f, NONE, 944)
-    if (log_iter) call update_bdry (u, NONE, 945)
 
     call zero_float_field (wav_coeff(S_MASS,1), AT_NODE)
     call init_diag_cache
@@ -351,8 +351,6 @@ contains
        end function Lu_diag
     end interface
 
-    call update_bdry (f, l, 946)
-
     do iter = 1, iter_max
        call Jacobi_iteration (u, f, jac_wgt, Lu, Lu_diag, l)
     end do
@@ -389,9 +387,9 @@ contains
        end function Lu_diag
     end interface
 
-    Au = Lu (u, l); call update_bdry (Au, l, 947)
+    Au = Lu (u, l)
     if (.not. diag_cached(l)) then
-       diag_cache(l) = Lu_diag (u, l); call update_bdry (diag_cache(l), l, 948)
+       diag_cache(l) = Lu_diag (u, l)
        diag_cached(l) = .true.
     end if
 
@@ -440,6 +438,7 @@ contains
 
     integer           :: iter
     real(dp)          :: alph, b, err, omga, rho, rho_old
+    real(dp)          :: sums(2)
     type(Float_Field) :: Ap, As, corr, res, res0, p, s
 
     interface
@@ -452,21 +451,18 @@ contains
        end function Lu
     end interface
 
-    call update_bdry (f, l, 949)
-    call update_bdry (u, l, 950)
-
     res  = u; call zero_float_field (res,  AT_NODE, lmin_in=level_start)
     corr = u; call zero_float_field (corr, AT_NODE, lmin_in=level_start)
 
     ! Initialize float fields
-    call residual (f, u, Lu, l, res); call update_bdry (res, l, 954)
-    
-    ! Every operand of dot_product_ff below has current boundaries: res0, p and s are copies of the
-    ! exchanged residual, lc exchanges its result, and Ap and As are exchanged after each application of Lu
+    call residual (f, u, Lu, l, res)
+
+    ! The sums below read no halo value (see the head of this module); the two reductions of an iteration that need
+    ! the same operands are made together (dot_products2, l2_dot), with the same exact sums as one at a time
     res0 = res
     p    = res0
     s    = res0
-    Ap   = Lu (p, l); call update_bdry (Ap, l, 951)
+    Ap   = Lu (p, l)
     As   = Ap
 
     rho  = dot_product_ff (res0, res, l)
@@ -476,26 +472,28 @@ contains
        alph = rho / dot_product_ff (Ap, res0, l)
 
        call lc (s, 1.0_dp, res, -alph, Ap, l)
-       As = Lu (s, l); call update_bdry (As, l, 952)
+       As = Lu (s, l)
 
-       omga = dot_product_ff (As, s, l) / dot_product_ff (As, As, l)
+       call dot_products2 (As, s, As, As, l, sums)
+       omga = sums(1) / sums(2) ! (As, s) / (As, As)
 
        call lc (corr, alph, p, omga, s, l)
        call lc (u, 1.0_dp, u, 1.0_dp, corr, l)
 
        call lc (res, 1.0_dp, s, -omga, As, l)
 
-       err = l2 (res, l) / nrm_f
+       call l2_dot (res, res0, res, l, sums)
+       err = sqrt (sums(1)) / nrm_f ! l2 (res, l) / nrm_f
        if (err <= tol_bicgstab) exit
 
        rho_old = rho
-       rho = dot_product_ff (res0, res, l)
+       rho = sums(2) ! (res0, res)
        
        b = (alph/omga) * (rho/rho_old)
 
        call lc (corr, 1.0_dp, p, -omga, Ap,   l)
        call lc (p,    1.0_dp, res,   b, corr, l)
-       Ap = Lu (p, l); call update_bdry (Ap, l, 953)
+       Ap = Lu (p, l)
     end do
 
     if (present(err_out))  err_out  = err
@@ -548,7 +546,7 @@ contains
   function dot_product_ff (s1, s2, l) result(val)
     ! Calculates dot product of s1 and s2 at scale l
     ! (exact sum over the nodes, each counted once, the poles in their owner only: independent of the Domain layout)
-    ! (the boundaries of s1 and s2 at scale l must be current: they are not exchanged here)
+    ! (reads no halo value: the (0,0) range and the pole in its owner)
     implicit none
     integer,                   intent(in)    :: l
     type(Float_Field), target, intent(inout) :: s1, s2
@@ -586,6 +584,82 @@ contains
     call xsum_add (xsum, scalar1(id) * scalar2(id))
   end subroutine cal_dotproduct
 
+
+  subroutine dot_products2 (s1, s2, s3, s4, l, vals)
+    ! vals = [dot_product_ff (s1, s2, l), dot_product_ff (s3, s4, l)], bit for bit, in one global reduction
+    implicit none
+    integer,                   intent(in)  :: l
+    type(Float_Field), target, intent(in)  :: s1, s2, s3, s4
+    real(dp),                  intent(out) :: vals(2)
+
+    integer :: d, j
+
+    xsum2 = 0_8
+    do d = 1, size(grid)
+       scalar1 => s1%data(d)%elts; scalar2 => s2%data(d)%elts
+       scalar3 => s3%data(d)%elts; scalar4 => s4%data(d)%elts
+       do j = 1, grid(d)%lev(l)%length
+          call apply_no_bdry_to_patch (cal_dotproduct2, grid(d), grid(d)%lev(l)%elts(j), z_null)
+       end do
+       nullify (scalar1, scalar2, scalar3, scalar4)
+    end do
+    call xsum_global_n (2, xsum2, vals)
+  end subroutine dot_products2
+
+
+  subroutine cal_dotproduct2 (dom, i, j, zlev, offs, dims)
+    implicit none
+    type(Domain), intent(inout) :: dom
+    integer,      intent(in)    :: i, j, zlev
+    integer,      intent(in)    :: offs(N_BDRY+1)
+    integer,      intent(in)    :: dims(2,N_BDRY+1)
+
+    integer :: id
+
+    id = idx (i, j, offs, dims) + 1
+
+    call xsum_add (xsum2(:,1), scalar1(id) * scalar2(id))
+    call xsum_add (xsum2(:,2), scalar3(id) * scalar4(id))
+  end subroutine cal_dotproduct2
+
+
+  subroutine l2_dot (s, s1, s2, l, vals)
+    ! vals = [l2 (s, l)**2 before the square root, dot_product_ff (s1, s2, l)], bit for bit, in one global reduction
+    ! (the sum of squares over the adjacent zone, as l2; the dot product over all nodes, as dot_product_ff)
+    implicit none
+    integer,                   intent(in)  :: l
+    type(Float_Field), target, intent(in)  :: s, s1, s2
+    real(dp),                  intent(out) :: vals(2)
+
+    integer :: d, j
+
+    xsum2 = 0_8
+    do d = 1, size(grid)
+       scalar => s%data(d)%elts; scalar1 => s1%data(d)%elts; scalar2 => s2%data(d)%elts
+       do j = 1, grid(d)%lev(l)%length
+          call apply_no_bdry_to_patch (cal_l2_dot, grid(d), grid(d)%lev(l)%elts(j), z_null)
+       end do
+       nullify (scalar, scalar1, scalar2)
+    end do
+    call xsum_global_n (2, xsum2, vals)
+  end subroutine l2_dot
+
+
+  subroutine cal_l2_dot (dom, i, j, zlev, offs, dims)
+    implicit none
+    type(Domain), intent(inout) :: dom
+    integer,      intent(in)    :: i, j, zlev
+    integer,      intent(in)    :: offs(N_BDRY+1)
+    integer,      intent(in)    :: dims(2,N_BDRY+1)
+
+    integer :: id
+
+    id = idx (i, j, offs, dims) + 1
+
+    if (dom%mask_n%elts(id) >= ADJZONE) call xsum_add (xsum2(:,1), scalar(id)**2)
+    call xsum_add (xsum2(:,2), scalar1(id) * scalar2(id))
+  end subroutine cal_l2_dot
+
   
   subroutine lc (s, a1, s1, a2, s2, l)
     ! Calculates linear combination of scalars s = a1*s1 + a2*s2 at scale l
@@ -611,8 +685,7 @@ contains
        end do
        nullify (scalar, scalar1, scalar2, mu1, mu2)
     end do
-    s%bdry_uptodate = .false.
-    call update_bdry (s, l, 956)
+    s%bdry_uptodate = .false. ! pointwise: not exchanged (see the head of this module)
   end subroutine lc
 
   
@@ -655,9 +728,7 @@ contains
        end function Lu
     end interface
 
-    call update_bdry (f, l, 957)
-
-    Au = Lu (u, l); call update_bdry (Au, l, 958)
+    Au = Lu (u, l)
 
     call point_to (Au_cur, Au); f_cur => f; res_cur => res
     do d = 1, size(grid)

@@ -107,7 +107,7 @@ FFLAGS += -O2 -g \
               -Wextra \
               -Wline-truncation \
               -Wno-unused-dummy-argument \
-              -Wno-trampolines \
+              -Wtrampolines \
               -fbacktrace \
               -march=native \
               -ffp-contract=off
@@ -129,7 +129,7 @@ $(error Unknown DEBUG='$(DEBUG)'; use false, asan, or check)
 endif
 
 # Force a non-executable stack on Linux. gfortran (13) passes an internal procedure through a trampoline on the stack
-# at -O0, which then faults: pass module procedures instead. The -O0 builds above warn about trampolines (check: error)
+# at -O0, which then faults: pass module procedures instead. Every build warns about trampolines (check: error)
 ifeq ($(UNAME_S),Linux)
 LDFLAGS += -Wl,-z,noexecstack
 endif
