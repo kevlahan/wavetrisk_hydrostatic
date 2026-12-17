@@ -11,6 +11,7 @@ module coarse_grid_mod
   ! the linf error is smaller for the Heikes and Randall scheme.
 
   use kind_mod,   only : dp
+  use iso_fortran_env, only : int64
   use shared_mod, only : ROOT_LEVEL, N_GLO_DOMAIN
   use patch_mod,  only : PATCH_SIZE
   use shared_mod, only : BDRY_THICKNESS, Coord, DOMAIN_LEVEL, EDGE, N_BDRY, N_ICOSAH_LOZENGE, &
@@ -192,7 +193,9 @@ contains
 
        open (unit = fid, file = trim (filename), status = "old", form = "unformatted", access = "stream", action = "read")
        read (fid) hdr, theta_file
-       if (any (hdr /= [VERSION, ROOT_LEVEL, N_GLO_DOMAIN, PATCH_SIZE]) .or. theta_file /= theta_grid) then
+       ! theta must match bit for bit (compared as bits: -Werror=compare-reals rejects a real comparison)
+       if (any (hdr /= [VERSION, ROOT_LEVEL, N_GLO_DOMAIN, PATCH_SIZE]) .or. &
+            transfer (theta_file, 0_int64) /= transfer (theta_grid, 0_int64)) then
           write (0,'(a)') "read_root_file: "//trim (filename)//" does not match this grid ... aborting"
           call abort_run
        end if
