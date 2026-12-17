@@ -13,7 +13,6 @@ module io_vtk_mod
   use comm_mpi_mod,       only : gather_int, gather_vec, sum_int, update_bdry
   use domain_ops_mod,     only : apply_bdry,  apply_d, apply_no_bdry, apply_onescale_to_patch, apply_to_penta_d
   use diagnostics_mod,    only : cal_div, cal_surf_press, cal_vort, integrate_pressure_up, post_vort
-  use geom_mod,           only : min_dist
   use integrate_mod,      only : active_level, pre_levelout, post_levelout, save_tri
   use ops_mod,            only : step1
   use multi_level_mod,    only : cpt_or_restr_flux
@@ -34,6 +33,18 @@ module io_vtk_mod
   real(sp),          allocatable         :: cell_data(:), vert_coord_unique(:)
   type(coord),       allocatable         :: points_loc(:)
   type(Float_Field), allocatable, target :: vel_vert(:) ! vertical velocity
+
+  ! The local arrays above grow by doubling (grow); the counts say how much of each is filled: vertex coordinates
+  ! ncoord_unique_loc, points_loc nvertex_unique_loc, cell data nvar*ncell_loc, cell vertex indices nvert*ncell_loc.
+
+  ! Vertex search in unique_tri_cells: the vertices found so far (points_loc) are bucketed in cubes of side vcell,
+  ! twice the distance within which two vertices are the same, so a vertex's matches lie in the 27 cubes around it.
+  ! The cubes are kept in a hash table with linear probing.
+  integer                 :: nslot, nslot_used
+  integer,    allocatable :: slot_head(:)  ! (0:nslot-1) first vertex in the slot's cube, 0 if the slot is empty
+  integer,    allocatable :: vert_next(:)  ! next vertex in the same cube, 0 at the end of the list
+  integer(8), allocatable :: slot_key(:,:) ! (3, 0:nslot-1) the slot's cube
+  real(dp)                :: vcell, vert_tol
 
 
 contains
@@ -394,6 +405,12 @@ contains
     allocate (cell_data_loc(0), cell_vert_index_loc(0), points_loc(0), vert_coord_unique_loc(0))
     ncoord_unique_loc = 0; nvertex_unique_loc = 0; ncell_loc = 0
 
+    vert_tol = dx_avg(max_level)/4 ! vertices closer than this are the same
+    vcell    = 2*vert_tol
+    nslot    = 1024; nslot_used = 0
+    allocate (slot_head(0:nslot-1), slot_key(3,0:nslot-1), vert_next(0))
+    slot_head = 0
+
     select case (type)
     case ("tri")
        nvert = 3
@@ -426,7 +443,145 @@ contains
     end if
 
     deallocate (cell_data_loc, cell_vert_index_loc, points_loc, vert_coord_unique_loc)
+    deallocate (slot_head, slot_key, vert_next)
   end subroutine find_vertices
+
+
+  integer function near_vertex (p) result(imin)
+    ! The vertex already found (index in points_loc) that the vertex p duplicates, 0 if none: the nearest within
+    ! vert_tol, the lowest index among equally near ones, as a search over all of points_loc would choose
+    implicit none
+    type(coord), intent(in) :: p
+
+    integer    :: a, b, c, iv, s
+    integer(8) :: key(3), cube(3)
+    real(dp)   :: dmin, dist
+
+    cube = cube_of (p)
+    dmin = huge (1.0_dp)
+    imin = 0
+    do a = -1, 1
+       do b = -1, 1
+          do c = -1, 1
+             key = cube + [a, b, c]
+             s = find_slot (key)
+             iv = slot_head(s)
+             do while (iv /= 0)
+                dist = sqrt ((p%x - points_loc(iv)%x)**2 + (p%y - points_loc(iv)%y)**2 + (p%z - points_loc(iv)%z)**2)
+                if (dist < dmin .or. (dist <= dmin .and. iv < imin)) then ! equally near: the lower index
+                   dmin = dist
+                   imin = iv
+                end if
+                iv = vert_next(iv)
+             end do
+          end do
+       end do
+    end do
+    if (dmin > vert_tol) imin = 0
+  end function near_vertex
+
+
+  subroutine add_vertex (iv)
+    ! Puts vertex iv of points_loc in its cube; doubles the hash table when it is half full
+    implicit none
+    integer, intent(in) :: iv
+
+    integer :: j
+
+    call insert (iv)
+    if (2*nslot_used > nslot) then
+       deallocate (slot_head, slot_key)
+       nslot = 2*nslot; nslot_used = 0
+       allocate (slot_head(0:nslot-1), slot_key(3,0:nslot-1))
+       slot_head = 0
+       do j = 1, iv
+          call insert (j)
+       end do
+    end if
+  contains
+    subroutine insert (j)
+      implicit none
+      integer, intent(in) :: j
+
+      integer    :: s
+      integer(8) :: key(3)
+
+      call grow_int (vert_next, j)
+      key = cube_of (points_loc(j))
+      s = find_slot (key)
+      if (slot_head(s) == 0) then
+         slot_key(:,s) = key
+         nslot_used = nslot_used + 1
+      end if
+      vert_next(j) = slot_head(s)
+      slot_head(s) = j
+    end subroutine insert
+  end subroutine add_vertex
+
+
+  function cube_of (p) result(key)
+    implicit none
+    type(coord), intent(in) :: p
+    integer(8)              :: key(3)
+
+    key = [floor (p%x/vcell, 8), floor (p%y/vcell, 8), floor (p%z/vcell, 8)]
+  end function cube_of
+
+
+  integer function find_slot (key) result(s)
+    ! The slot holding cube key, or the empty slot where it would go
+    implicit none
+    integer(8), intent(in) :: key(3)
+
+    s = int (modulo (key(1)*73856093_8 + key(2)*19349663_8 + key(3)*83492791_8, int (nslot, 8)))
+    do while (slot_head(s) /= 0)
+       if (all (slot_key(:,s) == key)) return
+       s = modulo (s + 1, nslot)
+    end do
+  end function find_slot
+
+
+  subroutine grow_sp (a, n)
+    ! Makes a hold at least n elements, keeping its contents
+    implicit none
+    real(sp), allocatable, intent(inout) :: a(:)
+    integer,               intent(in)    :: n
+
+    real(sp), allocatable :: b(:)
+
+    if (size (a) >= n) return
+    allocate (b(max (2*size (a), n, 1024)))
+    b(1:size (a)) = a
+    call move_alloc (b, a)
+  end subroutine grow_sp
+
+
+  subroutine grow_int (a, n)
+    implicit none
+    integer(4), allocatable, intent(inout) :: a(:)
+    integer,                 intent(in)    :: n
+
+    integer(4), allocatable :: b(:)
+
+    if (size (a) >= n) return
+    allocate (b(max (2*size (a), n, 1024)))
+    b(1:size (a)) = a
+    call move_alloc (b, a)
+  end subroutine grow_int
+
+
+  subroutine grow_coord (a, n)
+    implicit none
+    type(coord), allocatable, intent(inout) :: a(:)
+    integer,                  intent(in)    :: n
+
+    type(coord), allocatable :: b(:)
+
+    if (size (a) >= n) return
+    allocate (b(max (2*size (a), n, 1024)))
+    b(1:size (a)) = a
+    call move_alloc (b, a)
+  end subroutine grow_coord
 
 
   subroutine unique_tri_cells (dom, i, j, zlev, offs, dims)
@@ -442,7 +597,6 @@ contains
     integer    :: d, id, imin, ivert, t
     integer    :: idE, idN, idNE
     integer(4) :: new_vert_index(nvert)
-    real(dp)   :: dmin
 
     type(coord) :: p
     type(coord) :: vertex(LORT:UPLT,TRI_VERT)
@@ -464,14 +618,18 @@ contains
 
           do ivert = 1, TRI_VERT
              p = vertex(t,ivert)
-             call min_dist (p, points_loc, dmin, imin)
+             imin = near_vertex (p)
 
-             if (dmin > dx_avg(max_level)/4) then                     ! add vertex if is not already present
+             if (imin == 0) then                                      ! add vertex if is not already present
                 nvertex_unique_loc = nvertex_unique_loc + 1
                 ncoord_unique_loc  = ncoord_unique_loc  + 3
 
-                points_loc = [points_loc, p]
-                vert_coord_unique_loc = [vert_coord_unique_loc, real(p%x,kind=sp), real(p%y,kind=sp), real(p%z,kind=sp)]
+                call grow_coord (points_loc, nvertex_unique_loc)
+                points_loc(nvertex_unique_loc) = p
+                call add_vertex (nvertex_unique_loc)
+                call grow_sp (vert_coord_unique_loc, ncoord_unique_loc)
+                vert_coord_unique_loc(ncoord_unique_loc-2:ncoord_unique_loc) = &
+                     [real(p%x,kind=sp), real(p%y,kind=sp), real(p%z,kind=sp)]
 
                 new_vert_index(ivert) = nvertex_unique_loc - 1        ! index of new vertex
              else                       
@@ -485,8 +643,10 @@ contains
              call compute_data_surf
           end if
 
-          cell_vert_index_loc = [cell_vert_index_loc, new_vert_index] ! add to cell vertices array
-          cell_data_loc       = [cell_data_loc,                 outv] ! add to cell data array
+          call grow_int (cell_vert_index_loc, nvert*ncell_loc)        ! add to cell vertices array
+          cell_vert_index_loc(nvert*(ncell_loc-1)+1:nvert*ncell_loc) = new_vert_index
+          call grow_sp (cell_data_loc, nvar*ncell_loc)                ! add to cell data array
+          cell_data_loc(nvar*(ncell_loc-1)+1:nvar*ncell_loc) = outv
        end if
     end do
 
@@ -638,13 +798,15 @@ contains
             dom%ccentre%elts(TRIAG*idW +LORT+1), dom%ccentre%elts(TRIAG*idSW+UPLT+1), &
             dom%ccentre%elts(TRIAG*idSW+LORT+1), dom%ccentre%elts(TRIAG*idS +UPLT+1) ]
 
+       call grow_sp (vert_coord_unique_loc, ncoord_unique_loc)
        do ivert = 1, HEX_VERT
-          vert_coord_unique_loc = &
-               [vert_coord_unique_loc, real(vert(ivert)%x,kind=sp), real(vert(ivert)%y,kind=sp), real(vert(ivert)%z,kind=sp)]
+          vert_coord_unique_loc(ncoord_unique_loc-3*(HEX_VERT-ivert)-2:ncoord_unique_loc-3*(HEX_VERT-ivert)) = &
+               [real(vert(ivert)%x,kind=sp), real(vert(ivert)%y,kind=sp), real(vert(ivert)%z,kind=sp)]
        end do
 
        call compute_data
-       cell_data_loc = [cell_data_loc, outv] ! add to cell data array
+       call grow_sp (cell_data_loc, nvar*ncell_loc) ! add to cell data array
+       cell_data_loc(nvar*(ncell_loc-1)+1:nvar*ncell_loc) = outv
     end if
 
   contains

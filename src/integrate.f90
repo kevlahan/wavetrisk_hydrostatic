@@ -7,7 +7,7 @@ module integrate_mod
        level_start, level_end, z_null
 
   use arch_mod,       only : rank
-  use comm_mpi_mod,   only : sum_real, XSUM_LIMBS, xsum_add, xsum_global
+  use comm_mpi_mod,   only : sum_real, XSUM_LIMBS, xsum_add, xsum_global_n
   use domain_mod,     only : Domain, Init_Field, Int_Field, Logical_Field, get_offs_Domain, grid, idx_hex_lort, idx_hex_uplt, idx
   use domain_ops_mod, only : apply_interscale, apply_onescale, fun3
   use dyn_arrays,     only : init
@@ -152,12 +152,15 @@ contains
     ! pair. The integrands must depend only on the node (as the L2 norm integrands do).
     ! Each integral is summed exactly (xsum_add, xsum_global), so it does not depend on the
     ! order of the triangles or on the Domain layout (integrate_tri rounds as it sums).
+    ! The accumulators of all layers go into one global reduction (xsum_global_n).
     implicit none
     procedure(fun3)                              :: fun1, fun2, fun3_
     integer,                         intent(in)  :: zlo, zhi
     real(dp), dimension(3, zlo:zhi), intent(out) :: vals
 
-    integer :: d, k, l, n
+    integer                                  :: d, k, l
+    integer(8), dimension(:,:), allocatable  :: acc
+    real(dp),   dimension(3*(zhi-zlo+1))     :: v
 
     tri_fun1 => fun1; tri_fun2 => fun2; tri_fun3 => fun3_
 
@@ -168,6 +171,7 @@ contains
        allocate (memo(d)%val(3, grid(d)%node%length), memo(d)%set(grid(d)%node%length))
     end do
 
+    allocate (acc(0:XSUM_LIMBS, 3*(zhi-zlo+1))) ! columns 3(k-zlo)+1 .. 3(k-zlo)+3: the three integrals of layer k
     do k = zlo, zhi
        do d = 1, size(grid)
           memo(d)%set = .false.
@@ -176,10 +180,10 @@ contains
        do l = level_start, level_end
           call apply_onescale (fdA_tri3, l, k, 0, 1)
        end do
-       do n = 1, 3
-          vals(n,k) = xsum_global (xsum3(:,n))
-       end do
+       acc(:, 3*(k-zlo)+1:3*(k-zlo)+3) = xsum3
     end do
+    call xsum_global_n (size (acc, 2), acc, v)
+    vals = reshape (v, [3, zhi-zlo+1])
 
     call post_levelout
 

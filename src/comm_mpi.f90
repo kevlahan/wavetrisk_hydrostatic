@@ -81,7 +81,7 @@ module comm_mpi_mod
   public :: comm_communication_mpi, comm_masks_mpi, comm_nodes3_mpi, comm_nodes9_mpi, comm_patch_conn_mpi
   public :: recv_lengths, send_lengths,recv_offsets, send_offsets, req
   public :: gather_int, gather_vec, sum_int, sync_array, sync_max_real, sync_max_int, sync_min_int, sync_min_real, sum_real
-  public :: XSUM_LIMBS, xsum_add, xsum_global
+  public :: XSUM_LIMBS, xsum_add, xsum_global, xsum_global_n
   public :: update_bdry, update_bdry1, update_bdry__finish, update_bdry__start
   public :: write_level_mpi, write_load_conn
 
@@ -2147,19 +2147,52 @@ contains
   real(dp) function xsum_global (acc)
     ! Exact sum of the accumulators acc of all ranks (see XSUM_LIMBS), converted to real in one fixed way, so that the
     ! result depends only on the exact sum. NaN if any term is not finite.
-    use, intrinsic :: ieee_arithmetic, only : ieee_quiet_nan, ieee_value
     implicit none
     integer(8), dimension(0:XSUM_LIMBS), intent(in) :: acc
+
+    integer(8), dimension(0:XSUM_LIMBS) :: g
+
+    call MPI_Allreduce (acc, g, XSUM_LIMBS+1, MPI_INTEGER8, MPI_SUM, comm)
+
+    xsum_global = xsum_to_real (g)
+  end function xsum_global
+
+
+  subroutine xsum_global_n (n, acc, vals)
+    ! xsum_global for the n accumulators acc(:,1:n) in one reduction: vals(j) is xsum_global (acc(:,j)), bit for bit
+    ! (the limbs sum exactly, whatever the grouping)
+    implicit none
+    integer,                                intent(in)  :: n
+    integer(8), dimension(0:XSUM_LIMBS, n), intent(in)  :: acc
+    real(dp),   dimension(n),               intent(out) :: vals
+
+    integer                                 :: j
+    integer(8), dimension(:,:), allocatable :: g
+
+    allocate (g(0:XSUM_LIMBS, n))
+    call MPI_Allreduce (acc, g, (XSUM_LIMBS+1)*n, MPI_INTEGER8, MPI_SUM, comm)
+
+    do j = 1, n
+       vals(j) = xsum_to_real (g(:,j))
+    end do
+  end subroutine xsum_global_n
+
+
+  real(dp) function xsum_to_real (g_in)
+    ! The exact global sum g_in (summed limbs), converted to real in one fixed way. NaN if any term was not finite.
+    use, intrinsic :: ieee_arithmetic, only : ieee_quiet_nan, ieee_value
+    implicit none
+    integer(8), dimension(0:XSUM_LIMBS), intent(in) :: g_in
 
     integer                             :: k
     integer(8)                          :: c
     integer(8), dimension(0:XSUM_LIMBS) :: g
     logical                             :: neg
 
-    call MPI_Allreduce (acc, g, XSUM_LIMBS+1, MPI_INTEGER8, MPI_SUM, comm)
+    g = g_in
 
     if (g(XSUM_LIMBS) /= 0_8) then
-       xsum_global = ieee_value (xsum_global, ieee_quiet_nan)
+       xsum_to_real = ieee_value (xsum_to_real, ieee_quiet_nan)
        return
     end if
 
@@ -2170,11 +2203,11 @@ contains
        call normalize
     end if
 
-    xsum_global = 0.0_dp
+    xsum_to_real = 0.0_dp
     do k = XSUM_LIMBS-1, 0, -1
-       if (g(k) /= 0_8) xsum_global = xsum_global + scale (real (g(k), dp), 32*k - 1074)
+       if (g(k) /= 0_8) xsum_to_real = xsum_to_real + scale (real (g(k), dp), 32*k - 1074)
     end do
-    if (neg) xsum_global = - xsum_global
+    if (neg) xsum_to_real = - xsum_to_real
   contains
     subroutine normalize
       ! Carry so that limbs 0 to XSUM_LIMBS-2 lie in [0, 2**32): unique for a given sum, with the sign in the top limb
@@ -2184,7 +2217,7 @@ contains
          g(k+1) = g(k+1) + c
       end do
     end subroutine normalize
-  end function xsum_global
+  end function xsum_to_real
 
 
   function sum_real_0 (val) result(value)
