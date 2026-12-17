@@ -333,6 +333,8 @@ contains
 
     implicit none
 
+    integer(8) :: itime_from_time
+
     call deallocate_structures  ! deallocate all dynamic arrays and variables
     call init_basic
 
@@ -366,7 +368,13 @@ contains
 
        if (log_total_mass) call cal_total_mass (.true.)
 
-       itime = nint (time * time_mult, 8)
+       ! The checkpoint holds the exact step counter (load_adapt_mpi read it). Recomputed from time it is off by up to a
+       ! few hundred ticks once itime passes 2^53 (a double's mantissa): later steps' time then moves by an ulp, and a
+       ! restarted run no longer matches one that never stopped. Keep it, unless time_end (and with it time_mult) has
+       ! changed since the save: then the two disagree beyond rounding, and time sets the counter as before
+       itime_from_time = nint (time * time_mult, 8)
+       if (abs (real (itime_from_time - itime, kind=dp)) > 4 * epsilon (1.0_dp) * time * time_mult + 1) &
+            itime = itime_from_time
 
        dt_new = cpt_dt ()
        dt = dt_new
