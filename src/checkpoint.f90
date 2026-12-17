@@ -27,7 +27,7 @@ module checkpoint_mod
   implicit none 
 
   private
-  public :: dump_adapt_mpi, load_adapt_mpi, read_checkpoint_directory
+  public :: dump_adapt_mpi, load_adapt_mpi, loaded_version, read_checkpoint_directory
 
 
   ! Magic number identifying a WAVETRISK checkpoint file.
@@ -36,9 +36,9 @@ module checkpoint_mod
        int(z'5741564554524953', int64)
 
   ! Version number of the checkpoint file layout.
-  ! Version 3: the domain record adds remap_pending after the remap phase.
+  ! Version 3: the domain record adds remap_pending and the size of the step taken before the save after the remap phase.
   integer(int64), parameter :: CP_VERSION = 3_int64
-  integer(int64) :: loaded_version = CP_VERSION
+  integer(int64), protected :: loaded_version = CP_VERSION
 
   ! The checkpoint holds the state before its step's vertical remap. time_step sets it before writing a checkpoint, as
   ! the remap changes sol at every level but not wav_coeff, from which the restart rebuilds the finer levels; the
@@ -85,7 +85,7 @@ module checkpoint_mod
 contains
 
 
-  subroutine dump_adapt_mpi (id)
+  subroutine dump_adapt_mpi (id, dt_taken)
     ! Serialize local domains and stream their buffers to one filesystem writer.
     ! Verify the compressed archive against the directory and the original
     ! rank-local buffers before atomically publishing it on the same filesystem.
@@ -95,7 +95,8 @@ contains
 
     implicit none
 
-    integer, intent(in) :: id
+    integer,  intent(in) :: id
+    real(dp), intent(in) :: dt_taken ! size of the step taken before the save (0 before the first step)
 
     integer :: d, k, v
     integer :: fid
@@ -211,7 +212,7 @@ contains
        inquire(unit=fid, pos=p0)
 
        ! Complete stage-2 domain serialization.
-       call dump_domain(fid, d)
+       call dump_domain(fid, d, dt_taken)
 
        ! Position immediately after this domain.
        inquire(unit=fid, pos=p1)
@@ -904,11 +905,12 @@ contains
   end subroutine read_checkpoint_directory
 
 
-  subroutine dump_domain (fid, d)
+  subroutine dump_domain (fid, d, dt_taken)
     implicit none
 
-    integer, intent(in) :: fid
-    integer, intent(in) :: d
+    integer,  intent(in) :: fid
+    integer,  intent(in) :: d
+    real(dp), intent(in) :: dt_taken
 
     integer :: c, ibeg, iend, j, k
     integer :: l, p_chd, p_lev, p_par, v
@@ -924,6 +926,7 @@ contains
     write(fid) iwrite
     write(fid) iremap
     write(fid) merge (1, 0, remap_pending)
+    write(fid) dt_taken
     write(fid) threshold
 
     call dump(fid)
@@ -1099,12 +1102,13 @@ contains
   end subroutine write_scalar
 
 
-  subroutine load_adapt_mpi (id)
+  subroutine load_adapt_mpi (id, dt_taken)
     ! Read adaptive checkpoint data from one shared MPI-IO file.
 
     implicit none
 
-    integer, intent(in) :: id
+    integer,  intent(in)    :: id
+    real(dp), intent(inout) :: dt_taken ! size of the step taken before the save: set from version 3, else unchanged
 
     integer :: d, gid
     integer :: fid
@@ -1280,7 +1284,7 @@ contains
 
     flush(fid)
 
-    call validate_clocks(fid, domain_pos)
+    call validate_clocks(fid, domain_pos, dt_taken)
     call load_domains_stream(fid, domain_pos)
 
     close(fid)
@@ -1319,11 +1323,12 @@ contains
   end subroutine load_adapt_mpi
 
   
-  subroutine validate_clocks(unit,positions)
+  subroutine validate_clocks(unit,positions,dt_taken)
     integer,intent(in) :: unit
     integer(int64),intent(in) :: positions(:)
-    integer(int64) :: ticks, state(6), lo(6), hi(6), global_lo(6), global_hi(6)
-    real(dp) :: seconds
+    real(dp),intent(inout) :: dt_taken
+    integer(int64) :: ticks, state(7), lo(7), hi(7), global_lo(7), global_hi(7)
+    real(dp) :: seconds, taken
     integer :: d, step, output, phase, pending, rc
     character(32) :: setting
 
@@ -1332,6 +1337,7 @@ contains
     do d=1,size(positions)
        phase=0
        pending=0
+       taken=0.0_dp
        read(unit,pos=positions(d)) step,seconds,ticks,output
        if (loaded_version>=2) then
           read(unit) phase
@@ -1340,15 +1346,19 @@ contains
        if (loaded_version>=3) then
           read(unit) pending
           if (pending /= 0 .and. pending /= 1) error stop 'invalid saved remap flag'
+          read(unit) taken
+          if (.not. (taken >= 0.0_dp)) error stop 'invalid saved step size'
        end if
-       state=[int(step,int64),transfer(seconds,0_int64),ticks,int(output,int64),int(phase,int64),int(pending,int64)]
+       state=[int(step,int64),transfer(seconds,0_int64),ticks,int(output,int64),int(phase,int64),int(pending,int64), &
+            transfer(taken,0_int64)]
        lo=min(lo,state)
        hi=max(hi,state)
     end do
-    call MPI_Allreduce(lo,global_lo,6,MPI_INTEGER8,MPI_MIN,comm)
-    call MPI_Allreduce(hi,global_hi,6,MPI_INTEGER8,MPI_MAX,comm)
+    call MPI_Allreduce(lo,global_lo,7,MPI_INTEGER8,MPI_MIN,comm)
+    call MPI_Allreduce(hi,global_hi,7,MPI_INTEGER8,MPI_MAX,comm)
     if (any(global_lo/=global_hi)) error stop 'checkpoint domain clocks or remap phases disagree'
     remap_pending = global_lo(6) == 1_int64
+    if (loaded_version>=3) dt_taken = transfer(global_lo(7),dt_taken)
     if (loaded_version>=2) then
        iremap=int(global_lo(5))
     else
@@ -1382,6 +1392,7 @@ contains
 
     integer :: c, d
     integer :: pending ! remap flag (version 3), kept by validate_clocks
+    real(dp) :: taken  ! size of the step taken before the save (version 3), kept by validate_clocks
     integer :: ibeg, iend
     integer :: j, k, l
     integer :: old_n_patch
@@ -1415,6 +1426,7 @@ contains
        read(fid) iwrite
        if (loaded_version >= 2) read(fid) iremap
        if (loaded_version >= 3) read(fid) pending
+       if (loaded_version >= 3) read(fid) taken
        read(fid) threshold
 
        !

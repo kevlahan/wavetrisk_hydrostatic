@@ -19,7 +19,7 @@ program climate
   use init_physics_mod,    only : convecAdj_model, diurnal, obliquity, radiation_model, soil_model, turbulence_model
   use checkpoint_mod,      only : dump_adapt_mpi 
   use io_vtk_mod,          only : write_and_export
-  use main_mod,            only : initialize, time_step
+  use main_mod,            only : dt_taken, initialize, time_step
   use multi_level_mod,     only : trend_ml
   use std_atm_profile_mod, only : std_surf_pres
 
@@ -116,7 +116,7 @@ program climate
      ! Save checkpoint with trend data for spectrum computation
      call WT_after_step (sol, wav_coeff, level_start-1)
      call write_load_conn (0)
-     call dump_adapt_mpi  (0)
+     call dump_adapt_mpi  (0, dt_taken)
   end if
   
   total_cpu_time = 0.0_dp
