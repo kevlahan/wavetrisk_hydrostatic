@@ -155,7 +155,7 @@ contains
     integer,      intent(in)    :: dims(2,N_BDRY+1)
 
     integer                          :: d, id, info, l
-    real(dp)                         :: eta, turb, z
+    real(dp)                         :: diag_b, diag_t, eta, turb, z
     real(dp), dimension(0:zlevels)   :: e, l_eps, l_k, Nsq,  dUdZ2
     real(dp), dimension(1:zlevels)   :: dz, Umag
     real(dp), dimension(1:zlevels-1) :: dzl, diag, rhs, S1, S2
@@ -186,11 +186,17 @@ contains
           end if
        end do
 
+       ! Dirichlet boundary conditions at the bottom (interface 0) and the free surface (interface zlevels), at the new
+       ! time level: they enter the first and last rows of the system (couplings diag_b, diag_t)
+       e(0)       = e_0
+       e(zlevels) = max (C_srf * tau_mag (p) / ref_density, e_min_srf)
+
        ! Tridiagonal matrix and rhs entries for linear system
        l = 1
+       diag_b    = - coeff (dz(l),   interp (Kv(l)%data(d)%elts(id), Kv(l-1)%data(d)%elts(id)))      ! coupling to e(0)
        diag_u(l) = - coeff (dz(l+1), interp (Kv(l)%data(d)%elts(id), Kv(l+1)%data(d)%elts(id)))      ! super-diagonal
-       diag(l)   = 1.0_dp - diag_u(l) - dt * S2(l)
-       rhs(l)    = e(l) + dt * S1(l)
+       diag(l)   = 1.0_dp - diag_u(l) - diag_b - dt * S2(l)
+       rhs(l)    = e(l) + dt * S1(l) - diag_b * e(0)
 
        do l = 2, zlevels-2
           diag_u(l)   = - coeff (dz(l+1), interp (Kv(l)%data(d)%elts(id), Kv(l+1)%data(d)%elts(id))) ! super-diagonal
@@ -201,20 +207,19 @@ contains
 
        l = zlevels-1
        diag_l(l-1) = - coeff (dz(l), interp (Kv(l)%data(d)%elts(id), Kv(l-1)%data(d)%elts(id)))      ! sub-diagonal
-       diag(l)     = 1.0_dp - diag_l(l-1) - dt * S2(l)
-       rhs(l)      = e(l) + dt * S1(l)
+       diag_t      = - coeff (dz(l+1), interp (Kv(l)%data(d)%elts(id), Kv(l+1)%data(d)%elts(id)))    ! coupling to e(zlevels)
+       diag(l)     = 1.0_dp - diag_l(l-1) - diag_t - dt * S2(l)
+       rhs(l)      = e(l) + dt * S1(l) - diag_t * e(zlevels)
 
        ! Solve tridiagonal linear system
        call dgtsv (zlevels-1, 1, diag_l, diag, diag_u, rhs, zlevels-1, info)
        if (info /= 0) write (6,'(a,i2)') "Warning: dgtsv failed in TKE computation with info = ", info
 
-       ! Backwards Euler step
-       e(0) = e_0
+       ! Backwards Euler step (e(0) and e(zlevels) hold the boundary values set above)
        do l = 1, zlevels-1
           e(l) = rhs(l)
           if (.not. patankar) e(l) = max (rhs(l), e_min)               ! ensure TKE is non-negative
        end do
-       e(zlevels) = max (C_srf * tau_mag (p) / ref_density, e_min_srf) ! free surface boundary conduition
 
        call update_Kv_Kt
     else ! analytic eddy diffusivity and eddy viscosity
