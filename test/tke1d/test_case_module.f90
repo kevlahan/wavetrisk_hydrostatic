@@ -26,6 +26,10 @@ Module test_case_mod
   ! Local variables
   real(8)                              :: drho
   real(8)                              :: N_0, Q_0, r_max, r_max_loc, tau_0, u_0
+
+  ! Latitude band of avg_temp's averages. Its integrands are module procedures, not internal ones: gfortran passes an
+  ! internal procedure through a trampoline on the stack at -O0, which faults on a non-executable stack (-z noexecstack)
+  real(8), parameter                   :: lat_band = 30
   character(255)                       :: coords
   logical                              :: kato
 contains
@@ -215,7 +219,6 @@ contains
 
     integer                       :: k
     real(8)                       :: area, dzl, eta, Nsq, z_k, z_s
-    real(8), parameter            :: lat_band = 30
     real(8), dimension(1:zlevels) :: dz, T_avg
     real(8), dimension(0:zlevels) :: Kt_avg, Kv_avg, z
     character(4)                  :: s_time
@@ -271,7 +274,8 @@ contains
        write (6,'(a, es9.2)') " "
        close (20)
     end if
-  contains
+  end subroutine avg_temp
+
     real(8) function temp_fun (dom, i, j, zlev, offs, dims)
       ! Defines mass for total mass integration
       implicit none
@@ -371,7 +375,6 @@ contains
          area_fun = 0.0_8
       end if
     end function area_fun
-  end subroutine avg_temp
 
   subroutine apply_initial_conditions_case
     implicit none

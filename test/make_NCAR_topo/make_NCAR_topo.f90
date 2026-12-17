@@ -1,3 +1,30 @@
+module make_NCAR_topo_procs_mod
+  ! surface_pressure is passed to apply_onescale: a module procedure, not an internal one of the program, since
+  ! gfortran passes an internal procedure through a trampoline on the stack at -O0, which faults on a
+  ! non-executable stack (-z noexecstack)
+  use shared_mod,           only : N_BDRY
+  use domain_mod,           only : Domain, exner_fun, idx, topography
+  use std_atm_profile_mod,  only : std_surf_pres
+  implicit none
+contains
+  subroutine surface_pressure (dom, i, j, zlev, offs, dims)
+
+    implicit none
+    
+    type(Domain), intent(inout) :: dom
+    integer,      intent(in)    :: i, j, zlev
+    integer,      intent(in)    :: offs(N_BDRY+1) 
+    integer,      intent(in)    :: dims(2,N_BDRY+1)
+
+    integer :: d, id
+
+    d = dom%id+1
+    id = idx (i, j, offs, dims) + 1
+
+    call std_surf_pres (topography%data(d)%elts(id), exner_fun(1)%data(d)%elts(id))
+  end subroutine surface_pressure
+end module make_NCAR_topo_procs_mod
+
 program make_NCAR_topo
   ! Computes and saves NCAR topography data
   
@@ -12,6 +39,7 @@ program make_NCAR_topo
   use test_case_mod
   use topo_grid_descriptor_mod
   use wavelet_mod
+  use make_NCAR_topo_procs_mod, only : surface_pressure
   
   implicit none
   
@@ -149,20 +177,4 @@ program make_NCAR_topo
   
 contains
   
-  subroutine surface_pressure (dom, i, j, zlev, offs, dims)
-
-    implicit none
-    
-    type(Domain), intent(inout) :: dom
-    integer,      intent(in)    :: i, j, zlev
-    integer,      intent(in)    :: offs(N_BDRY+1) 
-    integer,      intent(in)    :: dims(2,N_BDRY+1)
-
-    integer :: d, id
-
-    d = dom%id+1
-    id = idx (i, j, offs, dims) + 1
-
-    call std_surf_pres (topography%data(d)%elts(id), exner_fun(1)%data(d)%elts(id))
-  end subroutine surface_pressure
 end program make_NCAR_topo
