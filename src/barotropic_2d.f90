@@ -212,30 +212,28 @@ contains
        call apply_onescale (cal_rhs_elliptic, l, z_null, 0, 1)
     end do
     sol(S_TEMP,zlevels+1)%bdry_uptodate = .false.
-    
-  contains
-    
-    subroutine cal_rhs_elliptic (dom, i, j, zlev, offs, dims)
-      
-      implicit none
-      
-      type(Domain), intent(inout) :: dom
-      integer,      intent(in)    :: i, j, zlev
-      integer,      intent(in)    :: offs(N_BDRY+1)
-      integer,      intent(in)    :: dims(2,N_BDRY+1)
-      
-      integer :: d, id
-
-      d = dom%id + 1
-      id = idx (i, j, offs, dims) + 1
-
-      sol(S_TEMP,zlevels+1)%data(d)%elts(id) = - sol(S_MASS,zlevels+1)%data(d)%elts(id) &
-           + dt * (theta2 * trend(S_MASS,zlevels+1)%data(d)%elts(id) &
-           + (1.0_dp - theta2) * trend(S_TEMP,zlevels+1)%data(d)%elts(id)) &
-           / ref_density
-    end subroutine cal_rhs_elliptic
-    
   end subroutine rhs_elliptic
+
+  subroutine cal_rhs_elliptic (dom, i, j, zlev, offs, dims)
+    ! -eta^* at one node. A module procedure, not an internal one: gfortran passes an internal procedure through a
+    ! trampoline on the stack at -O0, which faults on a non-executable stack (-z noexecstack)
+    implicit none
+
+    type(Domain), intent(inout) :: dom
+    integer,      intent(in)    :: i, j, zlev
+    integer,      intent(in)    :: offs(N_BDRY+1)
+    integer,      intent(in)    :: dims(2,N_BDRY+1)
+
+    integer :: d, id
+
+    d = dom%id + 1
+    id = idx (i, j, offs, dims) + 1
+
+    sol(S_TEMP,zlevels+1)%data(d)%elts(id) = - sol(S_MASS,zlevels+1)%data(d)%elts(id) &
+         + dt * (theta2 * trend(S_MASS,zlevels+1)%data(d)%elts(id) &
+         + (1.0_dp - theta2) * trend(S_TEMP,zlevels+1)%data(d)%elts(id)) &
+         / ref_density
+  end subroutine cal_rhs_elliptic
   
 
   function elliptic_lo (q, l) result(val)
