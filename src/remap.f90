@@ -12,7 +12,7 @@ module remap_mod
   use domain_ops_mod,  only : apply_no_bdry2
   use init_mod,        only : z_coords 
   use utils_mod,       only :  phi_node, porous_density
-  use vert_diffusion_mod, only : e_0
+  use vert_diffusion_mod, only : e_0, e_min
   
   implicit none
 
@@ -264,7 +264,10 @@ contains
     ! The two boundary interfaces hold Dirichlet values, which the TKE step sets again: the bottom (interface 0, not
     ! stored, e_0) and the free surface (interface zlevels, which the remap does not move). Interpolate the interior
     ! interfaces 1..zlevels-1 linearly in z from the old interface heights to the new ones: monotone, so the new values
-    ! lie between neighbouring old values
+    ! lie between neighbouring old values.
+    ! The old values are read floored at e_min, as every reader of tke takes them: after grid adaptation the rebuilt tke
+    ! can undershoot (interpolation where wavelets were dropped or the grid refined), below e_min and even below zero.
+    ! The new values are then at least e_0 (> 0)
     implicit none
 
     integer,                        intent(in) :: d, id_i
@@ -276,7 +279,7 @@ contains
 
     e_old(0) = e_0
     do l = 1, zlevels
-       e_old(l) = tke(l)%data(d)%elts(id_i)
+       e_old(l) = max (tke(l)%data(d)%elts(id_i), e_min)
     end do
 
     k = 1
