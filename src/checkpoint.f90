@@ -2,7 +2,7 @@ module checkpoint_mod
 
   ! Provides checkpointing routines
 
-  use iso_c_binding, only: c_char, c_int, c_null_char
+  use iso_c_binding, only: c_char, c_f_pointer, c_int, c_loc, c_null_char
   use mpi_f08
   use iso_fortran_env, only: int8, int64
 
@@ -55,6 +55,16 @@ module checkpoint_mod
   character(:), allocatable :: prepared_file
   integer :: prepared_id = -1
 
+  ! The rank's serialized Domains, built in memory by dump_adapt_mpi (formerly in a scratch stream, then read back):
+  ! payload(1:payload_len) holds what unformatted stream writes of the same items give, their internal representation
+  ! in order
+  integer(int8), allocatable :: payload(:)
+  integer(int64)             :: payload_len = 0_int64
+
+  interface put
+     module procedure put_int, put_int64, put_real, put_reals, put_reals2, put_logicals
+  end interface put
+
   ! Size of the fixed checkpoint header (magic number, version,
   ! number of global domains).
   integer(int64), parameter :: CP_HEADER_BYTES = 24_int64
@@ -106,7 +116,7 @@ contains
     character(:), allocatable :: stage
     logical                   :: keep_stage
 
-    integer(int64) :: p0, p1
+    integer(int64) :: patch_bytes, room
     integer(int64) :: rank_bytes
     integer(int64) :: rank_disp
 
@@ -114,8 +124,6 @@ contains
     integer,        allocatable :: load_loc(:)
     integer(int64), allocatable :: off_loc(:)
     integer(int64), allocatable :: len_loc(:)
-
-    integer(int8), allocatable :: buf(:)
 
     character(4)              :: cp4
     character(:), allocatable :: filename
@@ -183,7 +191,7 @@ contains
 
 
     ! ---------------------------------------------------------------
-    ! Serialize all locally owned domains into one scratch stream
+    ! Serialize all locally owned domains into memory (payload)
     ! ---------------------------------------------------------------
 
     allocate(gid_loc(size(grid)))
@@ -191,6 +199,18 @@ contains
     allocate(off_loc(size(grid)))
     allocate(len_loc(size(grid)))
 
+    ! Room for every patch's data and 64 KiB more per Domain, a bound that is rarely exceeded: no reallocation. Pages
+    ! not written are not touched
+    patch_bytes = 8_int64 * PATCH_SIZE**2 * (sum (MULT(1:N_VARIABLE)) * (zmax-zmin+1) + merge (zlevels, 0, vert_diffuse)) &
+         + 4_int64 * N_CHDRN
+    room = 1048576_int64
+    do d = 1, size(grid)
+       room = room + 65536_int64 + grid(d)%patch%length * patch_bytes
+    end do
+    allocate (payload(room))
+    payload_len = 0_int64
+
+    ! Only the test case's data (dump) passes through this scratch stream
     open( &
          newunit=fid, &
          status='scratch', &
@@ -204,27 +224,22 @@ contains
        gid_loc(d)  = glo_id(rank+1,d)
        load_loc(d) = domain_load(grid(d))
 
-       ! Position immediately before this domain.
-       inquire(unit=fid, pos=p0)
+       ! Offset of this domain in the rank's payload
+       off_loc(d) = payload_len
 
        ! Complete stage-2 domain serialization.
        call dump_domain(fid, d, dt_taken)
 
-       ! Position immediately after this domain.
-       inquire(unit=fid, pos=p1)
-
-       ! Fortran stream positions are one based.
-       off_loc(d) = p0 - 1_int64
-       len_loc(d) = p1 - p0
+       len_loc(d) = payload_len - off_loc(d)
 
     end do
+
+    close(fid)
 
 
     ! Total rank-local serialized payload size.
 
-    inquire(unit=fid, pos=p1)
-
-    rank_bytes = p1 - 1_int64
+    rank_bytes = payload_len
 
 
     ! ---------------------------------------------------------------
@@ -290,25 +305,10 @@ contains
     end if
 
 
-    ! ---------------------------------------------------------------
-    ! Copy rank-local scratch stream into memory
-    ! ---------------------------------------------------------------
-
+    ! Payloads over 2 GiB per rank are not supported, as before
     if (rank_bytes > int(huge(0),int64)) then
        error stop "dump_adapt_mpi: rank checkpoint buffer too large"
     end if
-
-    allocate(buf(int(rank_bytes)))
-
-    if (rank_bytes > 0_int64) then
-
-       flush(fid)
-
-       read(fid, pos=1) buf
-
-    end if
-
-    close(fid)
 
 
     ! ---------------------------------------------------------------
@@ -324,7 +324,7 @@ contains
     call temporary_file(filename, stage)
     keep_stage = .false.
     if (present(prepare_load)) keep_stage = prepare_load
-    call publish_checkpoint(filename, stage, buf, rank_disp, keep_stage)
+    call publish_checkpoint(filename, stage, payload(1:payload_len), rank_disp, keep_stage)
     loaded_version = CP_VERSION
     if (keep_stage) then
        if (allocated(prepared_file)) then ! a file prepared for another load: not read now
@@ -336,7 +336,7 @@ contains
        cp_temporary_bin = .true.
     end if
 
-    deallocate(buf)
+    deallocate(payload)
 
     deallocate(gid_loc)
     deallocate(load_loc)
@@ -917,9 +917,10 @@ contains
 
 
   subroutine dump_domain (fid, d, dt_taken)
+    ! Append Domain d's record to the payload
     implicit none
 
-    integer,  intent(in) :: fid
+    integer,  intent(in) :: fid      ! scratch stream for the test case's data
     integer,  intent(in) :: d
     real(dp), intent(in) :: dt_taken
 
@@ -929,18 +930,31 @@ contains
     logical, dimension(1:N_CHDRN) :: required
     integer                       :: cp
 
+    integer(int64)             :: p0, p1
+    integer(int8), allocatable :: bytes(:)
+
     ! Checkpoint-global/model state.
 
-    write(fid) istep_cumul
-    write(fid) time
-    write(fid) itime
-    write(fid) iwrite
-    write(fid) iremap
-    write(fid) merge (1, 0, remap_pending)
-    write(fid) dt_taken
-    write(fid) threshold
+    call put (istep_cumul)
+    call put (time)
+    call put (itime)
+    call put (iwrite)
+    call put (iremap)
+    call put (merge (1, 0, remap_pending))
+    call put (dt_taken)
+    call put (threshold)
 
+    ! Test-case data: dump writes it to a unit; its bytes are copied from there
+    inquire(unit=fid, pos=p0)
     call dump(fid)
+    inquire(unit=fid, pos=p1)
+    if (p1 > p0) then
+       allocate (bytes(p1-p0))
+       flush(fid)
+       read(fid, pos=p0) bytes
+       call put_bytes (bytes)
+       deallocate (bytes)
+    end if
 
     ! Coarsest-scale solution.
     call apply_to_pole_d ( &
@@ -954,7 +968,7 @@ contains
           ibeg = MULT(v)*grid(d)%patch%elts(p_par+1)%elts_start + 1
           iend = ibeg + MULT(v)*PATCH_SIZE**2 - 1
 
-          write(fid) sol(v,k)%data(d)%elts(ibeg:iend)
+          call put (sol(v,k)%data(d)%elts(ibeg:iend))
 
        end do
     end do
@@ -966,7 +980,7 @@ contains
           ibeg = grid(d)%patch%elts(p_par+1)%elts_start + 1
           iend = ibeg + PATCH_SIZE**2 - 1
 
-          write(fid) tke(k)%data(d)%elts(ibeg:iend)
+          call put (tke(k)%data(d)%elts(ibeg:iend))
 
        end do
 
@@ -1007,8 +1021,7 @@ contains
 
                 iend = ibeg + MULT(v)*PATCH_SIZE**2 - 1
 
-                write(fid) &
-                     wav_coeff(v,k)%data(d)%elts(ibeg:iend)
+                call put (wav_coeff(v,k)%data(d)%elts(ibeg:iend))
 
              end do
           end do
@@ -1022,7 +1035,7 @@ contains
 
                 iend = ibeg + PATCH_SIZE**2 - 1
 
-                write(fid) wav_tke(k)%data(d)%elts(ibeg:iend)
+                call put (wav_tke(k)%data(d)%elts(ibeg:iend))
 
              end do
 
@@ -1071,7 +1084,7 @@ contains
 
           ! This used to be written to fid_gr.
           ! It now immediately follows this patch's field data.
-          write(fid) required
+          call put (required)
 
        end do
 
@@ -1085,7 +1098,7 @@ contains
 
 
   subroutine write_scalar (dom, p, i, j, zlev, offs, dims, fid)
-    ! For poles
+    ! For poles: appends to the payload (fid is not used)
 
     implicit none
 
@@ -1101,20 +1114,77 @@ contains
 
     do k = zmin, zmax
        do v = scalars(1), scalars(2)
-          write (fid) sol(v,k)%data(d)%elts(id)
+          call put (sol(v,k)%data(d)%elts(id))
        end do
     end do
 
     if (vert_diffuse) then
        do k = 1, zlevels
-          write (fid) tke(k)%data(d)%elts(id)
+          call put (tke(k)%data(d)%elts(id))
        end do
     end if
   end subroutine write_scalar
 
 
+  subroutine put_bytes (bytes)
+    ! Append bytes to the payload, which grows as needed
+    integer(int8), dimension(:), intent(in) :: bytes
+
+    integer(int64)                           :: n
+    integer(int8), dimension(:), allocatable :: grown
+
+    n = size (bytes, kind=int64)
+    if (payload_len + n > size (payload, kind=int64)) then
+       allocate (grown(max (2_int64 * size (payload, kind=int64), payload_len + n)))
+       grown(1:payload_len) = payload(1:payload_len)
+       call move_alloc (grown, payload)
+    end if
+    payload(payload_len+1:payload_len+n) = bytes
+    payload_len = payload_len + n
+  end subroutine put_bytes
+
+  ! put appends an item's internal representation, as an unformatted stream write of it does
+
+  subroutine put_int (x)
+    integer, intent(in) :: x
+    call put_bytes (transfer (x, [0_int8]))
+  end subroutine put_int
+
+  subroutine put_int64 (x)
+    integer(int64), intent(in) :: x
+    call put_bytes (transfer (x, [0_int8]))
+  end subroutine put_int64
+
+  subroutine put_real (x)
+    real(dp), intent(in) :: x
+    call put_bytes (transfer (x, [0_int8]))
+  end subroutine put_real
+
+  subroutine put_reals (x)
+    ! Patch data: the bytes are copied once, through a byte view of x
+    real(dp), dimension(:), contiguous, target, intent(in) :: x
+
+    integer(int8), dimension(:), pointer :: bytes
+
+    if (size (x) == 0) return
+    call c_f_pointer (c_loc (x), bytes, [storage_size (x, kind=int64) / 8 * size (x, kind=int64)])
+    call put_bytes (bytes)
+  end subroutine put_reals
+
+  subroutine put_reals2 (x)
+    real(dp), dimension(:,:), intent(in) :: x
+    call put_bytes (transfer (x, [0_int8]))
+  end subroutine put_reals2
+
+  subroutine put_logicals (x)
+    logical, dimension(:), intent(in) :: x
+    call put_bytes (transfer (x, [0_int8]))
+  end subroutine put_logicals
+
+
   subroutine load_adapt_mpi (id, dt_taken)
-    ! Read adaptive checkpoint data from one shared MPI-IO file.
+    ! Read adaptive checkpoint data from one shared file. Each rank parses its Domains' records where they are in the
+    ! file (formerly read with MPI-IO and copied through a rank-local scratch stream).
 
     implicit none
 
@@ -1124,21 +1194,13 @@ contains
     integer :: d, gid
     integer :: fid
     integer :: ierr
-    integer :: error_len
+    integer :: ios
 
-    integer :: count_read
-    integer(MPI_OFFSET_KIND) :: file_size
+    integer(int64) :: file_size
 
-    character(len=MPI_MAX_ERROR_STRING) :: error_string
-
-    type(MPI_File)   :: fh
-    type(MPI_Status) :: status
-
-    integer(int64) :: nbytes
-    integer(int64) :: p
+    character(len=256) :: msg
 
     integer(int64), allocatable :: domain_pos(:)
-    integer(int8),  allocatable :: buf(:)
 
     character(:), allocatable :: filename
 
@@ -1183,36 +1245,28 @@ contains
     ! ---------------------------------------------------------------
     ! Open shared checkpoint file
     ! ---------------------------------------------------------------
-   
-    call MPI_File_open( &
-         comm, filename, MPI_MODE_RDONLY, &
-         MPI_INFO_NULL, fh, ierr)
-
-    if (ierr /= MPI_SUCCESS) then
-       call MPI_Error_string(ierr, error_string, error_len)
-       write(*,'(A,I0,A,A)') &
-            'rank ', rank, ': load_adapt_mpi MPI_File_open: ', &
-            error_string(1:error_len)
-       write(*,'(A,I0,A,A,A)') &
-            'rank ', rank, ': filename = "', trim(filename), '"'
-       error stop "load_adapt_mpi: MPI_File_open failed"
-    end if
-
-
-    ! ---------------------------------------------------------------
-    ! Create rank-local scratch stream
-    ! ---------------------------------------------------------------
 
     open( &
          newunit=fid, &
-         status="scratch", &
+         file=filename, &
+         status="old", &
          form="unformatted", &
          access="stream", &
-         action="readwrite")
+         action="read", &
+         iostat=ios, &
+         iomsg=msg)
+
+    if (ios /= 0) then
+       write(*,'(A,I0,A,A)') &
+            'rank ', rank, ': load_adapt_mpi open: ', trim(msg)
+       write(*,'(A,I0,A,A,A)') &
+            'rank ', rank, ': filename = "', trim(filename), '"'
+       error stop "load_adapt_mpi: cannot open checkpoint file"
+    end if
 
 
-    call MPI_File_get_size(fh, file_size, ierr)
-    if (ierr /= MPI_SUCCESS) error stop 'cannot determine checkpoint file size'
+    inquire(unit=fid, size=file_size)
+    if (file_size < 0_int64) error stop 'cannot determine checkpoint file size'
     if (file_size < CP_DATA_POS .or. any(cp_nbytes < 24) .or. any(cp_offset < CP_DATA_POS)) &
          error stop 'invalid checkpoint domain directory'
     if (any(cp_offset > file_size - cp_nbytes)) error stop 'checkpoint domain extends beyond end of file'
@@ -1221,7 +1275,7 @@ contains
 
 
     ! ---------------------------------------------------------------
-    ! Read locally owned domains from shared checkpoint
+    ! Locate locally owned domains in shared checkpoint
     ! ---------------------------------------------------------------
 
     do d = 1, size(grid)
@@ -1234,66 +1288,15 @@ contains
        end if
 
 
-       nbytes = cp_nbytes(gid+1)
-
-
-       if (nbytes <= 0_int64) then
-          error stop "load_adapt_mpi: invalid domain record size"
-       end if
-
-
-       ! buf() has default-integer bounds, so guard the conversion.
-       if (nbytes > int(huge(0),int64)) then
-          error stop "load_adapt_mpi: domain record too large"
-       end if
-
-
-       allocate(buf(int(nbytes)))
-
-
-       call MPI_File_read_at( &
-            fh, &
-            int(cp_offset(gid+1), MPI_OFFSET_KIND), &
-            buf, int(nbytes), MPI_BYTE, &
-            status, ierr)
-
-       if (ierr /= MPI_SUCCESS) then
-          error stop "load_adapt_mpi: domain read failed"
-       end if
-
-
-       call MPI_Get_count(status, MPI_BYTE, count_read)
-       if (count_read /= nbytes) error stop 'short checkpoint domain read'
-
-       inquire(unit=fid, pos=p)
-
-       domain_pos(d) = p
-
-
-       write(fid) buf
-
-
-       deallocate(buf)
+       ! Fortran stream positions are one based.
+       domain_pos(d) = cp_offset(gid+1) + 1_int64
 
     end do
 
 
     ! ---------------------------------------------------------------
-    ! Close shared checkpoint
-    ! ---------------------------------------------------------------
-
-    call MPI_File_close(fh, ierr)
-
-    if (ierr /= MPI_SUCCESS) then
-       error stop "load_adapt_mpi: MPI_File_close failed"
-    end if
-
-
-    ! ---------------------------------------------------------------
     ! Reconstruct local domains
     ! ---------------------------------------------------------------
-
-    flush(fid)
 
     call validate_clocks(fid, domain_pos, dt_taken)
     call load_domains_stream(fid, domain_pos)
