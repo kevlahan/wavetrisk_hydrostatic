@@ -51,6 +51,11 @@
 !    Sums over all nodes count the pole once, in its owner (integrate_hex, apply_to_pole_one_patch).
 !    The five corner patches at a pole exist at a level together (complete_pole_rings in post_refine, pole_ring_required
 !    in the checkpoint save): the owner's stencil at the pole takes a node and an edge from each of the five.
+! 8. Runge-Kutta updates. RK_sub_step, RK_sub_step1, RK_sub_step2 and RK_sub_step4 (time_integr) leave out the fed halo
+!    slots at levels level_start-1 .. level_end (get_halo_free_runs), because every caller runs WT_after_step
+!    next, whose update_bdry (f, NONE) writes those slots before anything reads them (its velocity restriction on a
+!    final stage reads interior child nodes only). Until that exchange they hold their previous values; the RK update
+!    marks the field stale as usual (rule 2). Slots on a send list (the owner's pole slot) and unfed slots are updated.
 
 module comm_mpi_mod
 
@@ -83,6 +88,7 @@ module comm_mpi_mod
   public :: gather_int, gather_vec, sum_int, sync_array, sync_max_real, sync_max_int, sync_min_int, sync_min_real, sum_real
   public :: XSUM_LIMBS, xsum_add, xsum_global, xsum_global_n
   public :: update_bdry, update_bdry1, update_bdry__finish, update_bdry__start
+  public :: Halo_Free_Runs, get_halo_free_runs
   public :: write_level_mpi, write_load_conn
 
   integer                         :: nreq
@@ -155,6 +161,15 @@ module comm_mpi_mod
      type(Int_Array) :: slots(AT_NODE:AT_EDGE)
   end type Boundary_Group
 
+  ! Storage runs (indices from 1) of one Domain and position, from ibeg to iend, without the halo slots that
+  ! update_bdry (f, NONE) writes before anything reads them: the receive destinations (MPI and same-rank) whose level
+  ! lies in lo = level_start-1 .. hi = level_end and that no send list reads (HALO RULES 8).
+  ! Dropped with the boundary plans (every grid change), rebuilt when ibeg, iend, lo or hi change.
+  type :: Halo_Free_Runs
+     integer :: ibeg = -1, iend = -1, lo = -1, hi = -1
+     integer, allocatable :: first(:), last(:)
+  end type Halo_Free_Runs
+
   type :: Boundary_Plan
      integer :: first_level, last_level
      type(Boundary_Group), allocatable :: outgoing(:), incoming(:)
@@ -168,6 +183,7 @@ module comm_mpi_mod
   end type Boundary_Field
 
   type(Boundary_Plan), pointer :: boundary_plans => null()
+  type(Halo_Free_Runs), allocatable, target :: halo_free(:,:)
 
   ! Counts the changes of the communication structure (new patches, so new halo slots and new plans).
   ! A field's halos are current only if its last full exchange was made in the present epoch.
@@ -194,7 +210,74 @@ contains
        boundary_plans => old%next
        deallocate(old)
     end do
+    if (allocated(halo_free)) deallocate(halo_free)
   end subroutine invalidate_boundary_plans
+
+  function get_halo_free_runs (d, pos, ibeg, iend) result (runs)
+    ! Runs of Domain d and position pos from ibeg to iend that update_bdry (f, NONE) does not write (HALO RULES 8)
+    integer, intent(in) :: d, pos, ibeg, iend
+    type(Halo_Free_Runs), pointer :: runs
+
+    integer :: hi, lo
+
+    if (allocated(halo_free)) then
+       if (size(halo_free,2) /= size(grid)) deallocate(halo_free)
+    end if
+    if (.not. allocated(halo_free)) allocate(halo_free(AT_NODE:AT_EDGE,size(grid)))
+    lo = level_start-1
+    hi = level_end
+    runs => halo_free(pos,d)
+    if (runs%ibeg == ibeg .and. runs%iend == iend .and. runs%lo == lo .and. runs%hi == hi) return
+    call build_halo_free_runs (d, pos, ibeg, iend, lo, hi, runs)
+  end function get_halo_free_runs
+
+  subroutine build_halo_free_runs (d, pos, ibeg, iend, lo, hi, runs)
+    integer,              intent(in)    :: d, pos, ibeg, iend, lo, hi
+    type(Halo_Free_Runs), intent(inout) :: runs
+
+    integer :: i, id, level, n, src, width
+    logical, allocatable :: keep(:)
+    integer, allocatable :: first(:), last(:)
+
+    width = merge (EDGE, 1, pos == AT_EDGE)
+    allocate (keep(ibeg:iend), first(iend-ibeg+1), last(iend-ibeg+1))
+    keep = .true.
+    ! Receive destinations at levels lo..hi: the exchange writes them
+    do src = 1, size(grid(d)%unpk,2)
+       if (.not. allocated(grid(d)%unpk(pos,src)%elts)) cycle
+       do i = 1, grid(d)%unpk(pos,src)%length
+          id = abs (grid(d)%unpk(pos,src)%elts(i)) + 1
+          if (id < ibeg .or. id > iend) cycle
+          level = grid(d)%level%elts((id-1)/width+1)
+          if (level < lo .or. level > hi) cycle
+          keep(id) = .false.
+       end do
+    end do
+    ! A slot that an exchange reads (a send list: MPI packing or same-rank copy source) keeps its update
+    do src = 1, size(grid(d)%pack,2)
+       if (.not. allocated(grid(d)%pack(pos,src)%elts)) cycle
+       do i = 1, grid(d)%pack(pos,src)%length
+          id = grid(d)%pack(pos,src)%elts(i) + 1
+          if (id >= ibeg .and. id <= iend) keep(id) = .true.
+       end do
+    end do
+    n = 0
+    do i = ibeg, iend
+       if (.not. keep(i)) cycle
+       if (n > 0) then
+          if (last(n) == i-1) then
+             last(n) = i
+             cycle
+          end if
+       end if
+       n = n + 1
+       first(n) = i
+       last(n)  = i
+    end do
+    runs%first = first(:n)
+    runs%last  = last(:n)
+    runs%ibeg = ibeg; runs%iend = iend; runs%lo = lo; runs%hi = hi
+  end subroutine build_halo_free_runs
 
   function get_boundary_plan(first_level, last_level) result(plan)
     integer, intent(in) :: first_level, last_level
