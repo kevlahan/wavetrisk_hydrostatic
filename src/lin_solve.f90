@@ -16,7 +16,7 @@ module lin_solve_mod
 
   private
   public :: Full_Multigrid, Scheduled_Relaxation_Jacobi
-  public :: elliptic_fun, elliptic_fun_diag
+  public :: elliptic_fun, elliptic_fun_diag, relative_error
   
   logical, parameter :: test_elliptic = .false.   ! run elliptic test case
 
@@ -47,6 +47,9 @@ module lin_solve_mod
   ! them need no trampolines, which would fail on a non-executable stack.
   real(dp)                   :: jac_wgt_cur
   type(Float_Field), pointer :: Au_cur, diag_cur, f_cur, res_cur, u_cur
+
+  ! The same for div_flux, cal_elliptic_fun_diag and cal_err (the test elliptic problem)
+  type(Float_Field), pointer :: test_err_cur, test_u_cur, test_val_cur
 
   ! Diagonal of the operator at each scale, computed once per solve. The diagonal does not depend
   ! on the field it is applied to, and the operator does not change during a solve.
@@ -770,38 +773,41 @@ contains
     call update_bdry (horiz_flux(S_MASS), l, 960)
 
     ! Compute divergence of fluxes
+    call point_to (test_val_cur, val)
     do d = 1, size(grid)
        do j = 1, grid(d)%lev(l)%length
           call apply_onescale_to_patch (div_flux, grid(d), grid(d)%lev(l)%elts(j), z_null, 0, 1)
        end do
     end do
+    nullify (test_val_cur)
 
     ! Add constant term
     call lc (val, 1.0_dp, val, -10.0_dp/s_test**2, u, l)
-    
-  contains
-    
-    subroutine div_flux (dom, i, j, zlev, offs, dims)
-      implicit none
-      type(Domain), intent(inout) :: dom
-      integer,      intent(in)    :: i, j, zlev
-      integer,      intent(in)    :: offs(N_BDRY+1)
-      integer,      intent(in)    :: dims(2,N_BDRY+1)
-
-      integer :: id, idS, idW, idSW
-
-      id   = idx (i,   j,   offs, dims)
-      idS  = idx (i,   j-1, offs, dims)
-      idW  = idx (i-1, j,   offs, dims)
-      idSW = idx (i-1, j-1, offs, dims)
-
-      val%data(d)%elts(id) = ( &
-           horiz_flux(S_MASS)%data(d)%elts(EDGE*id  +RT+1) - horiz_flux(S_MASS)%data(d)%elts(EDGE*idW+RT+1) + &
-           horiz_flux(S_MASS)%data(d)%elts(EDGE*idSW+DG+1) - horiz_flux(S_MASS)%data(d)%elts(EDGE*id +DG+1) +  &
-           horiz_flux(S_MASS)%data(d)%elts(EDGE*id  +UP+1) - horiz_flux(S_MASS)%data(d)%elts(EDGE*idS+UP+1) ) &
-           * dom%areas%elts(id+1)%hex_inv
-    end subroutine div_flux
   end function elliptic_fun
+
+  subroutine div_flux (dom, i, j, zlev, offs, dims)
+    ! Divergence of horiz_flux(S_MASS) into test_val_cur (module procedure: no trampoline, see cal_jacobi)
+    implicit none
+    type(Domain), intent(inout) :: dom
+    integer,      intent(in)    :: i, j, zlev
+    integer,      intent(in)    :: offs(N_BDRY+1)
+    integer,      intent(in)    :: dims(2,N_BDRY+1)
+
+    integer :: d, id, idS, idW, idSW
+
+    d = dom%id + 1
+
+    id   = idx (i,   j,   offs, dims)
+    idS  = idx (i,   j-1, offs, dims)
+    idW  = idx (i-1, j,   offs, dims)
+    idSW = idx (i-1, j-1, offs, dims)
+
+    test_val_cur%data(d)%elts(id) = ( &
+         horiz_flux(S_MASS)%data(d)%elts(EDGE*id  +RT+1) - horiz_flux(S_MASS)%data(d)%elts(EDGE*idW+RT+1) + &
+         horiz_flux(S_MASS)%data(d)%elts(EDGE*idSW+DG+1) - horiz_flux(S_MASS)%data(d)%elts(EDGE*id +DG+1) +  &
+         horiz_flux(S_MASS)%data(d)%elts(EDGE*id  +UP+1) - horiz_flux(S_MASS)%data(d)%elts(EDGE*idS+UP+1) ) &
+         * dom%areas%elts(id+1)%hex_inv
+  end subroutine div_flux
 
   
   function elliptic_fun_diag (q, l) result(val)
@@ -815,55 +821,56 @@ contains
 
     val = q
 
+    call point_to (test_val_cur, val)
     do d = 1, size(grid)
        do j = 1, grid(d)%lev(l)%length
           call apply_onescale_to_patch (cal_elliptic_fun_diag, grid(d), grid(d)%lev(l)%elts(j), z_null, 0, 1)
        end do
     end do
+    nullify (test_val_cur)
 
     val%bdry_uptodate = .false.
     call update_bdry (val, l, 962)
-
-  contains
-
-    subroutine cal_elliptic_fun_diag  (dom, i, j, zlev, offs, dims)
-      
-      implicit none
-      
-      type(Domain), intent(inout) :: dom
-      integer,      intent(in)    :: i, j, zlev
-      integer,      intent(in)    :: offs(N_BDRY+1)
-      integer,      intent(in)    :: dims(2,N_BDRY+1)
-
-      integer            :: id, id_i, idE, idNE, idN, idW, idSW, idS
-      real(dp)           :: wgt
-      logical, parameter :: exact = .false.
-
-      id = idx (i, j, offs, dims)
-      id_i = id + 1
-
-      if (exact) then ! true local value
-         idE  = idx (i+1, j,   offs, dims) 
-         idNE = idx (i+1, j+1, offs, dims) 
-         idN  = idx (i,   j+1, offs, dims) 
-         idW  = idx (i-1, j,   offs, dims) 
-         idSW = idx (i-1, j-1, offs, dims) 
-         idS  = idx (i,   j-1, offs, dims)
-         wgt = &
-              dom%pedlen%elts(EDGE*id  +RT+1) / dom%len%elts(EDGE*id  +RT+1) + &
-              dom%pedlen%elts(EDGE*id  +DG+1) / dom%len%elts(EDGE*id  +DG+1) + &
-              dom%pedlen%elts(EDGE*id  +UP+1) / dom%len%elts(EDGE*id  +UP+1) + &
-              dom%pedlen%elts(EDGE*idW +RT+1) / dom%len%elts(EDGE*idW +RT+1) + &
-              dom%pedlen%elts(EDGE*idSW+DG+1) / dom%len%elts(EDGE*idSW+DG+1) + &
-              dom%pedlen%elts(EDGE*idS +UP+1) / dom%len%elts(EDGE*idS +UP+1)
-      else ! average value (error less than about 5%)
-         wgt = 2.0_dp * sqrt (3.0_dp)
-      end if
-      
-      val%data(d)%elts(id_i) = - wgt * dom%areas%elts(id_i)%hex_inv - 10.0_dp/s_test**2
-    end subroutine cal_elliptic_fun_diag
-    
   end function elliptic_fun_diag
+
+  subroutine cal_elliptic_fun_diag  (dom, i, j, zlev, offs, dims)
+    ! Diagonal of the test operator into test_val_cur (module procedure: no trampoline, see cal_jacobi)
+    implicit none
+
+    type(Domain), intent(inout) :: dom
+    integer,      intent(in)    :: i, j, zlev
+    integer,      intent(in)    :: offs(N_BDRY+1)
+    integer,      intent(in)    :: dims(2,N_BDRY+1)
+
+    integer            :: d, id, id_i, idE, idNE, idN, idW, idSW, idS
+    real(dp)           :: wgt
+    logical, parameter :: exact = .false.
+
+    d = dom%id + 1
+
+    id = idx (i, j, offs, dims)
+    id_i = id + 1
+
+    if (exact) then ! true local value
+       idE  = idx (i+1, j,   offs, dims) 
+       idNE = idx (i+1, j+1, offs, dims) 
+       idN  = idx (i,   j+1, offs, dims) 
+       idW  = idx (i-1, j,   offs, dims) 
+       idSW = idx (i-1, j-1, offs, dims) 
+       idS  = idx (i,   j-1, offs, dims)
+       wgt = &
+            dom%pedlen%elts(EDGE*id  +RT+1) / dom%len%elts(EDGE*id  +RT+1) + &
+            dom%pedlen%elts(EDGE*id  +DG+1) / dom%len%elts(EDGE*id  +DG+1) + &
+            dom%pedlen%elts(EDGE*id  +UP+1) / dom%len%elts(EDGE*id  +UP+1) + &
+            dom%pedlen%elts(EDGE*idW +RT+1) / dom%len%elts(EDGE*idW +RT+1) + &
+            dom%pedlen%elts(EDGE*idSW+DG+1) / dom%len%elts(EDGE*idSW+DG+1) + &
+            dom%pedlen%elts(EDGE*idS +UP+1) / dom%len%elts(EDGE*idS +UP+1)
+    else ! average value (error less than about 5%)
+       wgt = 2.0_dp * sqrt (3.0_dp)
+    end if
+
+    test_val_cur%data(d)%elts(id_i) = - wgt * dom%areas%elts(id_i)%hex_inv - 10.0_dp/s_test**2
+  end subroutine cal_elliptic_fun_diag
   
 
   function relative_error (u, l) result(val)
@@ -883,36 +890,36 @@ contains
 
     err = u
 
+    call point_to (test_err_cur, err); test_u_cur => u
     do d = 1, size(grid)
        do j = 1, grid(d)%lev(l)%length
           call apply_onescale_to_patch (cal_err, grid(d), grid(d)%lev(l)%elts(j), z_null, 0, 1)
        end do
     end do
+    nullify (test_err_cur, test_u_cur)
 
     ! Compute relative error
     nrm_sol = l2 (u,   l)
     nrm_err = l2 (err, l)
     val  = nrm_err / nrm_sol
-    
-  contains
-    
-    subroutine cal_err (dom, i, j, zlev, offs, dims)
-      
-      implicit none
-      
-      type(Domain), intent(inout) :: dom
-      integer,      intent(in)    :: i, j, zlev
-      integer,      intent(in)    :: offs(N_BDRY+1)
-      integer,      intent(in)    :: dims(2,N_BDRY+1)
-
-      integer :: id
-
-      id = idx (i, j, offs, dims) + 1
-
-      err%data(d)%elts(id) = u%data(d)%elts(id) - exact_sol(dom%node%elts(id))
-    end subroutine cal_err
-    
   end function relative_error
+
+  subroutine cal_err (dom, i, j, zlev, offs, dims)
+    ! Pointwise error of test_u_cur into test_err_cur (module procedure: no trampoline, see cal_jacobi)
+    implicit none
+
+    type(Domain), intent(inout) :: dom
+    integer,      intent(in)    :: i, j, zlev
+    integer,      intent(in)    :: offs(N_BDRY+1)
+    integer,      intent(in)    :: dims(2,N_BDRY+1)
+
+    integer :: d, id
+
+    d = dom%id + 1
+    id = idx (i, j, offs, dims) + 1
+
+    test_err_cur%data(d)%elts(id) = test_u_cur%data(d)%elts(id) - exact_sol(dom%node%elts(id))
+  end subroutine cal_err
   
 
   function exact_sol (p) result(val)

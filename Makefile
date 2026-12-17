@@ -75,7 +75,7 @@ FFLAGS += -O0 -g2 \
           -Wextra \
           -Wno-unused-dummy-argument \
           -Wline-truncation \
-          -Wno-trampolines \
+          -Wtrampolines \
           -fcheck=all \
           $(SANFLAGS)
 
@@ -89,6 +89,7 @@ FFLAGS += -O0 -g \
           -Wno-unused-dummy-argument \
           -Wline-truncation \
           -Wimplicit-interface \
+          -Wtrampolines \
           -Werror \
           -fmax-errors=10 \
           -fcheck=all \
@@ -127,7 +128,8 @@ $(error Unknown DEBUG='$(DEBUG)'; use false, asan, or check)
 
 endif
 
-# Force a non-executable stack on Linux
+# Force a non-executable stack on Linux. gfortran (13) passes an internal procedure through a trampoline on the stack
+# at -O0, which then faults: pass module procedures instead. The -O0 builds above warn about trampolines (check: error)
 ifeq ($(UNAME_S),Linux)
 LDFLAGS += -Wl,-z,noexecstack
 endif
