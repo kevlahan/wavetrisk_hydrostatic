@@ -303,6 +303,7 @@ contains
 
   subroutine print_log
     ! Prints out and saves logged data to a file
+    use main_mod, only : dt_taken ! the step just taken (after a checkpoint, dt is the next step's size)
     implicit none
 
     real(dp) :: timing
@@ -313,12 +314,12 @@ contains
        open (unit=12, file=trim (run_id)//'_log', action='WRITE', form='FORMATTED', position='APPEND')
        write (6,'(a,f10.4,a,f8.1, a,i2,a,i12,a,es9.2)') &
             'time [d] = ', time / DAY, &
-            ' dt [s] = ', dt, &
+            ' dt [s] = ', dt_taken, &
             ' Jmax = ',    level_end, &
             ' dof = ',     sum (n_active), &
             ' cpu = ',     timing
 
-       write (12,'(5(es15.9,1x),i2,1x,i12,1x,es15.9)')  time/DAY, dt, &
+       write (12,'(5(es15.9,1x),i2,1x,i12,1x,es15.9)')  time/DAY, dt_taken, &
             threshold(S_MASS,zlevels), threshold(S_TEMP,zlevels), threshold(S_VELO,zlevels), &
             level_end, sum (n_active), timing
        close (12)

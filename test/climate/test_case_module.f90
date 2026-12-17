@@ -650,6 +650,7 @@ contains
   subroutine print_log
     ! Prints out and saves logged data to a file
     use calendar_mod
+    use main_mod, only : dt_taken ! the step just taken (after a checkpoint, dt is the next step's size)
     implicit none
 
     integer  :: date, j, k, total_dof
@@ -668,7 +669,7 @@ contains
     if (rank == 0) then
        write (6,'(i0.8, f11.4, a, a, f8.1, a, a, i2, a, i12, a, es8.2)') &
             date, time / DAY, ' d', &
-            ' dt = ', dt, ' s', &
+            ' dt = ', dt_taken, ' s', &
             ' Jmax = ', level_end, &
             ' dof = ', sum (n_active), &
             ' cpu = ', timing
@@ -681,7 +682,7 @@ contains
        end if
 
        write (12,'(i0.8,1x,2(es15.9,1x),i2,1x,i12,1x,es15.9)') &
-            date, time, dt, level_end, sum (n_active), timing
+            date, time, dt_taken, level_end, sum (n_active), timing
     end if
   end subroutine print_log
   

@@ -362,6 +362,7 @@ contains
 
   subroutine print_log
     ! Prints out and saves logged data to a file
+    use main_mod, only : dt_taken ! the step just taken (after a checkpoint, dt is the next step's size)
     implicit none
 
     integer :: min_load, max_load
@@ -376,7 +377,7 @@ contains
        if (log_min_mass) then
           write (6,'(a,es12.6,4(a,es8.2),a,i2,a,i12,4(a,es9.2,1x))') &
                'time [d] = ', time/DAY, &
-               ' dt [s] = ', dt, &
+               ' dt [s] = ', dt_taken, &
                '  mass threshold = ', sum (threshold(S_MASS,:))/zlevels, &
                ' temp threshold = ', sum (threshold(S_TEMP,:))/zlevels, &
                ' velo threshold = ', sum (threshold(S_VELO,:))/zlevels, &
@@ -387,13 +388,13 @@ contains
                ' balance = ', rel_imbalance, &
                ' cpu = ', timing
 
-          write (12,'(5(es15.9,1x),i2,1x,i12,1x,4(es15.9,1x))')  time/DAY, dt, &
+          write (12,'(5(es15.9,1x),i2,1x,i12,1x,4(es15.9,1x))')  time/DAY, dt_taken, &
                threshold(S_MASS,zlevels), threshold(S_TEMP,zlevels), threshold(S_VELO,zlevels), &
                level_end, sum (n_active), min_mass, mass_error, rel_imbalance, timing
        else
           write (6,'(a,es12.6,4(a,es8.2),a,i2,a,i12,2(a,es9.2,1x))') &
                'time [d] = ', time/DAY, &
-               ' dt [s] = ', dt, &
+               ' dt [s] = ', dt_taken, &
                '  mass threshold = ', sum (threshold(S_MASS,:))/zlevels, &
                ' temp threshold = ', sum (threshold(S_TEMP,:))/zlevels, &
                ' velo threshold = ', sum (threshold(S_VELO,:))/zlevels, &
@@ -402,7 +403,7 @@ contains
                ' balance = ', rel_imbalance, &
                ' cpu = ', timing
 
-          write (12,'(5(es15.9,1x),i2,1x,i12,1x,2(es15.9,1x))')  time/DAY, dt, &
+          write (12,'(5(es15.9,1x),i2,1x,i12,1x,2(es15.9,1x))')  time/DAY, dt_taken, &
                threshold(S_MASS,zlevels), threshold(S_TEMP,zlevels), threshold(S_VELO,zlevels), &
                level_end, sum (n_active), rel_imbalance, timing
           close (12)
