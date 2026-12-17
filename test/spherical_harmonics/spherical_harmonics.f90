@@ -1,3 +1,129 @@
+module spherical_harmonics_procs_mod
+  ! Procedures passed to apply_onescale and apply_to_pole: module procedures, not internal ones of the program, since
+  ! gfortran passes an internal procedure through a trampoline on the stack at -O0, which faults on a
+  ! non-executable stack (-z noexecstack)
+  use shared_mod,      only : EDGE, LORT, N_BDRY, TRIAG, UPLT, z_null
+  use domain_mod,      only : Domain, dvelo, id_edge, idx, ke
+  use diagnostics_mod, only : gradi_e
+  use geom_mod,        only : cart2sph
+  use ops_mod,         only : Qperp
+  use test_case_mod,   only : data_loc, idata_loc, lat_loc, lon_loc
+  implicit none
+contains
+  subroutine cal_nl (dom, i, j, zlev, offs, dims)
+    ! Nonlinear terms for energy flux computation
+    
+    implicit none
+
+    type(Domain), intent(inout) :: dom
+    integer,      intent(in)    :: i, j, zlev
+    integer,      intent(in)    :: offs(N_BDRY+1)
+    integer,      intent(in)    :: dims(2,N_BDRY+1)
+
+    integer  :: id
+    integer  :: id_e(1:EDGE)
+
+    id   = idx (i, j, offs, dims)
+    id_e = id_edge (id)
+
+    dvelo(id_e) = - Qperp (dom, i, j, z_null, offs, dims)  - gradi_e (ke, dom, i, j, offs, dims)
+  end subroutine cal_nl
+
+
+  subroutine define_data_tri_pole (dom, p, i, j, zlev, offs, dims, ival)
+    
+    implicit none
+
+    type(Domain), intent(inout) :: dom
+    integer,      intent(in)    :: ival
+    integer,      intent(in)    :: i, j, p, zlev
+    integer,      intent(in)    :: offs(N_BDRY+1)
+    integer,      intent(in)    :: dims(2,N_BDRY+1)
+
+    integer :: id, id_t
+
+    id = idx (i, j, offs, dims)
+
+    idata_loc = idata_loc + 1
+    id_t = TRIAG*id + LORT + 1
+    data_loc(idata_loc) = dom%vort%elts(id_t)
+    call cart2sph (dom%ccentre%elts(id_t), lon_loc(idata_loc), lat_loc(idata_loc))
+
+    idata_loc = idata_loc + 1
+    id_t = TRIAG*id + UPLT + 1
+    data_loc(idata_loc) = dom%vort%elts(id_t)
+    call cart2sph (dom%ccentre%elts(id_t), lon_loc(idata_loc), lat_loc(idata_loc))
+  end subroutine define_data_tri_pole
+
+
+  subroutine define_data_tri (dom, i, j, zlev, offs, dims)
+    ! Stores vorticity and associated latitude-longitude coordinates for spherical harmonic calculation
+    ! (data on triangles)
+    
+    implicit none
+
+    type(Domain), intent(inout) :: dom
+    integer,      intent(in)    :: i, j, zlev
+    integer,      intent(in)    :: offs(N_BDRY+1)
+    integer,      intent(in)    :: dims(2,N_BDRY+1)
+
+    integer :: id, id_t
+
+    id = idx (i, j, offs, dims)
+
+    idata_loc = idata_loc + 1
+    id_t = TRIAG*id + LORT + 1
+    data_loc(idata_loc) = dom%vort%elts(id_t)
+    call cart2sph (dom%ccentre%elts(id_t), lon_loc(idata_loc), lat_loc(idata_loc))
+    
+    idata_loc = idata_loc + 1
+    id_t = TRIAG*id + UPLT + 1
+    data_loc(idata_loc) = dom%vort%elts(id_t)
+    call cart2sph (dom%ccentre%elts(id_t), lon_loc(idata_loc), lat_loc(idata_loc))
+  end subroutine define_data_tri
+
+
+  subroutine define_data_hex_pole (dom, p, i, j, zlev, offs, dims, ival)
+    
+    implicit none
+    
+    type(Domain), intent(inout) :: dom
+    integer,      intent(in)    :: ival
+    integer,      intent(in)    :: i, j, p, zlev
+    integer,      intent(in)    :: offs(N_BDRY+1)
+    integer,      intent(in)    :: dims(2,N_BDRY+1)
+
+    integer :: id
+
+    id = idx (i, j, offs, dims) + 1
+
+    idata_loc = idata_loc + 1
+    data_loc(idata_loc) = dom%press_lower%elts(id)
+    call cart2sph (dom%node%elts(id), lon_loc(idata_loc), lat_loc(idata_loc))
+  end subroutine define_data_hex_pole
+
+
+  subroutine define_data_hex (dom, i, j, zlev, offs, dims)
+    ! Stores vorticity and associated latitude-longitude coordinates for spherical harmonic calculation
+    ! (data on triangles)
+    
+    implicit none
+
+    type(Domain), intent(inout) :: dom
+    integer,      intent(in)    :: i, j, zlev
+    integer,      intent(in)    :: offs(N_BDRY+1)
+    integer,      intent(in)    :: dims(2,N_BDRY+1)
+    
+    integer :: id
+
+    id = idx (i, j, offs, dims) + 1
+
+    idata_loc = idata_loc + 1
+    data_loc(idata_loc) = dom%press_lower%elts(id)
+    call cart2sph (dom%node%elts(id), lon_loc(idata_loc), lat_loc(idata_loc))
+  end subroutine define_data_hex
+end module spherical_harmonics_procs_mod
+
 program spherical_harmonics
   ! Use SHTOOLS to compute global and local spherical harmonics power spectra from wavetrisk data interpolated to a uniform grid
   ! and projected to a uniform latitude longitude grid
@@ -26,6 +152,7 @@ program spherical_harmonics
   use test_case_mod
   use utils_mod
   use wavelet_mod
+  use spherical_harmonics_procs_mod
    
   implicit none
 
@@ -330,24 +457,6 @@ contains
   end subroutine flux_latlon_1layer
   
 
-  subroutine cal_nl (dom, i, j, zlev, offs, dims)
-    ! Nonlinear terms for energy flux computation
-    
-    implicit none
-
-    type(Domain), intent(inout) :: dom
-    integer,      intent(in)    :: i, j, zlev
-    integer,      intent(in)    :: offs(N_BDRY+1)
-    integer,      intent(in)    :: dims(2,N_BDRY+1)
-
-    integer  :: id
-    integer  :: id_e(1:EDGE)
-
-    id   = idx (i, j, offs, dims)
-    id_e = id_edge (id)
-
-    dvelo(id_e) = - Qperp (dom, i, j, z_null, offs, dims)  - gradi_e (ke, dom, i, j, offs, dims)
-  end subroutine cal_nl
 
   
   subroutine avg_spec (data_type)
@@ -731,98 +840,12 @@ contains
   end subroutine spectrum_sphere
 
   
-  subroutine define_data_tri_pole (dom, p, i, j, zlev, offs, dims, ival)
-    
-    implicit none
-
-    type(Domain), intent(inout) :: dom
-    integer,      intent(in)    :: ival
-    integer,      intent(in)    :: i, j, p, zlev
-    integer,      intent(in)    :: offs(N_BDRY+1)
-    integer,      intent(in)    :: dims(2,N_BDRY+1)
-
-    integer :: id, id_t
-
-    id = idx (i, j, offs, dims)
-
-    idata_loc = idata_loc + 1
-    id_t = TRIAG*id + LORT + 1
-    data_loc(idata_loc) = dom%vort%elts(id_t)
-    call cart2sph (dom%ccentre%elts(id_t), lon_loc(idata_loc), lat_loc(idata_loc))
-
-    idata_loc = idata_loc + 1
-    id_t = TRIAG*id + UPLT + 1
-    data_loc(idata_loc) = dom%vort%elts(id_t)
-    call cart2sph (dom%ccentre%elts(id_t), lon_loc(idata_loc), lat_loc(idata_loc))
-  end subroutine define_data_tri_pole
 
   
-  subroutine define_data_tri (dom, i, j, zlev, offs, dims)
-    ! Stores vorticity and associated latitude-longitude coordinates for spherical harmonic calculation
-    ! (data on triangles)
-    
-    implicit none
-
-    type(Domain), intent(inout) :: dom
-    integer,      intent(in)    :: i, j, zlev
-    integer,      intent(in)    :: offs(N_BDRY+1)
-    integer,      intent(in)    :: dims(2,N_BDRY+1)
-
-    integer :: id, id_t
-
-    id = idx (i, j, offs, dims)
-
-    idata_loc = idata_loc + 1
-    id_t = TRIAG*id + LORT + 1
-    data_loc(idata_loc) = dom%vort%elts(id_t)
-    call cart2sph (dom%ccentre%elts(id_t), lon_loc(idata_loc), lat_loc(idata_loc))
-    
-    idata_loc = idata_loc + 1
-    id_t = TRIAG*id + UPLT + 1
-    data_loc(idata_loc) = dom%vort%elts(id_t)
-    call cart2sph (dom%ccentre%elts(id_t), lon_loc(idata_loc), lat_loc(idata_loc))
-  end subroutine define_data_tri
 
   
-  subroutine define_data_hex_pole (dom, p, i, j, zlev, offs, dims, ival)
-    
-    implicit none
-    
-    type(Domain), intent(inout) :: dom
-    integer,      intent(in)    :: ival
-    integer,      intent(in)    :: i, j, p, zlev
-    integer,      intent(in)    :: offs(N_BDRY+1)
-    integer,      intent(in)    :: dims(2,N_BDRY+1)
-
-    integer :: id
-
-    id = idx (i, j, offs, dims) + 1
-
-    idata_loc = idata_loc + 1
-    data_loc(idata_loc) = dom%press_lower%elts(id)
-    call cart2sph (dom%node%elts(id), lon_loc(idata_loc), lat_loc(idata_loc))
-  end subroutine define_data_hex_pole
 
   
-  subroutine define_data_hex (dom, i, j, zlev, offs, dims)
-    ! Stores vorticity and associated latitude-longitude coordinates for spherical harmonic calculation
-    ! (data on triangles)
-    
-    implicit none
-
-    type(Domain), intent(inout) :: dom
-    integer,      intent(in)    :: i, j, zlev
-    integer,      intent(in)    :: offs(N_BDRY+1)
-    integer,      intent(in)    :: dims(2,N_BDRY+1)
-    
-    integer :: id
-
-    id = idx (i, j, offs, dims) + 1
-
-    idata_loc = idata_loc + 1
-    data_loc(idata_loc) = dom%press_lower%elts(id)
-    call cart2sph (dom%node%elts(id), lon_loc(idata_loc), lat_loc(idata_loc))
-  end subroutine define_data_hex
 
   
   subroutine cleanup

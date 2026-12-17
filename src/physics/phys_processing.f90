@@ -26,6 +26,13 @@ module phys_processing_mod
   private
 
   public :: get_coordinates, mean_values
+
+  ! The integrands passed to integrate_hex are module procedures, not internal ones: gfortran passes an internal
+  ! procedure through a trampoline on the stack at -O0, which faults on a non-executable stack (-z noexecstack)
+  ! Latitude bands, and the band areas and temperatures that the integrands accumulate (set by mean_values)
+  real(dp)                            :: high_lat_area, mid_lat_area, low_lat_area, low_lat_upper_lim, high_lat_lower_lim
+  real(dp), dimension(2)              :: mid_lat_range
+  real(dp), dimension(:), allocatable :: Low_Lat_avg, Mid_lat_avg, High_lat_avg
   
 contains
   subroutine mean_values (iwrt)
@@ -53,11 +60,9 @@ contains
     integer                       :: iwrt
     integer                       :: k
     
-    real(dp)                       :: area, high_lat_area, mid_lat_area, low_lat_area, low_lat_upper_lim, high_lat_lower_lim
+    real(dp)                       :: area
     real(dp), dimension(1:zlevels) :: z, T_avg, Total_Tavg, Pressure_avg, Geopot_avg
     real(dp), dimension(1:zlevels) :: Zonal_vel_avg, Meridional_avg, Zonal_KE_avg, Merid_KE_avg
-    real(dp), dimension(1:zlevels) :: Low_Lat_avg, Mid_lat_avg, High_lat_avg
-    real(dp), dimension(2)         :: mid_lat_range
     real(dp), dimension(0:Nsoil)   :: tsurf_soil_avg
     
     character(4)                  :: s_time
@@ -68,6 +73,8 @@ contains
     mid_lat_range      = (/ low_lat_upper_lim , high_lat_lower_lim /) ! mid latitude range
 
     ! Set latitude averages and area to zero
+    if (allocated (Low_Lat_avg)) deallocate (Low_Lat_avg, Mid_lat_avg, High_lat_avg)
+    allocate (Low_Lat_avg(1:zlevels), Mid_lat_avg(1:zlevels), High_lat_avg(1:zlevels))
     high_lat_area  = 0
     mid_lat_area   = 0
     low_lat_area   = 0
@@ -165,7 +172,8 @@ contains
 
        close (20)
     end if
-  contains
+  end subroutine mean_values
+
     real(dp) function temp_fun (dom, i, j, zlev, offs, dims)
       !-----------------------------------------------------------------------------------
       !
@@ -193,11 +201,11 @@ contains
       call cart2sph (dom%node%elts(id_i), lon, lat)
       lat = abs (lat)
 
-      mass      =>      sol(S_MASS,k)%data(d)%elts
-      temp      =>      sol(S_TEMP,k)%data(d)%elts
-      mean_m    => sol_mean(S_MASS,k)%data(d)%elts
-      mean_t    => sol_mean(S_TEMP,k)%data(d)%elts
-      exner     =>       exner_fun(k)%data(d)%elts
+      mass      =>      sol(S_MASS,zlev)%data(d)%elts ! zlev: the layer k that mean_values passes to integrate_hex
+      temp      =>      sol(S_TEMP,zlev)%data(d)%elts
+      mean_m    => sol_mean(S_MASS,zlev)%data(d)%elts
+      mean_t    => sol_mean(S_TEMP,zlev)%data(d)%elts
+      exner     =>       exner_fun(zlev)%data(d)%elts
 
       ! Pressure at layer centers and interfaces of the column and geopotential at next interface 
       call integrate_pressure_up (dom, i, j, zlev, offs, dims)
@@ -443,7 +451,6 @@ contains
 
       surf_soil_temp_fun = sol(S_TEMP,zlev)%data(d)%elts(id_i)
     end function surf_soil_temp_fun
-  end subroutine mean_values
 
 !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
 
