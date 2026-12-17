@@ -150,6 +150,9 @@ contains
        ! Apply initial conditions 
        call count_active
 
+       ! A start from rest (drake, climate) refines to max_level: the velocity norms are zero, so with dynamic thresholds
+       ! (tol times the norm) the velocity threshold is zero, and the test abs (wavelet) >= threshold (here and in the
+       ! masks) keeps every edge active. Intended: the first step runs on the full grid, and its adapt then coarsens it
        do while (level_end < max_level)
           if (rank == 0) write (6,'(a,i2,a,i2)') 'Initial refinement Level ', level_end, ' -> ', level_end+1
 
@@ -201,7 +204,10 @@ contains
 
     if (level_end /= level_start) then
        n_active = 0
-       do k = zmin, zmax
+       ! The model layers only, as the masks (mask_tol_vars). The other layers (soil, drake's free surface zlevels+1)
+       ! have fields that are zero with a zero threshold (tol times a zero norm), so all of those wavelets counted as
+       ! active and the initial refinement never stopped before max_level
+       do k = 1, zlevels
           do d = 1, size(grid)
              do v = scalars(1), scalars(2)
                 wc_s => wav_coeff(v,k)%data(d)%elts
