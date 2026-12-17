@@ -743,10 +743,14 @@ contains
     id2SW = idx (i_chd-1, j_chd-2, offs_chd, dims_chd)
     idSE  = idx (i_chd+1, j_chd-1, offs_chd, dims_chd)
 
+    ! The same 12 update terms as Restrict_scalar, so that Prolong_scalar inverts it. The id2NE slot (i_chd+1, j_chd+2)
+    ! lies in the patch or in its NORTH, EAST or NORTHEAST halo (offset <= 2 < BDRY_THICKNESS), which every patch has,
+    ! and holds the wavelet of the level l+1 node there, or zero where no patch holds that node (no exchange feeds it)
     scalar(id_chd+1) = scalar(id_par+1) - ( &
          wc_s(idE+1)   * dom%overl_areas%elts(idE  +1)%a(1) + &
          wc_s(idNE+1)  * dom%overl_areas%elts(idNE +1)%a(2) + &
          wc_s(idN2E+1) * dom%overl_areas%elts(idN2E+1)%a(3) + &
+         wc_s(id2NE+1) * dom%overl_areas%elts(id2NE+1)%a(4) + &
          wc_s(idN+1)   * dom%overl_areas%elts(idN  +1)%a(1) + &
          wc_s(idW+1)   * dom%overl_areas%elts(idW  +1)%a(2) + &
          wc_s(idNW+1)  * dom%overl_areas%elts(idNW +1)%a(3) + &
