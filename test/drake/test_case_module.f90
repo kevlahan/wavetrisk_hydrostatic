@@ -955,7 +955,8 @@ contains
 
     integer :: d, k, p
 
-    call update_bdry (q, NONE, 27)
+    ! Pointwise (each node's own values): q is not exchanged; the step's WT_after_step exchanges the result before
+    ! anything reads its halo
 
     do k = 1, zlevels
        ! Scalars

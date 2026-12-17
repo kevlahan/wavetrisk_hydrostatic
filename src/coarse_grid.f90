@@ -15,7 +15,7 @@ module coarse_grid_mod
        N_SUB_DOM, N_SUB_DOM_PER_DIM, PATCH_LEVEL, nghb_pt, NONE, ORIGIN, &
        RT, DG, UP, LORT, UPLT, TRIAG, SOUTHWEST, level_end, level_start, min_level, grid_type, z_null, theta_grid, dx_avg
   
-  use arch_mod,       only : barrier, loc_id, n_process, owner, rank
+  use arch_mod,       only : loc_id, owner, rank
   use comm_mod,       only : get_coord, set_coord
   use comm_mpi_mod,   only : comm_nodes3_mpi, sum_real, sync_max_real
   use domain_mod,     only : Domain, get_offs_domain, grid, idx, idx2
@@ -45,7 +45,7 @@ contains
     
     implicit none
     
-    integer        :: d_glo, d_HR, d_sub, fid, loz, p, r
+    integer        :: d_glo, d_HR, d_sub, fid, loz, p
     integer        :: offs(N_BDRY+1)
     integer        :: dims(2,N_BDRY+1)
     character(999) :: filename
@@ -69,28 +69,21 @@ contains
        return
     end if
 
-    do r = 1, n_process
+    ! Every rank reads at once: the file is only read, so no turn-taking (one rank at a time between barriers) is needed
+    write (filename, '(a,a,a,i3.3)')  "grids/", trim (grid_type), "_WT_", level_start-1
+    open (unit = fid, file = trim(filename), status = "old", form = "formatted", access = "stream", action = "read")
 
-       if (r /= rank+1) then ! read only if our turn, otherwise wait at barrier
-          call barrier
-          cycle 
-       end if
-
-       write (filename, '(a,a,a,i3.3)')  "grids/", trim (grid_type), "_WT_", level_start-1
-       open (unit = fid, file = trim(filename), status = "old", form = "formatted", access = "stream", action = "read")
-
-       p = 1
-       do d_HR = 1, N_ICOSAH_LOZENGE
-          loz = dom_id_from_HR_id (d_HR)
-          do d_sub = 1, N_SUB_DOM
-             d_glo = loz * N_SUB_DOM + sub_dom_id_from_HR_sub_id (d_sub)
-             if (owner(d_glo+1) == rank) call get_offs_Domain (grid(loc_id(d_glo+1)+1), p, offs, dims)
-             
-             call coord_from_file (d_glo, PATCH_LEVEL, fid, offs, dims, [ 0, 0])
-          end do
+    p = 1
+    do d_HR = 1, N_ICOSAH_LOZENGE
+       loz = dom_id_from_HR_id (d_HR)
+       do d_sub = 1, N_SUB_DOM
+          d_glo = loz * N_SUB_DOM + sub_dom_id_from_HR_sub_id (d_sub)
+          if (owner(d_glo+1) == rank) call get_offs_Domain (grid(loc_id(d_glo+1)+1), p, offs, dims)
+          
+          call coord_from_file (d_glo, PATCH_LEVEL, fid, offs, dims, [ 0, 0])
        end do
-       close (fid)
     end do
+    close (fid)
 
     call update_geom_check_grid
 
