@@ -787,7 +787,8 @@ contains
   end subroutine cal_min_dt
 
   real(dp) function cpt_min_mass ()
-    ! Calculates minimum relative mass
+    ! Calculates minimum relative mass over the active nodes (mask >= ADJZONE, as cpt_dt counts them); every node is
+    ! still checked for a collapsed layer
     implicit none
 
     min_mass_loc = 1e16_dp
@@ -842,7 +843,9 @@ contains
     if (mass_ratio <= 0.0_dp .or. ieee_is_nan (mass_ratio)) then
        write (6,'(a)') "A layer has collapsed ... aborting"
        call abort_run
-    else
+    else if (dom%mask_n%elts(id) >= ADJZONE) then
+       ! Inactive nodes hold interpolated values, and a save deletes the patches of some of them: they must not decide
+       ! the remap
        min_mass_loc = min (min_mass_loc, mass_ratio)
     end if
   end subroutine cal_min_mass
