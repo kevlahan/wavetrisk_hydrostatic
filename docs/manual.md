@@ -320,6 +320,8 @@ Version 2 stores the vertical remap counter with the model clock. Restart checks
 
 The reader also accepts version 1. For an exact continuation of a legacy run, set `WAVETRISK_LEGACY_IREMAP` to its known positive remap counter at the checkpoint. If omitted, the reader reports the counter it uses. Version 2 restores the saved value automatically. Earlier executables require version 1 archives. When both compressed and uncompressed files exist, the compressed archive is authoritative.
 
+Version 3 adds a remap flag. A checkpoint written during a run holds the state before that step's vertical remap, because the remap changes the solution but not the wavelet coefficients from which a restart rebuilds the finer levels. The restart then takes the step's remap decision (the remap counter, or the minimum relative mass), as a run without the save does. Versions 1 and 2 load as before.
+
 
 When a checkpoint is written during a run, the run is restarted immediately from the saved checkpoint. This allows for parallel load balancing and pruning of the adaptive data structure by deleting inactive patches which both occur only during checkpointing. A run can be restarted from a saved checkpoint.
 
