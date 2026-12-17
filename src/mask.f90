@@ -43,18 +43,17 @@ contains
 
     ! Set active grid at finest scale
     call apply_onescale (mask_tol_vars, level_end, z_null, 0, 1)
-    call comm_masks_mpi (level_end)
 
     ! Set active grid at coarser scales
     do l = level_end-1, level_start, -1
+       call comm_masks_mpi (l+1) ! the parent passes below read the masks of halo children
        call apply_onescale (mask_tol_vars, l, z_null, -1, 2)
 
        ! Add  parents to active mask at scale l if any of 6 child neighbours at scale l+1 are in active mask
        call apply_interscale (mask_parent_nodes, l, z_null, 0, 1) ! also modifies child mask
        call apply_interscale (mask_parent_edges, l, z_null, 0, 0)
-       call comm_masks_mpi (l)
     end do
-    call comm_masks_mpi (NONE)
+    call comm_masks_mpi (NONE) ! also level_start, whose halos nothing reads before
   end subroutine mask_active
 
   
@@ -86,13 +85,21 @@ contains
   
   subroutine mask_adj_finer_scale
     ! Add adjacent mask at finer scale
+    ! The child passes at level l read level l and write levels l and l+1; mask_edges_if_both_nodes at level l+1 reads
+    ! and writes level l+1 only. So running the child passes of all levels first, then one exchange of levels
+    ! level_start+1 .. level_end, gives the same masks as an exchange of each level between the passes.
     implicit none
     integer :: l
 
     do l = level_end-1, level_start, -1
        call apply_interscale (mask_adj_child,           l,   z_null,  0, 1)
        call apply_interscale (mask_adj_child_halo,      l,   z_null, -1, 0)
-       call comm_masks_mpi (l+1) ! mask_edges_if_both_nodes reads the node masks of halo children
+    end do
+
+    ! mask_edges_if_both_nodes reads the node masks of halo children
+    if (level_start < level_end) call comm_masks_mpi (level_start+1, level_end)
+
+    do l = level_end-1, level_start, -1
        call apply_onescale   (mask_edges_if_both_nodes, l+1, z_null,  0, 0)
     end do
     call comm_masks_mpi (NONE)
@@ -111,9 +118,10 @@ contains
        call comm_masks_mpi (l)
     end do
 
+    ! The passes after this block read and write levels level_start+1 .. level_end only: level_start goes with the final
+    ! exchange
     if (level_start < level_end) then
        call apply_interscale (mask_edges_consist, level_start, z_null, 0, 1) 
-       call comm_masks_mpi (level_start)  
        call comm_masks_mpi (level_start+1)
     end if
 

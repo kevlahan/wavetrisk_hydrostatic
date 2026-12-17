@@ -18,12 +18,15 @@
 !    l2) exchange those levels only, between Domains on the same rank (cp_bdry_inside) and on different ranks (MPI)
 !    alike, and leave the flag clear unless the range covers every level. Use a ranged exchange inside a level loop;
 !    the reader after the loop still calls update_bdry (f, NONE). Masks follow the same rule: comm_masks_mpi (l)
-!    moves level l only.
+!    moves level l only, comm_masks_mpi (l1, l2) levels l1 .. l2 and comm_masks_mpi (NONE) every level.
 ! 4. Split exchanges. update_bdry__start packs and sends; update_bdry__finish receives and installs. Work on
 !    other fields may run between them. Only ONE split exchange may be open at a time (the buffers and requests
 !    are shared), and the field must not be written, nor its flag changed, between start and finish.
 ! 5. Grid changes. When patches are added the receive lists and plans are rebuilt (comm_communication_mpi).
 !    That advances halo_epoch, so no exchange made before the change counts, for any field; nobody marks fields.
+!    halo_epoch advances on every rank together. What depends only on the grid and its receive lists may be kept
+!    until it changes (other modules read it, only this module changes it): get_halo_free_runs here, and in
+!    wavelet_mod the slot lists of fill_unowned_even and the global count of inverse_wavelet_transform's diagnostic.
 ! 6. Unfed slots. A halo slot is unfed when it is in no receive list (halo_slot_fed, halo_edge_fed in comm_mod are
 !    false), so no exchange writes it. There are three kinds: (a) slots with no patch at their level in any Domain;
 !    (b) the degenerate corner slots of a pentagon, which duplicate a node or stand for one that does not exist;
@@ -92,7 +95,7 @@ module comm_mpi_mod
   public :: gather_int, gather_vec, sum_int, sync_array, sync_max_real, sync_max_int, sync_min_int, sync_min_real, sum_real
   public :: XSUM_LIMBS, xsum_add, xsum_global, xsum_global_n
   public :: update_bdry, update_bdry1, update_bdry__finish, update_bdry__start
-  public :: Halo_Free_Runs, get_halo_free_runs
+  public :: Halo_Free_Runs, get_halo_free_runs, halo_epoch
   public :: write_level_mpi, write_load_conn
 
   integer                         :: nreq
@@ -191,7 +194,7 @@ module comm_mpi_mod
 
   ! Counts the changes of the communication structure (new patches, so new halo slots and new plans).
   ! A field's halos are current only if its last full exchange was made in the present epoch.
-  integer :: halo_epoch = 1
+  integer, protected :: halo_epoch = 1
 
 contains
 
@@ -1086,16 +1089,23 @@ contains
   end subroutine sync_pole_masks
 
 
-  subroutine comm_masks_mpi (l)
-    ! Communicate node and edge mask information between MPI processes.
+  subroutine comm_masks_mpi (l, l_last)
+    ! Communicates the node and edge masks of levels l .. l_last (level l alone if l_last is absent, every level if
+    ! l = NONE) between Domains, on other ranks and on this rank, in one collective.
+    ! An exchange reads only sent slots and writes only received ones, and no slot is both (HALO RULES 2 and 6 (c)).
+    ! So one exchange of several levels gives the same masks as one exchange per level with no pass in between.
     implicit none
 
-    integer, intent(in) :: l
+    integer, intent(in)           :: l
+    integer, intent(in), optional :: l_last
 
     integer :: d_dest, d_src, dest, src
-    integer :: i, id, kk
+    integer :: i, id, kk, l_hi
     integer :: r_dest, r_src
     integer :: ierr
+
+    l_hi = l
+    if (present (l_last)) l_hi = l_last
 
     send_buf_i%length = 0
 
@@ -1111,8 +1121,7 @@ contains
                 do i = 1, grid(d_src)%pack(AT_NODE,dest)%length
                    id = grid(d_src)%pack(AT_NODE,dest)%elts(i)
 
-                   if (l == NONE .or. &
-                        l == grid(d_src)%level%elts(abs(id)+1)) then
+                   if (in_range (d_src, abs(id))) then
 
                       call append (send_buf_i, grid(d_src)%mask_n%elts(abs(id)+1))
                    end if
@@ -1121,8 +1130,7 @@ contains
                 do i = 1, grid(d_src)%pack(AT_EDGE,dest)%length
                    id = grid(d_src)%pack(AT_EDGE,dest)%elts(i)
 
-                   if (l == NONE .or. &
-                        l == grid(d_src)%level%elts(abs(id)/EDGE+1)) then
+                   if (in_range (d_src, abs(id)/EDGE)) then
 
                       call append (send_buf_i, grid(d_src)%mask_e%elts(abs(id)+1))
                    end if
@@ -1148,8 +1156,7 @@ contains
                 do i = 1, grid(d_dest)%unpk(AT_NODE,src)%length
                    id = abs(grid(d_dest)%unpk(AT_NODE,src)%elts(i))
 
-                   if (l == NONE .or. &
-                        l == grid(d_dest)%level%elts(id+1)) then
+                   if (in_range (d_dest, id)) then
                       recv_buf_i%length = recv_buf_i%length + 1
                    end if
                 end do
@@ -1157,8 +1164,7 @@ contains
                 do i = 1, grid(d_dest)%unpk(AT_EDGE,src)%length
                    id = abs(grid(d_dest)%unpk(AT_EDGE,src)%elts(i))
 
-                   if (l == NONE .or. &
-                        l == grid(d_dest)%level%elts(id/EDGE+1)) then
+                   if (in_range (d_dest, id/EDGE)) then
                       recv_buf_i%length = recv_buf_i%length + 1
                    end if
                 end do
@@ -1196,7 +1202,7 @@ contains
     end if
 
     ! Communicate between domains owned by the same process.
-    call comm_masks (l) ! Domains on this rank: the same level as between ranks
+    call comm_masks (l, l_hi) ! Domains on this rank: the same levels as between ranks
 
     ! Unpack data received from remote processes.
     kk = 0
@@ -1211,8 +1217,7 @@ contains
              do i = 1, grid(d_dest)%unpk(AT_NODE,src)%length
                 id = grid(d_dest)%unpk(AT_NODE,src)%elts(i)
 
-                if (l == NONE .or. &
-                     l == grid(d_dest)%level%elts(abs(id)+1)) then
+                if (in_range (d_dest, abs(id))) then
 
                    kk = kk + 1
 
@@ -1229,8 +1234,7 @@ contains
              do i = 1, grid(d_dest)%unpk(AT_EDGE,src)%length
                 id = grid(d_dest)%unpk(AT_EDGE,src)%elts(i)
 
-                if (l == NONE .or. &
-                     l == grid(d_dest)%level%elts(abs(id)/EDGE+1)) then
+                if (in_range (d_dest, abs(id)/EDGE)) then
 
                    kk = kk + 1
 
@@ -1249,6 +1253,17 @@ contains
     if (kk /= recv_buf_i%length) then
        error stop "comm_masks_mpi: receive buffer length mismatch"
     end if
+  contains
+    logical function in_range (d, id)
+      ! True if the masks of node id of Domain d (or of its edges) are exchanged; the level is read only if needed
+      integer, intent(in) :: d, id
+
+      if (l == NONE) then
+         in_range = .true.
+      else
+         in_range = grid(d)%level%elts(id+1) >= l .and. grid(d)%level%elts(id+1) <= l_hi
+      end if
+    end function in_range
   end subroutine comm_masks_mpi
 
 

@@ -868,10 +868,14 @@ contains
        call apply_bdry (set_penal,      z_null, 0, 1)
        call apply_bdry (init_mean,      z_null, 0, 1)
     end if
-    topography%bdry_uptodate = .false.
-    penal_node%bdry_uptodate = .false.
-    penal_edge%bdry_uptodate = .false.
-    sol_mean%bdry_uptodate   = .false.
+    ! Stale only if written here (HALO RULES 2): on a step without new patches these fields are unchanged and the
+    ! exchanges below return at once. A patch added on any rank advances halo_epoch on all, so all ranks exchange then
+    if (istep == 0 .or. any (grid%patch%length > n_patch_old)) then
+       topography%bdry_uptodate = .false.
+       penal_node%bdry_uptodate = .false.
+       penal_edge%bdry_uptodate = .false.
+       sol_mean%bdry_uptodate   = .false.
+    end if
 
     call update_bdry (topography, NONE)
     call update_bdry (penal_node, NONE)

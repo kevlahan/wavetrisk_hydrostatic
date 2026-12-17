@@ -1008,11 +1008,11 @@ contains
   end subroutine create_comm_pole
 
   
-  subroutine comm_masks (l)
-    ! Copies the masks of level l (every level if l = NONE) between Domains on this rank
+  subroutine comm_masks (l, l_last)
+    ! Copies the masks of levels l .. l_last (every level if l = NONE) between Domains on this rank
     implicit none
 
-    integer, intent(in) :: l
+    integer, intent(in) :: l, l_last
 
     integer :: dest_glo, dest_id, dest_loc
     integer :: src_glo, src_id, src_loc
@@ -1031,7 +1031,7 @@ contains
              dest_id = &
                   grid(dest_loc)%unpk(AT_NODE,src_glo+1)%elts(i)
 
-             if (l /= NONE .and. l /= grid(dest_loc)%level%elts(abs(dest_id)+1)) cycle
+             if (.not. in_range (dest_loc, abs(dest_id))) cycle
 
              grid(dest_loc)%mask_n%elts(abs(dest_id)+1) = &
                   grid(src_loc)%mask_n%elts(abs(src_id)+1)
@@ -1044,13 +1044,24 @@ contains
              dest_id = &
                   grid(dest_loc)%unpk(AT_EDGE,src_glo+1)%elts(i)
 
-             if (l /= NONE .and. l /= grid(dest_loc)%level%elts(abs(dest_id)/EDGE+1)) cycle
+             if (.not. in_range (dest_loc, abs(dest_id)/EDGE)) cycle
 
              grid(dest_loc)%mask_e%elts(abs(dest_id)+1) = &
                   grid(src_loc)%mask_e%elts(abs(src_id)+1)
           end do
        end do
     end do
+  contains
+    logical function in_range (d, id)
+      ! True if the masks of node id of Domain d (or of its edges) are copied; the level is read only if needed
+      integer, intent(in) :: d, id
+
+      if (l == NONE) then
+         in_range = .true.
+      else
+         in_range = grid(d)%level%elts(id+1) >= l .and. grid(d)%level%elts(id+1) <= l_last
+      end if
+    end function in_range
   end subroutine comm_masks
 
   

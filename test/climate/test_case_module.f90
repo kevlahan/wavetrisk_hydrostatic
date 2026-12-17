@@ -774,6 +774,7 @@ contains
     use wavelet_mod
     implicit none
     integer :: d, p
+    logical :: written
 
     if (istep /= 0) then
        do d = 1, size(grid)
@@ -794,8 +795,13 @@ contains
        end if
        call apply_bdry (init_mean, z_null, 0, 1)
     end if
-    topography%bdry_uptodate = .false.
-    sol_mean%bdry_uptodate   = .false.
+    ! Stale only if written here (HALO RULES 2): on a step without new patches these fields are unchanged and the
+    ! exchanges below return at once. A patch added on any rank advances halo_epoch on all, so all ranks exchange then
+    written = istep == 0 .or. any (grid%patch%length > n_patch_old)
+    if (written) then
+       topography%bdry_uptodate = .false.
+       sol_mean%bdry_uptodate   = .false.
+    end if
     
     call update_bdry (topography, NONE)
     call update_bdry (sol_mean,   NONE)
@@ -811,7 +817,7 @@ contains
        else ! need to set values over entire grid on restart
           call apply_bdry (cal_sso_param, z_null, 0, 1)
        end if
-       sso_param%bdry_uptodate = .false.
+       if (written) sso_param%bdry_uptodate = .false.
        
        call update_bdry (sso_param, NONE)
     end if
