@@ -15,8 +15,11 @@ contains
     ! Computes order = "1", "2", "inf", or "min" norm of prognostic variables.
     !
     ! The l1 and l2 norms are computed as area integrals over the adaptive triangular grid.
+    !
+    ! Only the model layers 1:zlevels: the thresholds made from the norms are read for those layers only (mask_tol_vars).
+    ! The other layers (soil zmin:0, the free surface zlevels+1) keep the initial value below (0, or 1e16 for "min").
     
-    use shared_mod,     only : MATH_PI, radius, zmin, zmax
+    use shared_mod,     only : MATH_PI, radius, zlevels
     use comm_mpi_mod,   only : sum_int, sum_real, sync_max_real, sync_min_real, update_bdry
     use shared_mod,     only : NONE
     use domain_ops_mod, only : apply, apply_bdry
@@ -33,7 +36,7 @@ contains
     Area = 4.0_dp*MATH_PI*radius**2
 
     ! The integrands read halo nodes (neighbours of patch boundary nodes)
-    call update_bdry (sol, NONE, 979)
+    call update_bdry (sol(:,1:zlevels), NONE, 979)
 
     ! Initialize norms.
     select case (order)
@@ -45,9 +48,9 @@ contains
 
     if (order == "2") then
        ! All layers and variables in one pass, summed exactly (independent of the Domain layout)
-       allocate (l2_sums(3, zmin:zmax))
-       call integrate_tri3 (l2_mass_fun, l2_temp_fun, l2_velo_fun, zmin, zmax, l2_sums)
-       do k = zmin, zmax
+       allocate (l2_sums(3, 1:zlevels))
+       call integrate_tri3 (l2_mass_fun, l2_temp_fun, l2_velo_fun, 1, zlevels, l2_sums)
+       do k = 1, zlevels
           lnorm(S_MASS, k) = sqrt (l2_sums(1,k) / Area)
           lnorm(S_TEMP, k) = sqrt (l2_sums(2,k) / Area)
           lnorm(S_VELO, k) = sqrt (l2_sums(3,k) / Area)
@@ -55,7 +58,7 @@ contains
        return
     end if
 
-    do k = zmin, zmax
+    do k = 1, zlevels
        select case (order)
        case ("1")
           lnorm(S_MASS, k) = integrate_tri (l1_mass_fun, k) / Area
