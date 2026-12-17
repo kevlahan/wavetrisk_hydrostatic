@@ -103,7 +103,8 @@ contains
 
     integer :: d, k, l, v
 
-    call update_bdry (wav, NONE, 901)
+    ! No exchange: compress reads only the masks and writes zeros (HALO RULES 1 and 2), and the caller's inverse
+    ! transform exchanges the wavelets before reading them
     
     do k = 1, size (wav, 2)
        do l = level_start+1, level_end
@@ -132,7 +133,8 @@ contains
 
     integer :: d, l
 
-    call update_bdry (wav, NONE, 902)
+    ! No exchange: compress reads only the masks and writes zeros (HALO RULES 1 and 2), and the caller's inverse
+    ! transform exchanges the wavelets before reading them
     do d = 1, size (grid)
        do l = level_start+1, level_end
           wc_s => wav%data(d)%elts
@@ -153,7 +155,8 @@ contains
 
     integer :: d, k, l
 
-    call update_bdry (wav, NONE, 903)
+    ! No exchange: compress reads only the masks and writes zeros (HALO RULES 1 and 2), and the caller's inverse
+    ! transform exchanges the wavelets before reading them
     do k = 1, size(wav)
        do d = 1, size (grid)
           do l = level_start+1, level_end
