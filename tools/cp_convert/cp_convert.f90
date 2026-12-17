@@ -27,7 +27,11 @@ program cp_convert
   !   3. After the inverse transform, write the record of each new Domain: header (clocks, remap phase and thresholds
   !      as loaded), pole values and root patch values (legacy's restarted J5 values), then the records of step 2.
   !   4. Write the directory: global ids from the j5_root mapping, loads (domain_load restricted to the nodes and
-  !      edges of the J5 patch and its descendants, after the restart), offsets and sizes; CP_VERSION 2.
+  !      edges of the J5 patch and its descendants, after the restart), offsets and sizes; CP_VERSION 3 for a
+  !      version 3 checkpoint, else 2 (the version the legacy restart reads it as).
+  !   A version 3 checkpoint holds the state before its step's vertical remap; the restart takes the remap decision
+  !   after the inverse transform. The converter stops before that decision (step 1), so the new checkpoint keeps the
+  !   remap flag and the size of the step taken as loaded, and the 640 restart takes the same decision.
   !
   ! !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
   use mpi_f08
@@ -45,7 +49,7 @@ program cp_convert
 
   use adapt_mod,           only : adapt
   use arch_mod,            only : comm, cp_load, finalize, glo_id, init_arch_mod, n_process, rank
-  use checkpoint_mod,      only : load_adapt_mpi, read_checkpoint_directory
+  use checkpoint_mod,      only : load_adapt_mpi, loaded_version, read_checkpoint_directory, remap_pending
   use comm_mpi_mod,        only : init_comm_mpi_mod
   use domain_mod,          only : chd_offs, get_offs_Domain, grid, idx, sol, tke, wav_coeff, wav_tke
   use init_mod,            only : dump, set_thresholds
@@ -65,7 +69,6 @@ program cp_convert
   ! The 640-Domain checkpoint layout (checkpoint_mod with N_GLO_DOMAIN = 640)
   integer,        parameter :: NEW_DOMAINS = 640
   integer(int64), parameter :: CP_MAGIC    = int (z'5741564554524953', int64)
-  integer(int64), parameter :: OUT_VERSION = 2_int64 ! the version 3 record adds the remap flag (see write_header)
   integer(int64), parameter :: LOAD_POS    = 24_int64
   integer(int64), parameter :: OFFSET_POS  = LOAD_POS   + 4_int64 * NEW_DOMAINS
   integer(int64), parameter :: NBYTES_POS  = OFFSET_POS + 8_int64 * NEW_DOMAINS
@@ -73,6 +76,9 @@ program cp_convert
 
   integer                     :: d, c, n_new
   integer                     :: istep0, iwrite0, iremap0
+  integer(int64)              :: out_version                     ! 3 for a version 3 checkpoint, else 2
+  logical                     :: pending0                        ! remap flag as loaded (version 3)
+  real(dp)                    :: dt_taken0 = 0.0_dp              ! size of the step taken before the save (version 3)
   integer(int64)              :: itime0
   real(dp)                    :: time0
   real(dp),       allocatable :: threshold0(:,:)
@@ -156,7 +162,7 @@ program cp_convert
 
   call init_basic
   call init_structures
-  call load_adapt_mpi (cp_idx)
+  call load_adapt_mpi (cp_idx, dt_taken0)
 
   ! Clocks, remap phase and thresholds as loaded (restart later recomputes itime from time)
   istep0  = istep_cumul
@@ -165,6 +171,8 @@ program cp_convert
   iwrite0 = iwrite
   iremap0 = iremap
   threshold0 = threshold
+  pending0 = remap_pending
+  out_version = merge (3_int64, 2_int64, loaded_version >= 3_int64)
 
   ! 2. The checkpoint's tree below each J5 patch, as loaded
   n_new = 4 * size(grid)
@@ -286,7 +294,8 @@ contains
 
 
   subroutine write_header (u)
-    ! dump_domain's header (CP_VERSION 2) with the clocks, remap phase and thresholds as loaded
+    ! dump_domain's header (CP_VERSION 2 or 3) with the clocks, remap phase, remap flag, size of the step taken and
+    ! thresholds as loaded
     integer, intent(in) :: u
     integer(int64) :: p0, p1
 
@@ -295,9 +304,10 @@ contains
     write (u) itime0
     write (u) iwrite0
     write (u) iremap0
-    ! CP_VERSION 3 (draft claude/m3-save-before-remap) adds here the remap flag, merge (1, 0, remap_pending): a
-    ! converted checkpoint holds a restart state, whose remap (if any) is already applied, so it would write 0
-    if (OUT_VERSION >= 3_int64) write (u) 0
+    if (out_version >= 3_int64) then
+       write (u) merge (1, 0, pending0)
+       write (u) dt_taken0
+    end if
     write (u) threshold0
     inquire (unit=u, pos=p0)
     call dump (u)
@@ -493,7 +503,7 @@ contains
     if (rank == 0) then
        open (newunit = unit, file = filename, status = 'replace', access = 'stream', form = 'unformatted', &
             action = 'write')
-       write (unit) CP_MAGIC, OUT_VERSION, int (NEW_DOMAINS, int64), dir_load, dir_off, dir_len
+       write (unit) CP_MAGIC, out_version, int (NEW_DOMAINS, int64), dir_load, dir_off, dir_len
        write (unit) buf
        do r = 1, n_process-1
           call MPI_Recv (bytes, 1, MPI_INTEGER8, r, 0, comm, status)
@@ -521,7 +531,7 @@ contains
        inquire (unit=unit, size=fsize)
        read (unit, iostat=rc) header, rd_load, rd_off, rd_len
        valid = rc == 0
-       if (valid) valid = all (header == [CP_MAGIC, OUT_VERSION, int (NEW_DOMAINS, int64)]) .and. &
+       if (valid) valid = all (header == [CP_MAGIC, out_version, int (NEW_DOMAINS, int64)]) .and. &
             all (rd_load == dir_load) .and. all (rd_off == dir_off) .and. all (rd_len == dir_len) .and. &
             fsize == DATA_POS + sum (dir_len)
     end if
@@ -544,8 +554,8 @@ contains
        close (unit, status = 'delete')
 
        open (newunit = unit, file = out_dir // '/' // base // '.dir.txt', status = 'replace', action = 'write')
-       write (unit,'(a)') '# new_id legacy_id child load offset nbytes (CP_VERSION 2, 640 Domains; from ' // &
-            base // ', 160 Domains)'
+       write (unit,'(a,i0,a)') '# new_id legacy_id child load offset nbytes (CP_VERSION ', out_version, &
+            ', 640 Domains; from ' // base // ', 160 Domains)'
        do i = 1, NEW_DOMAINS
           write (unit,'(i4,1x,i4,1x,i2,1x,i10,1x,i14,1x,i12)') i-1, dir_from(i)/4, modulo (dir_from(i), 4) + 1, &
                dir_load(i), dir_off(i), dir_len(i)
@@ -554,8 +564,10 @@ contains
 
        write (6,'(a,i0,a,i0,a)') 'cp_convert: wrote ' // filename // '.zst (', DATA_POS + sum (dir_len), &
             ' bytes uncompressed, ', NEW_DOMAINS, ' Domains)'
-       write (6,'(a,i0,a,i0,a,i0,a,i0)') 'cp_convert: step ', istep0, ', remap phase ', iremap0, &
-            ', new loads sum ', sum (int (dir_load, int64)), ', legacy loads sum ', sum (int (cp_load, int64))
+       write (6,'(a,i0,a,i0,a,i0,a,l1,a,es23.16)') 'cp_convert: CP_VERSION ', out_version, ', step ', istep0, &
+            ', remap phase ', iremap0, ', remap flag ', pending0, ', step taken ', dt_taken0
+       write (6,'(a,i0,a,i0)') 'cp_convert: new loads sum ', sum (int (dir_load, int64)), &
+            ', legacy loads sum ', sum (int (cp_load, int64))
        write (6,'(a,i0,1x,i0,a,f8.3)') 'cp_convert: new loads min max ', minval (dir_load), maxval (dir_load), &
             ', max/mean ', maxval (dir_load) / (sum (real (dir_load, dp)) / NEW_DOMAINS)
     end if
