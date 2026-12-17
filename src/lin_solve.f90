@@ -499,7 +499,8 @@ contains
   
   function l2 (s, l) result(val)
     ! Returns l_2 norm of scalar s at scale l
-    ! (exact sum over the nodes of the adjacent zone, each counted once: independent of the Domain layout)
+    ! (exact sum over the nodes of the adjacent zone, each counted once, the poles in their owner only:
+    ! independent of the Domain layout)
     
     implicit none
     
@@ -540,7 +541,7 @@ contains
   
   function dot_product_ff (s1, s2, l) result(val)
     ! Calculates dot product of s1 and s2 at scale l
-    ! (exact sum over the nodes, each counted once: independent of the Domain layout)
+    ! (exact sum over the nodes, each counted once, the poles in their owner only: independent of the Domain layout)
     ! (the boundaries of s1 and s2 at scale l must be current: they are not exchanged here)
     implicit none
     integer,                   intent(in)    :: l

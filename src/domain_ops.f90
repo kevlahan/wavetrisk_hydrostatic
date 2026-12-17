@@ -260,8 +260,8 @@ contains
 
   
   subroutine apply_no_bdry_to_patch(routine, dom, p, zlev)
-    ! Apply routine to one patch, excluding boundary cells.
-    ! Apply the pole point only when patch p contains a pole.
+    ! Apply routine to one patch, excluding boundary cells, and to the pole if patch p holds it and this Domain
+    ! owns it: over all Domains every node is visited once (used for global sums).
     implicit none
 
     procedure(sub4)             :: routine
@@ -274,8 +274,8 @@ contains
 
   
   subroutine apply_to_pole_one_patch (routine, dom, p, zlev)
-    ! Apply routine to the pole point of patch p, provided p lies
-    ! on one of the domain's pole branches.
+    ! Apply routine to the pole point of patch p, provided p lies on one of the Domain's pole branches and
+    ! the Domain owns that pole (HALO RULES, rule 7): the other four Domains hold copies, which are not counted.
     implicit none
 
     procedure(sub4)             :: routine
@@ -289,6 +289,7 @@ contains
     do c = SOUTHEAST, NORTHWEST, 2
        if (.not. dom%penta(c)) cycle
        if (dom%neigh(c) /= POLE) cycle
+       if (.not. dom%pole_master(c/2-2)) cycle ! a copy
 
        ! Follow the refinement branch containing this pole.
        p_cur = 1

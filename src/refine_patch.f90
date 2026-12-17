@@ -2,11 +2,11 @@ module refine_patch_mod
   use kind_mod,   only : dp
   
   use shared_mod, only : ADJSPACE, BDRY_THICKNESS, EDGE, N_BDRY, N_CHDRN, IMINUSJPLUS, IPLUSJMINUS, N_CHDRN, NONE, POLE, RESTRCT, &
-       z_null, S_DIVU, S_ROTU, S_VELO, RT, DG, UP, ORIGIN, TRIAG, ZERO, FALSE, TRUE, sso,  &
+       min_level, NORTHWEST, SOUTHEAST, z_null, S_DIVU, S_ROTU, S_VELO, RT, DG, UP, ORIGIN, TRIAG, ZERO, FALSE, TRUE, sso,  &
       level_start, level_end, max_level, scalars, vert_diffuse, zlevels, zmin, zmax, n_domain
 
   use arch_mod,       only : rank
-  use comm_mod,       only : update_comm
+  use comm_mod,       only : halo_slot_fed, update_comm
   use dyn_arrays,     only : append, extend
   use geom_mod,       only : init_Coord, mid_pt
   use init_mod,       only : Areas, ccentre,  ccentre_penta, coriolis, cpt_areas, cpt_triarea, lengths, midpt
@@ -14,7 +14,7 @@ module refine_patch_mod
   use wavelet_mod,    only : set_RF_wgts, set_WT_wgts
 
   use comm_mpi_mod,   only : comm_masks_mpi, comm_communication_mpi, comm_nodes9_mpi, comm_patch_conn_mpi, &
-       sync_max_int
+       sum_int, sync_max_int
 
   use domain_mod, only : add_patch_Domain, chd_offs, get_offs_Domain, grid, Domain, exner_fun, penal_node, penal_edge, idx, &
        id_edge, is_penta, Kt, Kv, sso_param, tke, wav_tke, &
@@ -30,9 +30,14 @@ module refine_patch_mod
   public :: refine, refine_patch, refine_patch1, refine_patch2
   public :: add_second_level, check_child_required, max_level_exceeded, post_refine
   public :: fill_up_level
+  public :: check_pole_rings, pole_ring_exists, pole_ring_required, pole_rings_on
   
   integer, parameter :: DOF_PER_PATCH = PATCH_SIZE * PATCH_SIZE * (EDGE + 1)
   logical            :: max_level_exceeded = .false.
+
+  ! The pole rule (HALO RULES, rule 7) is applied in post_refine unless this is false. Only the checkpoint load
+  ! clears it, while it rebuilds the saved grid level by level, and sets it again before its last post_refine.
+  logical            :: pole_rings_on = .true.
   
   
 contains
@@ -84,31 +89,228 @@ contains
   
 
   subroutine post_refine
-    
+    ! Connects the patches added since the last call and rebuilds the exchange lists. Called on every rank the same
+    ! number of times. The pole rule (HALO RULES, rule 7: the five corner patches at a pole exist at a level
+    ! together) is applied here, which covers adaptive refinement (refine) and fill_up_level. The two other ways
+    ! patches are created do not need it: add_second_level creates every child of every root patch, and the
+    ! checkpoint load rebuilds a saved grid with the rule switched off and applies it once at the end.
+    ! Precondition of the loop: when complete_pole_rings adds a corner patch, its parent is already connected to
+    ! the other four Domains, i.e. the parent went through an earlier pass or call. complete_pole_rings ensures it
+    ! by completing only the lowest incomplete level per pass, and asserts it where it can (the parent's pole slot
+    ! is fed).
     implicit none
-    
+
     integer :: d, p
+    logical :: more
 
-    call comm_masks_mpi (NONE)
+    do
+       more = .false.
+       if (pole_rings_on) more = complete_pole_rings ()
 
-    level_end = sync_max_int (level_end)
+       call comm_masks_mpi (NONE)
 
-    do d = 1, n_domain(rank+1)
-       do p = 3, grid(d)%patch%length
-          call connect_children (grid(d), p-1)
+       level_end = sync_max_int (level_end)
+
+       do d = 1, n_domain(rank+1)
+          do p = 3, grid(d)%patch%length
+             call connect_children (grid(d), p-1)
+          end do
+       end do
+
+       call comm_patch_conn_mpi
+
+       do d = 1, size(grid)
+          call update_comm (grid(d))
+       end do
+
+       call comm_communication_mpi
+       call comm_nodes9_mpi (get_areas, set_areas)
+       call apply_to_penta (area_post_comm, NONE, z_null)
+
+       if (.not. more) exit ! one level per pass: a new patch is connected through its parent's connections
+    end do
+
+    if (pole_rings_on) call check_pole_rings
+  end subroutine post_refine
+
+
+  function pole_ring_exists () result(n)
+    ! n(k,l) = number of Domains, over all ranks, that hold the corner patch at pole k (1 = SOUTHEAST, 2 = NORTHWEST)
+    ! at level l. One reduction, made by every rank whether or not it holds a pole Domain.
+    implicit none
+
+    integer :: n(2,min_level-1:max_level)
+
+    integer :: c, d, k, p
+    integer :: n_loc(2*(max_level-min_level+2))
+
+    n = 0
+    do d = 1, size(grid)
+       do c = SOUTHEAST, NORTHWEST, 2
+          if (grid(d)%neigh(c) /= POLE) cycle
+          k = c/2 - 2
+
+          p = 1
+          do while (p > 0)
+             n(k,grid(d)%patch%elts(p+1)%level) = n(k,grid(d)%patch%elts(p+1)%level) + 1
+             p = grid(d)%patch%elts(p+1)%children(c-4)
+          end do
        end do
     end do
 
-    call comm_patch_conn_mpi
+    n_loc = reshape (n, [size(n_loc)])
+    n     = reshape (sum_int (n_loc), shape (n))
+  end function pole_ring_exists
 
+
+  function pole_ring_required () result(req)
+    ! req(k,l) is true if the corner patches at pole k and level l are kept when the grid is saved (the pole rule
+    ! for the save). Level by level: the patches at l+1 are kept if those at l are kept and at least one of the five
+    ! Domains requires its own (check_child_required). One reduction, made by every rank.
+    implicit none
+
+    logical :: req(2,min_level-1:max_level)
+
+    integer :: c, d, k, l, p_chd, p_par
+    integer :: n(2,min_level-1:max_level)
+    integer :: n_loc(2*(max_level-min_level+2))
+
+    n = 0
     do d = 1, size(grid)
-       call update_comm (grid(d))
+       do c = SOUTHEAST, NORTHWEST, 2
+          if (grid(d)%neigh(c) /= POLE) cycle
+          k = c/2 - 2
+
+          p_par = 1
+          do while (p_par > 0)
+             p_chd = grid(d)%patch%elts(p_par+1)%children(c-4)
+             if (p_chd <= 0) exit
+             if (check_child_required (grid(d), p_par, c-5)) n(k,grid(d)%patch%elts(p_chd+1)%level) = 1
+             p_par = p_chd
+          end do
+       end do
     end do
 
-    call comm_communication_mpi
-    call comm_nodes9_mpi (get_areas, set_areas)
-    call apply_to_penta (area_post_comm, NONE, z_null)
-  end subroutine post_refine
+    n_loc = reshape (n, [size(n_loc)])
+    n     = reshape (sum_int (n_loc), shape (n))
+
+    req(:,min_level-1:min_level) = .true. ! the save keeps every patch up to level min_level
+    do l = min_level, max_level-1
+       req(:,l+1) = req(:,l) .and. n(:,l+1) > 0
+    end do
+  end function pole_ring_required
+
+
+  function complete_pole_rings () result(more)
+    ! The pole rule: if any of the five Domains at a pole holds its corner patch at level l, all five do.
+    ! The pole has one owner (pole_master) whose value the other four receive; the owner's stencil takes one node
+    ! and one edge from each of the five Domains, so its value is right only if all five patches exist. The usual
+    ! refinement rule (check_child_required) cannot ensure this: over a pole a Domain sees only the first ring of
+    ! its neighbours, not BDRY_THICKNESS rows.
+    ! Each call completes, at each pole, the lowest incomplete level only: its parents, one level down, form a
+    ! complete ring that an earlier pass or call has connected. more is true (on every rank: it is computed from
+    ! the global counts) if a higher level is still incomplete. After refine, fill_up_level and init at most one
+    ! level is incomplete; several can be only after loading a checkpoint written before this rule.
+    implicit none
+
+    logical :: more
+
+    integer :: c, d, i, k, l, p_chd, p_par
+    integer :: l_grow(2)
+    integer :: offs(N_BDRY+1)
+    integer :: dims(2,N_BDRY+1)
+    integer :: n(2,min_level-1:max_level)
+
+    n = pole_ring_exists ()
+
+    ! Lowest incomplete level at each pole (NONE if all complete)
+    more   = .false.
+    l_grow = NONE
+    do k = 1, 2
+       do l = min_level-1, max_level
+          if (n(k,l) == 0 .or. n(k,l) == 5) cycle
+          if (l_grow(k) == NONE) then
+             l_grow(k) = l
+          else
+             more = .true.
+          end if
+       end do
+    end do
+
+    do d = 1, size(grid)
+       do c = SOUTHEAST, NORTHWEST, 2
+          if (grid(d)%neigh(c) /= POLE) cycle
+          k = c/2 - 2
+          if (l_grow(k) == NONE) cycle
+
+          ! Corner patch of this Domain at the level below the one to complete
+          p_par = 1
+          do while (grid(d)%patch%elts(p_par+1)%level < l_grow(k)-1)
+             p_par = grid(d)%patch%elts(p_par+1)%children(c-4)
+             if (p_par <= 0) error stop "complete_pole_rings: a pole ring below the lowest incomplete level is incomplete"
+          end do
+          p_chd = grid(d)%patch%elts(p_par+1)%children(c-4)
+          if (p_chd > 0) cycle ! this Domain has the patch
+
+          ! The parent is connected (see post_refine). Asserted on the four copies, whose parent pole slot is then
+          ! fed; the owner has no such mark.
+          if (.not. grid(d)%pole_master(k)) then
+             call get_offs_Domain (grid(d), p_par, offs, dims)
+             i = merge (PATCH_SIZE, 0, c == SOUTHEAST)
+             if (.not. halo_slot_fed (d, idx (i, PATCH_SIZE-i, offs, dims))) &
+                  error stop "complete_pole_rings: the parent of a new corner patch at a pole is not connected"
+          end if
+
+          call refine_patch (grid(d), p_par, c-5)
+       end do
+    end do
+  end function complete_pole_rings
+
+
+  subroutine check_pole_rings
+    ! Stops unless every pole ring is complete (0 or 5 corner patches per pole and level), the pole slot of every
+    ! copy is in a receive list and the owner's is in none (HALO RULES, rule 6 (c)). That the entry comes from the owner's
+    ! pole slot is not checked here: the only routine that makes such an entry is create_comm_pole_node, and the sender
+    ! checks it (unpack_comm_struct).
+    ! Both conditions hold by construction (complete_pole_rings, create_comm_pole_node); nothing is repaired here.
+    implicit none
+
+    integer :: c, d, i, j, k, p
+    integer :: n(2,min_level-1:max_level)
+    integer :: offs(N_BDRY+1)
+    integer :: dims(2,N_BDRY+1)
+
+    n = pole_ring_exists ()
+
+    if (any (n /= 0 .and. n /= 5)) then
+       if (rank == 0) write (6,'(a,/,(2(i3,1x)))') &
+            "ERROR: pole corner patches per level (SE, NW), each must be 0 or 5:", n
+       error stop "check_pole_rings: the corner patches at a pole do not exist at a level together"
+    end if
+
+    do d = 1, size(grid)
+       do c = SOUTHEAST, NORTHWEST, 2
+          if (grid(d)%neigh(c) /= POLE) cycle
+          k = c/2 - 2
+
+          i = merge (PATCH_SIZE, 0, c == SOUTHEAST)
+          j = PATCH_SIZE - i
+
+          p = 1
+          do while (p > 0)
+             call get_offs_Domain (grid(d), p, offs, dims)
+             if (grid(d)%pole_master(k)) then ! the owner computes the pole: nothing may overwrite it
+                if (halo_slot_fed (d, idx (i, j, offs, dims))) &
+                     error stop "check_pole_rings: the pole slot of the owner is in a receive list"
+             else
+                if (.not. halo_slot_fed (d, idx (i, j, offs, dims))) &
+                     error stop "check_pole_rings: the pole slot of a copy is in no receive list"
+             end if
+             p = grid(d)%patch%elts(p+1)%children(c-4)
+          end do
+       end do
+    end do
+  end subroutine check_pole_rings
   
 
   subroutine refine_patch1 (dom, p_par, c0)

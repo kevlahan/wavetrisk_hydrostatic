@@ -8,16 +8,18 @@ module checkpoint_mod
 
   use kind_mod,   only : dp
   use shared_mod, only : N_BDRY,  N_CHDRN, N_VARIABLE, MULT, cp_idx, iremap, istep_cumul, itime, iwrite, level_end, &
-     min_level, max_level,  n_glo_domain, run_id, scalars, threshold, time, vert_diffuse, zmin, zmax, zlevels, NONE, z_null
+     min_level, max_level, NORTHWEST, POLE, SOUTHEAST, n_glo_domain, run_id, scalars, threshold, time, vert_diffuse, &
+     zmin, zmax, zlevels, NONE, z_null
   
   use arch_mod,         only : barrier, comm, glo_id, n_process, rank, cp_load
   use comm_mod,         only : domain_load
   use comm_mpi_mod,     only : update_bdry
-  use domain_mod,       only : Domain, Float_Field, grid, idx, sol, tke, scalar, wav_coeff, wav_tke, wc_s
+  use domain_mod,       only : Domain, Float_Field, grid, idx, is_penta, sol, tke, scalar, wav_coeff, wav_tke, wc_s
   use domain_ops_mod,   only : apply_interscale_d, apply_to_pole_d 
   use init_mod,         only : dump, load
   use patch_mod,        only : PATCH_SIZE
-  use refine_patch_mod, only : check_child_required, post_refine, refine_patch1, refine_patch2
+  use refine_patch_mod, only : check_child_required, check_pole_rings, pole_ring_exists, pole_ring_required, pole_rings_on, &
+       post_refine, refine_patch1, refine_patch2
   use wavelet_mod,      only : Restrict_scalar
 
   implicit none 
@@ -70,6 +72,7 @@ module checkpoint_mod
        CP_NBYTES_POS + &
        8_int64 * int(N_GLO_DOMAIN, int64)
 
+  logical, allocatable :: pole_keep(:,:) ! corner patches at the poles that the save keeps (pole, level)
   
 contains
 
@@ -118,6 +121,11 @@ contains
        call update_bdry (wav_tke, NONE, 965)
     end if
 
+
+    ! The pole rule (HALO RULES, rule 7): decide once, from all five Domains, which corner patches at the poles are saved
+    if (allocated (pole_keep)) deallocate (pole_keep)
+    allocate (pole_keep(2,min_level-1:max_level))
+    pole_keep = pole_ring_required ()
 
     ! Restrict physical solution to coarsest scale.
 
@@ -891,6 +899,7 @@ contains
     integer :: l, p_chd, p_lev, p_par, v
 
     logical, dimension(1:N_CHDRN) :: required
+    integer                       :: cp
 
     ! Checkpoint-global/model state.
 
@@ -999,6 +1008,12 @@ contains
                 required(c) = &
                      check_child_required(grid(d), p_par, c-1)
 
+                ! A corner patch at a pole is kept if any of the five Domains requires its own (HALO RULES, rule 7)
+                do cp = SOUTHEAST, NORTHWEST, 2
+                   if (c /= cp-4 .or. grid(d)%neigh(cp) /= POLE) cycle
+                   if (is_penta (grid(d), p_par, cp-1)) required(c) = pole_keep(cp/2-2,l+1)
+                end do
+
                 grid(d)%patch%elts(p_chd+1)%deleted = &
                      .not. required(c)
 
@@ -1013,6 +1028,12 @@ contains
              else
 
                 required(c) = .false.
+
+                do cp = SOUTHEAST, NORTHWEST, 2
+                   if (c /= cp-4 .or. grid(d)%neigh(cp) /= POLE .or. l >= max_level) cycle
+                   if (is_penta (grid(d), p_par, cp-1) .and. pole_keep(cp/2-2,l+1)) &
+                        error stop "dump_domain: a corner patch at a pole is kept by another Domain but does not exist here"
+                end do
 
              end if
 
@@ -1347,6 +1368,7 @@ contains
     logical :: first_read
 
     logical, dimension(N_CHDRN) :: required
+    integer                     :: pole_n(2,min_level-1:max_level)
 
     if (size(domain_pos) /= size(grid)) then
        error stop "load_domains_stream: domain_pos has wrong size"
@@ -1444,6 +1466,10 @@ contains
     !     proceed to newly created level
     !
     l = 1
+
+    ! The saved grid is rebuilt exactly as it was written, level by level: the pole rule is not applied meanwhile
+    ! (a patch added here would have no record in the file)
+    pole_rings_on = .false.
 
     do while (level_end > l)
 
@@ -1602,6 +1628,17 @@ contains
        call post_refine
 
     end do
+
+    ! The pole rule (HALO RULES, rule 7). A checkpoint written with the rule has complete rings and nothing is added.
+    ! One written before it may not: the missing corner patches are added here, empty (zero wavelets).
+    pole_rings_on = .true.
+    pole_n = pole_ring_exists ()
+    if (any (pole_n /= 0 .and. pole_n /= 5)) then
+       if (rank == 0) write (6,'(a)') "Checkpoint written without the pole rule: adding the missing corner patches at the poles"
+       call post_refine
+    else
+       call check_pole_rings
+    end if
 
     !
     ! ------------------------------------------------------------
