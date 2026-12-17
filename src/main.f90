@@ -13,10 +13,10 @@ module main_mod
        min_mass, min_mass_remap, min_level, max_level, mode_split, n_active, n_domain, n_node_old, n_patch_old, optimize_grid, &
        P_top, penta_node, penta_node_std, physics_type, physics_model, r_adv, r_dif, radius, remap, &
        R_d, run_id, sigma_z, resume, scalars, sso, test_case, theta_grid, threshold, threshold_def, &
-       time, time_end, timeint_type, vert_diffuse, vtk_grid, wave_speed, z_null, zlevels, zmin, zmax
+       time, time_end, timeint_type, tke_closure, vert_diffuse, vtk_grid, wave_speed, z_null, zlevels, zmin, zmax
 
   use arch_mod,           only : abort_run, barrier, distribute_grid, glo_id, init_arch_mod, n_process, rank
-  use adapt_mod,          only : adapt
+  use adapt_mod,          only : adapt, compress_wavelets_scalar
   use coarse_grid_mod,    only : read_optim_grid, smooth_Xu, update_geom_check_grid, zrotate
   use coarse_grid_mod,    only : read_root_coords, read_root_halo, read_root_weights, read_root_halo_geometry
   use comm_mod,           only : get_coord, set_coord
@@ -37,7 +37,8 @@ module main_mod
   use remap_mod,          only : remap_vertical_coordinates
   use utils_mod,          only : hex_len, hex_pedlen, interp, nu_scale, porous_density, tri_perim
   use vert_diffusion_mod, only : vertical_diffusion
-  use wavelet_mod,        only : forward_wavelet_transform, init_wavelets, inverse_scalar_transform, inverse_wavelet_transform
+  use wavelet_mod,        only : forward_scalar_transform, forward_wavelet_transform, init_wavelets, inverse_scalar_transform, &
+                                 inverse_wavelet_transform
   
   use comm_mpi_mod, only : comm_nodes3_mpi, init_comm_mpi, recv_lengths, recv_offsets, req, send_lengths, send_offsets, &
        sum_int,  sync_max_int, sync_min_real, write_load_conn
@@ -430,6 +431,10 @@ contains
        ! the coarser levels and recompute all wavelets, so that adapt and the inverse transform below give back the
        ! diffused finer levels (WT_after_step would keep the unrestricted coarse values and spread their mismatch up)
        call forward_wavelet_transform (sol, wav_coeff)
+       ! The TKE closure's tke likewise: the TKE step updates each level's columns on their own. Transformed here and
+       ! reconstructed after adapt below, tke follows the adaptive grid as sol does, and a save (coarse tke + wav_tke)
+       ! keeps it exactly
+       if (tke_closure) call forward_scalar_transform (tke, wav_tke)
     end if
 
     ! Atmosphere (compressible) 
@@ -450,6 +455,10 @@ contains
     ! !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
     call adapt (set_thresholds)
     call inverse_wavelet_transform (wav_coeff, sol)
+    if (tke_closure) then ! as adapt and the inverse transform do for sol: inactive wavelets to zero, finer levels rebuilt
+       call compress_wavelets_scalar (wav_tke)
+       call inverse_scalar_transform (wav_tke, tke)
+    end if
 
     ! !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
     !    Vertical remapping (after grid adaptation to ensure ADJCENT_ZONE and ZERO cells are remapped consistently)

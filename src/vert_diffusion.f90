@@ -24,7 +24,7 @@ module vert_diffusion_mod
   
   use kind_mod,   only : dp
   use shared_mod, only : MIN_LEVEL_PATCH ! first patch at MIN_LEVEL
-  use shared_mod, only : Coord, EDGE, METRE, N_BDRY, N_VARIABLE, a_0, c_p, dt, eps, grav_accel, istep, level_start, level_end, &
+  use shared_mod, only : Coord, EDGE, METRE, N_BDRY, N_VARIABLE, a_0, c_p, dt, eps, grav_accel, level_start, level_end, &
        mode_split,ref_density, tke_closure, NONE, S_MASS, S_TEMP, S_VELO,  zlevels, zmax, z_null      
 
   use arch_mod,        only : rank
@@ -269,14 +269,14 @@ contains
 
       call l_scales (dz, Nsq, tau_mag (p), e, l_eps, l_k)
 
-      ! Recompute eddy viscosity and eddy diffusivity after restart
-      if (istep == 1) then
-         do l = 0, zlevels
-            Ri = Richardson (Nsq(l), dUdZ2(l))
-            Kv(l)%data(d)%elts(id) = Kv_tke (e(l), l_k(l), Nsq(l))
-            Kt(l)%data(d)%elts(id) = Kt_tke (Kv(l)%data(d)%elts(id), Nsq(l), Ri)
-         end do
-      end if
+      ! Eddy viscosity and eddy diffusivity for the TKE equation, from the current tke and stratification. Computed at
+      ! every step (formerly only at istep == 1, after a restart): nothing but tke is carried from step to step, so a
+      ! save keeps the closure's state exactly
+      do l = 0, zlevels
+         Ri = Richardson (Nsq(l), dUdZ2(l))
+         Kv(l)%data(d)%elts(id) = Kv_tke (e(l), l_k(l), Nsq(l))
+         Kt(l)%data(d)%elts(id) = Kt_tke (Kv(l)%data(d)%elts(id), Nsq(l), Ri)
+      end do
       
     end subroutine init_diffuse
     

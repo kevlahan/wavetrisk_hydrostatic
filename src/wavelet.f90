@@ -232,7 +232,8 @@ contains
     call zero_float (wavelet)
     wavelet%bdry_uptodate = .false.
 
-    do l = jmax-1, jmin-1, -1
+    ! Down to the root level at the lowest, as forward_wavelet_transform: no level exists below ROOT_LEVEL (level_start)
+    do l = jmax-1, max (jmin-1, ROOT_LEVEL), -1
        call update_bdry (scaling, l+1, 921)
 
        ! Compute scalar wavelet coefficients
@@ -286,7 +287,8 @@ contains
     call zero_float (wavelet)
     wavelet%bdry_uptodate = .false.
     
-    do l = jmax-1, jmin-1, -1
+    ! Down to the root level at the lowest (see forward_scalar_transform_0)
+    do l = jmax-1, max (jmin-1, ROOT_LEVEL), -1
        call update_bdry (scaling, l+1, 923)
 
        ! Compute scalar wavelet coefficients
