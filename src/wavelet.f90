@@ -5,13 +5,13 @@ module wavelet_mod
        end_pt, opp_no, N_BDRY, ORIGIN, IJMINUS, IJPLUS, IMINUS, IMINUSJPLUS, IPLUS, IPLUSJMINUS, JMINUS, JPLUS, RT, DG, UP, &
        Z_NULL, INSIDE, OUTER1, OUTER2, N_VARIABLE, vert_diffuse, zmin, zmax, zlevels, AT_NODE, radius, &
        UPZ, UZM, UZP, VMM, VMP, VMPP, VPP, UMZ, VPM, VPMM, WMM, WMMM, WMP, WPM, WPP, WPPP, &
-       S_VELO, TRIAG, FROZEN, LORT, UPLT, NONE, POSIT, level_start, level_end, eps, N_CHDRN
+       S_VELO, TRIAG, FROZEN, LORT, UPLT, NONE, POSIT, level_start, level_end, eps, N_CHDRN, min_level, max_level
 
 
   use arch_mod,       only : abort_run
   use arch_mod,       only : rank
   use comm_mod,       only : halo_edge_fed, halo_slot_fed
-  use comm_mpi_mod,   only : sum_int, update_bdry, update_bdry1, update_bdry__finish, update_bdry__start
+  use comm_mpi_mod,   only : halo_epoch, sum_int, update_bdry, update_bdry1, update_bdry__finish, update_bdry__start
   use domain_mod,     only : chd_offs, get_offs_Domain, init_Field
   use domain_ops_mod, only : apply_interscale_d, apply_interscale_d2, apply_onescale_to_patch, apply_to_penta_d
   use dyn_arrays,     only : init
@@ -41,6 +41,19 @@ module wavelet_mod
   ! inverse_wavelet_transform on this rank
   integer :: unfed_odd_parents = 0
   logical :: unfed_reported    = .false.
+  ! Its sum over all ranks, for the grid of halo_epoch unfed_epoch and the levels unfed_jmin .. unfed_jmax
+  integer :: unfed_total = 0, unfed_epoch = 0, unfed_jmin = 0, unfed_jmax = 0
+
+  ! fill_unowned_even's slots per local Domain and level l. They depend only on the grid and its receive lists, so they
+  ! are listed once per halo_epoch (HALO RULES 5) instead of found by a scan of every child patch at each call
+  type :: Unowned_Even_List
+     logical              :: found = .false.
+     integer, allocatable :: chd(:), par(:) ! node index (from 0) of the level l+1 halo slot and of its level l parent
+     logical, allocatable :: set(:)         ! slot at -2: set to its parent's value (at PATCH_SIZE: counted only)
+     logical, allocatable :: odd(:)         ! parent odd and in an unfed halo slot: counted in unfed_odd_parents
+  end type Unowned_Even_List
+  type(Unowned_Even_List), allocatable, target :: unowned_even(:,:) ! (local Domain, min_level-1:max_level)
+  integer                                      :: unowned_epoch = 0 ! halo_epoch of unowned_even
 
   
   interface
@@ -375,8 +388,15 @@ contains
     end do
 
     ! Diagnostic: unfed halo slots whose parent is itself unfed and odd (not set by anything). Printed at the first
-    ! transform and whenever it is not zero.
-    n_unfed = sum_int (unfed_odd_parents)
+    ! transform and whenever it is not zero. The count depends only on the grid (no mask is ever FROZEN) and on jmin
+    ! and jmax, which every rank has alike: summed once per grid change and level range (HALO RULES 5)
+    if (unfed_epoch /= halo_epoch .or. unfed_jmin /= jmin .or. unfed_jmax /= jmax) then
+       unfed_total = sum_int (unfed_odd_parents)
+       unfed_epoch = halo_epoch
+       unfed_jmin  = jmin
+       unfed_jmax  = jmax
+    end if
+    n_unfed = unfed_total
     if (rank == 0 .and. (n_unfed /= 0 .or. .not. unfed_reported)) &
          write (6,'(a,i0)') "inverse_wavelet_transform: unfed halo slots with an unfed odd parent = ", n_unfed
     unfed_reported = .true.
@@ -774,18 +794,67 @@ contains
     ! terms of any wavelet in the stencil that does belong to an existing patch). The corners (-2,-2),
     ! (-2,PATCH_SIZE) and (PATCH_SIZE,-2) are not read and are left alone. A halo index that lies in a real
     ! patch of this Domain (neigh > 0) is that patch's own node and is left alone.
+    ! Which slots these are depends only on the grid: find_unowned_even lists them once per grid change.
     implicit none
 
     type(Domain), intent(inout) :: dom
     integer,      intent(in)    :: l
     logical,      intent(in)    :: count_parents ! add to unfed_odd_parents (once per transform: first field only)
 
-    integer                        :: c, d, i_par, id_chd, id_par, j, j_par, n, p_chd, p_par, s, s_par, x, y
+    integer                          :: m
+    type(Unowned_Even_List), pointer :: slots
+
+    slots => unowned_even_slots (dom, l)
+    do m = 1, size (slots%chd)
+       if (dom%mask_n%elts(slots%chd(m)+1) == FROZEN) cycle ! as Prolong_scalar
+       if (slots%set(m)) scalar(slots%chd(m)+1) = scalar(slots%par(m)+1)
+       if (count_parents .and. slots%odd(m)) unfed_odd_parents = unfed_odd_parents + 1
+    end do
+  end subroutine fill_unowned_even
+
+
+  function unowned_even_slots (dom, l) result (slots)
+    ! fill_unowned_even's slots of Domain dom at level l, listed at the first call after each grid change
+    implicit none
+
+    type(Domain),            intent(in) :: dom
+    integer,                 intent(in) :: l
+    type(Unowned_Even_List), pointer    :: slots
+
+    if (allocated (unowned_even)) then
+       if (unowned_epoch /= halo_epoch .or. size (unowned_even,1) /= size (grid)) deallocate (unowned_even)
+    end if
+    if (.not. allocated (unowned_even)) then
+       allocate (unowned_even(size(grid),min_level-1:max_level))
+       unowned_epoch = halo_epoch
+    end if
+
+    slots => unowned_even(dom%id+1,l)
+    if (.not. slots%found) call find_unowned_even (dom, l, slots)
+  end function unowned_even_slots
+
+
+  subroutine find_unowned_even (dom, l, slots)
+    ! The slots of fill_unowned_even, in the order it handles them: the even level l+1 halo slots at -2 and PATCH_SIZE
+    ! around each child of a level l patch that lie in no patch of this Domain and in no receive list, with their
+    ! level l parents. A slot is listed if fill_unowned_even sets it (at -2) or counts it (its parent is odd and in an
+    ! unfed halo slot); it does nothing with the others.
+    implicit none
+
+    type(Domain),            intent(in)    :: dom
+    integer,                 intent(in)    :: l
+    type(Unowned_Even_List), intent(inout) :: slots
+
+    integer                        :: c, d, i_par, id_chd, id_par, j, j_par, m, n, p_chd, p_par, s, s_par, x, y
     integer, dimension(N_BDRY+1)   :: offs_chd, offs_par
     integer, dimension(2,N_BDRY+1) :: dims_chd, dims_par
+    logical                        :: odd_par, set_slot
+
+    m = dom%lev(l)%length * N_CHDRN * (PATCH_SIZE/2+2)**2 ! at most one entry per slot scanned (trimmed below)
+    allocate (slots%chd(m), slots%par(m), slots%set(m), slots%odd(m))
 
     d = dom%id + 1
-
+    m = 0
     do j = 1, dom%lev(l)%length
        p_par = dom%lev(l)%elts(j)
        call get_offs_Domain (dom, p_par, offs_par, dims_par)
@@ -806,26 +875,39 @@ contains
 
                 id_chd = idx (x, y, offs_chd, dims_chd)
                 if (halo_slot_fed (d, id_chd)) cycle               ! an exchange writes it
-                if (dom%mask_n%elts(id_chd+1) == FROZEN) cycle     ! as Prolong_scalar
 
                 i_par = x/2 + chd_offs(1,c)
                 j_par = y/2 + chd_offs(2,c)
                 id_par = idx (i_par, j_par, offs_par, dims_par)
 
-                ! Slots at PATCH_SIZE were written by Prolong_scalar from the same parent: only counted below
-                if (x == -2 .or. y == -2) scalar(id_chd+1) = scalar(id_par+1)
+                ! Slots at PATCH_SIZE were written by Prolong_scalar from the same parent: only counted
+                set_slot = x == -2 .or. y == -2
 
-                if (count_parents .and. (modulo (i_par, 2) == 1 .or. modulo (j_par, 2) == 1)) then
+                odd_par = .false.
+                if (modulo (i_par, 2) == 1 .or. modulo (j_par, 2) == 1) then
                    s_par = halo_side (i_par, j_par)
                    if (s_par /= 0) then
                       n = dom%patch%elts(p_par+1)%neigh(s_par)
-                      if (n < 0 .and. .not. halo_slot_fed (d, id_par)) unfed_odd_parents = unfed_odd_parents + 1
+                      odd_par = n < 0 .and. .not. halo_slot_fed (d, id_par)
                    end if
                 end if
+
+                if (.not. (set_slot .or. odd_par)) cycle
+                m = m + 1
+                slots%chd(m) = id_chd
+                slots%par(m) = id_par
+                slots%set(m) = set_slot
+                slots%odd(m) = odd_par
              end do
           end do
        end do
     end do
+
+    slots%chd = slots%chd(1:m)
+    slots%par = slots%par(1:m)
+    slots%set = slots%set(1:m)
+    slots%odd = slots%odd(1:m)
+    slots%found = .true.
   contains
     pure integer function halo_side (i, j)
       ! Side (NORTH..NORTHWEST numbering of patch%neigh) of the halo region holding node (i,j); 0 inside the patch
@@ -839,7 +921,7 @@ contains
          halo_side = merge (JMINUS, merge (JPLUS, 0, j >= PATCH_SIZE), j < 0)
       end if
     end function halo_side
-  end subroutine fill_unowned_even
+  end subroutine find_unowned_even
 
 
   subroutine Reconstruct_scalar (dom, i_par, j_par, i_chd, j_chd, zlev, offs_par, dims_par, offs_chd, dims_chd)
@@ -930,12 +1012,17 @@ contains
        wc_u(EDGE*id1+e) = - wc_u(EDGE*id2+e) ! to ensure Restriction(Prolongation) = Identity
     end do
 
-    ! Velocity wavelets at 6 inner child edges
-    u_inner = Interp_inner_velo (dom, i_par, j_par, offs_par, dims_par, i_chd, j_chd, offs_chd, dims_chd)
-
+    ! Velocity wavelets at 6 inner child edges. Interp_inner_velo has no side effect and its values are used only at
+    ! edges whose wavelet is kept, so it is skipped where none is (e.g. the cells of patches left inactive)
     idE_chd  = idx (i_chd+1, j_chd,   offs_chd, dims_chd)
     idNE_chd = idx (i_chd+1, j_chd+1, offs_chd, dims_chd)
     idN_chd  = idx (i_chd,   j_chd+1, offs_chd, dims_chd)
+
+    if (max (dom%mask_e%elts(EDGE*idE_chd+UP+1), dom%mask_e%elts(EDGE*idE_chd+DG+1), dom%mask_e%elts(EDGE*idNE_chd+RT+1), &
+         dom%mask_e%elts(EDGE*idN_chd+RT+1), dom%mask_e%elts(EDGE*idN_chd+DG+1), dom%mask_e%elts(EDGE*idNE_chd+UP+1)) &
+         < ADJZONE) return
+
+    u_inner = Interp_inner_velo (dom, i_par, j_par, offs_par, dims_par, i_chd, j_chd, offs_chd, dims_chd)
 
     if (dom%mask_e%elts(EDGE*idE_chd+UP+1)  >= ADJZONE) wc_u(EDGE*idE_chd+UP+1)  = velo(EDGE*idE_chd+UP+1)  - u_inner(1)
     if (dom%mask_e%elts(EDGE*idE_chd+DG+1)  >= ADJZONE) wc_u(EDGE*idE_chd+DG+1)  = velo(EDGE*idE_chd+DG+1)  - u_inner(2)
