@@ -392,7 +392,7 @@ contains
     ! Top layer
     k = zlevels
     diag_l(k-1) = - coeff (-1) ! sub-diagonal
-    diag(k)     = 1.0_dp - diag_u(k-1)
+    diag(k)     = 1.0_dp - diag_l(k-1) ! the top layer's own coupling (was diag_u(k-1), the layer below's: not conservative)
     rhs(k)      = b() + dt * (top_buoy_flux (dom, i, j, z_null, offs, dims) + Q_sr * alpha_k /(ref_density*c_p)) / dz(k)
 
     ! Solve tridiagonal linear system
