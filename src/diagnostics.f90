@@ -635,7 +635,8 @@ contains
        rho_dz_theta = sol_mean(S_TEMP,zlev)%data(d)%elts(id) + q(S_TEMP,zlev)%data(d)%elts(id)
        rho_dz       = sol_mean(S_MASS,zlev)%data(d)%elts(id) + q(S_MASS,zlev)%data(d)%elts(id)
 
-       p    = pressure_i (dom, i, j, zlev, offs, dims, sol)
+       ! sol(:,1:): q(:,:) is re-based to 1, and sol starts at zmin (< 1 with soil levels)
+       p    = pressure_i (dom, i, j, zlev, offs, dims, sol(:,1:))
 
        temp = (rho_dz_theta / rho_dz) * (p/p_0)**kappa ! temperature
 
@@ -978,7 +979,8 @@ contains
     d  = dom%id + 1
     id = idx (i, j, offs, dims)
 
-    dz = dz_l (dom, i, j, zlev, offs, dims, sol)
+    ! sol(:,1:): q(:,:) is re-based to 1, and sol starts at zmin (< 1 with soil levels)
+    dz = dz_l (dom, i, j, zlev, offs, dims, sol(:,1:))
 
     if (compressible) then
        theta1 = theta_i (dom, i, j, zlev,   offs, dims)

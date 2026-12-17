@@ -915,7 +915,8 @@ contains
 
       real(dp) :: dl, dz
 
-      dz =  z_i (dom, i2, j2, k, offs, dims, sol) - z_i (dom, i1, j1, k, offs, dims, sol)
+      ! sol(:,1:): q(:,:) is re-based to 1, and sol starts at zmin (< 1 with soil levels)
+      dz =  z_i (dom, i2, j2, k, offs, dims, sol(:,1:)) - z_i (dom, i1, j1, k, offs, dims, sol(:,1:))
       dl = dom%len%elts(id_e)
 
       val = dz / sqrt (dl**2 + dz**2) * velo(id_e)
