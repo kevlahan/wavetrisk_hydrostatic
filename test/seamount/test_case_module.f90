@@ -317,6 +317,7 @@ contains
   subroutine print_log
     ! Prints out and saves logged data to a file
     use lnorms_mod
+    use main_mod, only : dt_taken ! the step just taken (after a checkpoint, dt is the next step's size)
     implicit none
 
     integer :: min_load, max_load
@@ -332,7 +333,7 @@ contains
     if (rank == 0) then
        write (6,'(a,es12.6,6(a,es8.2),a,i2,a,i12,4(a,es9.2,1x))') &
             'time [d] = ', time/DAY, &
-            ' dt [s] = ', dt, &
+            ' dt [s] = ', dt_taken, &
             '  mass tol = ', threshold(S_MASS,zlevels), &
             ' temp tol = ', threshold(S_TEMP,zlevels), &
             ' velo tol = ', threshold(S_VELO,zlevels), &
@@ -345,7 +346,7 @@ contains
             ' balance = ', rel_imbalance, &
             ' cpu = ', timing
 
-       write (12,'(7(es15.9,1x),i2,1x,i12,1x,4(es15.9,1x))')  time/DAY, dt, &
+       write (12,'(7(es15.9,1x),i2,1x,i12,1x,4(es15.9,1x))')  time/DAY, dt_taken, &
             threshold(S_MASS,zlevels), threshold(S_TEMP,zlevels), threshold(S_VELO,zlevels), maxv, tke_sea, &
             level_end, sum (n_active), min_mass, mass_error, rel_imbalance, timing
     end if
