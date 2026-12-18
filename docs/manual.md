@@ -44,6 +44,13 @@ Faster regular timestep for the native domain solver, with byte-identical result
 - The L2 norms used to set the adaptive thresholds are computed in one pass over all layers and variables (new routine `integrate_tri3`).
 - These changes apply in every configuration; the original code paths have been removed.
 - Release builds use link-time optimization and disable floating-point contraction (`-ffp-contract=off`), so that results do not depend on how the compiler inlines code. The Simple Physics package is now compiled with optimization.
+
+December 2026 update (see `docs/wavetrisk-2.6-notes.md`, "December 2026 update"):
+
+- Results no longer depend on the number of tasks or on VTK output. Corrections to the wavelet transforms, the vertical remap, the TKE closure, mode splitting and Simple Physics change most `drake` and `climate` results from the first steps.
+- Saves and restarts are lossless: a run that saves continues exactly as one that does not (checkpoint version 4).
+- `drake` runs with mode splitting again, and `mode_split = .true.` is the default (ignored for compressible equations).
+- Faster steps, saves and restarts, and much faster VTK export.
 ##### WAVETRISK 2.5
 The adaptive checkpoint implementation was significantly revised to improve scalability, robustness, and storage efficiency.
 
@@ -337,8 +344,13 @@ The reader also accepts version 1. For an exact continuation of a legacy run, se
 
 Version 3 adds a remap flag. A checkpoint written during a run holds the state before that step's vertical remap, because the remap changes the solution but not the wavelet coefficients from which a restart rebuilds the finer levels. The restart then takes the step's remap decision (the remap counter, or the minimum relative mass), as a run without the save does. Version 3 also stores the size of the step taken before the save (`dt_taken` in `main_mod`). The restart sets `dt` to the next step's size, so a driver that completes the step after `time_step`, such as the drake relaxation, uses `dt_taken`. On a fresh restart, drake replays the pending relaxation with it. Versions 1 and 2 load as before; for them `dt_taken` is the next step's size.
 
+Version 4 also stores the values of the coarsest computed level (`MIN_LEVEL`), which lies above the root. Earlier versions rebuilt that level at a restart from the root and the wavelets, which is exact only to round-off. The restart now starts the inverse wavelet transform from the stored values, so a run that saves, or restarts from its own checkpoint, continues exactly as one that does not. Each run writes checkpoint 0 after its initial adaptation and restarts from it, and a save during a run is followed by such a restart, so this affects every run. Versions 1 to 3 load as before: a run resumed from one continues as it did with the build that wrote it. Executables older than version 4 stop with `read_checkpoint_directory: unsupported version` when given a version 4 checkpoint.
+
+A restart keeps the time counter `itime` saved in the checkpoint unless `time_end` has changed; recomputing it from the time was off by up to several hundred ticks once the counter passed 2<sup>53</sup>. The step number in the step lines is not affected. The adaptive thresholds of layers outside `1:zlevels` (soil layers, a free surface layer) are saved as 0; they are not used. If every Domain load saved in a checkpoint is zero, the restart splits the Domains equally between the tasks, as a fresh start does.
+
 
 When a checkpoint is written during a run, the run is restarted immediately from the saved checkpoint. This allows for parallel load balancing and pruning of the adaptive data structure by deleting inactive patches which both occur only during checkpointing. A run can be restarted from a saved checkpoint.
+After a save, values at inactive nodes next to pruned patches may differ from those of a run without the save; the solution is unaffected.
 
 Note that patches that do not include significant cells (i.e. cells in the active zone plus the adjacent zone) are deleted from the data structure ONLY when a checkpoint is saved.  Until then these non-significant cells (labelled with mask `ZERO`) are retained.   A checkpoint+restart therefore changes the adaptive data structure.
 
@@ -506,7 +518,11 @@ Each sub-model of Simple Physics can be turned on or off individually using the 
     turbulence_model = .true.    vertical diffusion module
 </code>
 </pre>
-All submodels are turned on by default. More physics models could be added to the physics module directory. When using the Simple Physics model the code must be compiled with the flag
+All submodels are turned on by default. The vertical diffusion module uses layer heights above the ground.
+The package computes in single precision; WaveTRISK adds only its increments to the double-precision state.
+The surface albedo and the emissivity are each applied once to the surface radiation, so the surface energy budget closes (unlike the reference package, DYNAMICO's phyparam, which applies the albedo twice).
+Its parameters are module variables of `init_physics_mod` set in the test case (for example `obliquity`, `diurnal` and `soil_model` in `test/climate/climate.f90`), passed to the package at start-up. Every column is land: the `soil_*` parameters (`soil_surf`, `soil_inertia`, `soil_albedo`, `soil_emmisive`) act and the `sea_*` parameters have no effect, so the surface albedo is set with `soil_albedo`.
+More physics models could be added to the physics module directory. When using the Simple Physics model the code must be compiled with the flag
 <pre>
 <code>
     PHYSICS=true
@@ -597,7 +613,7 @@ by calling the subroutine `cal_sso_param` included in the `sso_mod` module. This
 ## 6. Ocean model specifics
 <a id="markdown-header-61-barotropic-baroclinic-mode-splitting"></a>
 ### 6.1 Barotropic-baroclinic mode splitting 
-Incompressible (i.e. ocean) simulations can be run with 2D barotropic - 3D baroclinic mode splitting to avoid the stability constraint of the fast external mode with speed c = sqrt(g H). Setting <code>mode_split = .true.</code> chooses mode splitting, which integrates the barotropic component implicitly in time on the slow geostrophic time scale. The computation is stable with CFL_barotropic = sqrt(g H) dt/dx < = 30, and often at larger values. The method is similar to the "implicit free surface" option in MITgcm.  
+Incompressible (i.e. ocean) simulations can be run with 2D barotropic - 3D baroclinic mode splitting to avoid the stability constraint of the fast external mode with speed c = sqrt(g H). Setting <code>mode_split = .true.</code> (the default) chooses mode splitting, which integrates the barotropic component implicitly in time on the slow geostrophic time scale. The computation is stable with CFL_barotropic = sqrt(g H) dt/dx < = 30, and often at larger values. The method is similar to the "implicit free surface" option in MITgcm. Mode splitting applies only to incompressible equations: with <code>compressible = .true.</code>, `mode_split` is ignored.  
 
 The splitting uses a semi-implicit theta-method for the barotropic mode, with parameters theta1 (for the external pressure gradient) and theta2 for the barotropic flow divergence.  Theta1 = theta2 = 1 gives a backwards Euler (fully implicit scheme), and theta1 > 0.5, theta2 > 0.5 to avoid the free surface standing wave instability.  The defaults are the NEMO values theta1 = theta2 = 0.55, which ensure stability while avoiding over-damping.
 
@@ -609,7 +625,7 @@ The parameter `level_fill` can be set `> min_level` to make active all `levels <
  
 <a id="markdown-header-62-vertical-turbulent-diffusion-model-and-surface-fluxes"></a>
 ### 6.2 Vertical turbulent diffusion model and surface fluxes    
-Eddy diffusion of buoyancy and eddy viscosity for velocity is implemented using a flux-based implicit time integration scheme in the module vert_diffusion_mod (option <code>vert_diffuse = .true.</code>).  Wind stress, bottom friction and buoyancy fluxes are included  via flux (Neumann) boundary conditions. A solar radiation model (as in NEMO) is activated by setting a non-zero value for the solar radiation flux Q_sr. Two options are available: <code>tke_diffuse = .true.</code> uses a turbulent kinetic energy (TKE) closure scheme, similar to that in NEMO ([NEMO book 2015](http:epic.awi.de/id/eprint/39698/1/NEMO_book_v6039.pdf)), <code>tke_diffuse = .false.</code> uses a simple depth-based eddy-viscosity.
+Eddy diffusion of buoyancy and eddy viscosity for velocity is implemented using a flux-based implicit time integration scheme in the module vert_diffusion_mod (option <code>vert_diffuse = .true.</code>).  Wind stress, bottom friction and buoyancy fluxes are included  via flux (Neumann) boundary conditions. A solar radiation model (as in NEMO) is activated by setting a non-zero value for the solar radiation flux Q_sr. Two options are available: <code>tke_closure = .true.</code> uses a turbulent kinetic energy (TKE) closure scheme, similar to that in NEMO ([NEMO book 2015](http:epic.awi.de/id/eprint/39698/1/NEMO_book_v6039.pdf)), <code>tke_closure = .false.</code> (the default) uses a simple depth-based eddy-viscosity. With the TKE closure, the turbulent kinetic energy moves with the adaptive grid and is remapped with the vertical layers.
 
 <a id="markdown-header-63-penalization-of-solid-boundaries"></a>
 ### 6.3 Penalization of solid boundaries  
