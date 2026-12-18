@@ -31,6 +31,7 @@ module physics_simple_mod
   public :: physics_simple_step, Rayleigh_friction
   
   real(sp) :: phys_dt
+  real(sp) :: nth_day, day_fraction ! the sun's position: day number and fraction of the day (physics_simple_step)
 
   ! Velocities after the physics step, written column by column: every column computes its wind speed from the
   ! velocities before the step (sol), whatever the order of columns, patches and Domains
@@ -44,6 +45,12 @@ contains
     integer :: d, k
 
     phys_dt = real (h, kind=sp)
+
+    ! The sun is placed at the time of the state the physics receives, time + h (the dynamics has advanced the state;
+    ! time is advanced after the physics). This is the reference driver's convention: DYNAMICO calls the physics of
+    ! iteration it after that iteration's dynamics, with time = it * dt. Day number and fraction in double precision
+    nth_day      = real (floor ((time + h) / DAY), kind=sp)
+    day_fraction = real ((time + h) / DAY - floor ((time + h) / DAY), kind=sp)
     
     call cal_surf_press (sol(1:N_VARIABLE,1:zlevels))
 
@@ -128,7 +135,6 @@ contains
     integer :: d, id, id_i, k, mask
 
     ! Variables needed for simple physics
-    real(sp)                       :: nth_day, day_fraction   ! day in simulation, fraction of the day
     real(sp), dimension(1:zlevels) :: phys_Play               ! pressure at layer centres
     real(sp), dimension(0:zlevels) :: phys_Pint               ! pressure at layer interfaces
     real(sp), dimension(1:1)       :: phys_Phisurf            ! surface geopotential
@@ -148,10 +154,6 @@ contains
     d    = dom%id + 1
     id   = idx (i, j, offs, dims)
     id_i = id + 1
-
-    day_fraction = (real (time, kind=sp) - phys_dt) / real (DAY, kind=sp)
-    nth_day      = floor (day_fraction)
-    day_fraction = real (day_fraction - nth_day, kind=sp)
 
     ! Save prognostic variables in physics data structure
     call pack_physics_vars
