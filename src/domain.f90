@@ -141,10 +141,11 @@ module domain_mod
   real(dp), dimension(:), pointer :: wc_s, wc_u
 
   ! Static geometry of the level below a computational root level (ROOT_LEVEL == MIN_LEVEL), which legacy grids
-  ! hold as a scaffold: edge lengths at nodes (0:2,0:2) and triangle areas at nodes (0:1,0:1) of the 2x2 block
-  ! of that level under the root patch of each local Domain (read from the root file)
-  real(dp), dimension(:,:,:,:), allocatable :: root_below_len     ! (EDGE,  0:2, 0:2, local Domain)
-  real(dp), dimension(:,:,:,:), allocatable :: root_below_triarea ! (TRIAG, 0:1, 0:1, local Domain)
+  ! hold as a scaffold: edge lengths at nodes (0:PATCH_SIZE/2,0:PATCH_SIZE/2) and triangle areas at nodes
+  ! (0:PATCH_SIZE/2-1,0:PATCH_SIZE/2-1) of the block of PATCH_SIZE/2 x PATCH_SIZE/2 nodes of that level under the root
+  ! patch of each local Domain (read from the root file)
+  real(dp), dimension(:,:,:,:), allocatable :: root_below_len     ! (EDGE,  0:PATCH_SIZE/2,   0:PATCH_SIZE/2,   Domain)
+  real(dp), dimension(:,:,:,:), allocatable :: root_below_triarea ! (TRIAG, 0:PATCH_SIZE/2-1, 0:PATCH_SIZE/2-1, Domain)
 
   ! extend_Domain extends the field arrays of the Domain (sol, sol_mean) unless this is false. Only the scaffolds of
   ! root_startup_mod (Domain objects outside grid, with no field arrays) clear it, while they are set up.

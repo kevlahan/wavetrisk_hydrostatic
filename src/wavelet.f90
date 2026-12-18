@@ -57,9 +57,9 @@ module wavelet_mod
   
   logical,  parameter :: lapack = .true. ! use lapack or local LU routine
 
-  ! Velocity at the level below a computational root level, nodes -1..2 of the 2x2 block under the root patch
-  ! (restricted from the root level, see root_velo_wavelets)
-  real(dp) :: below_velo(EDGE,-1:2,-1:2)
+  ! Velocity at the level below a computational root level, nodes -1..PATCH_SIZE/2 around the block of
+  ! PATCH_SIZE/2 x PATCH_SIZE/2 nodes under the root patch (restricted from the root level, see root_velo_wavelets)
+  real(dp) :: below_velo(EDGE,-1:PATCH_SIZE/2,-1:PATCH_SIZE/2)
 
   ! Velocities of the level below at the root-patch slots of the pole and pentagon corner communication
   ! (see prepare_root_corner_velo)
@@ -1099,7 +1099,8 @@ contains
     ! the corner blocks of the legacy Domains meeting there. So the root-level corner communication carries those
     ! values if each source slot holds the restricted velocity of the legacy slot at its position: the slot
     ! (i, j) of the root patch of a Domain in block position (iq, jq) of its legacy Domain is node
-    ! (i - 2iq, j - 2jq) of the 2x2 block below. The velocity halo of the root level must be up to date.
+    ! (i - H iq, j - H jq) of the block of H x H nodes below (H = PATCH_SIZE/2). The velocity halo of the root level
+    ! must be up to date.
     implicit none
     type(Float_Field), intent(in) :: velo_field(:)
 
@@ -1159,13 +1160,14 @@ contains
     ! Velocity wavelets at a computational root level (ROOT_LEVEL == MIN_LEVEL), as Compute_velo_wavelets and
     ! Compute_velo_wavelets_penta at the level below on legacy grids (pointers velo and wc_u).
     ! The velocities at the level below are restricted here from root-level velocities, as Restrict_velo does:
-    ! the stencils reach nodes -1..2 of that level, whose halves (root nodes -2..5) lie in the root patch and
-    ! its halo, which must be up to date. Its static edge lengths and triangle areas come from the root file.
+    ! the stencils reach nodes -1..PATCH_SIZE/2 of that level, whose halves (root nodes -2..PATCH_SIZE+1) lie in the
+    ! root patch and its halo, which must be up to date. Its static edge lengths and triangle areas come from the
+    ! root file.
     implicit none
     type(Domain), intent(inout) :: dom
     integer,      intent(in)    :: d, k ! local Domain and vertical level (of corner_velo)
 
-    integer, parameter :: B = PATCH_SIZE - PATCH_SIZE/2 ! corner of the 2x2 block in coordinates of the legacy root
+    integer, parameter :: B = PATCH_SIZE/2 ! corner of the block under the root in coordinates of the legacy root
     integer  :: c, e, glo, i, i_chd, id, id1, id2, idE, idN, idNE, iq, j, j_chd, jq, n, slot
     integer  :: offs(N_BDRY+1)
     integer  :: dims(2,N_BDRY+1)
@@ -1174,8 +1176,8 @@ contains
 
     call get_offs_Domain (dom, 1, offs, dims)
 
-    do j = -1, 2
-       do i = -1, 2
+    do j = -1, PATCH_SIZE/2
+       do i = -1, PATCH_SIZE/2
           below_velo(:,i,j) = below_restrict (velo, i, j, offs, dims)
        end do
     end do
@@ -1186,8 +1188,8 @@ contains
     jq  = modulo (glo/N_SUB_DOM_PER_DIM, 2)
     do n = 1, root_corner_e(d)%length
        slot = abs (root_corner_e(d)%elts(n))
-       do j = -1, 2
-          do i = -1, 2
+       do j = -1, PATCH_SIZE/2
+          do i = -1, PATCH_SIZE/2
              id = idx (i + (PATCH_SIZE/2)*iq, j + (PATCH_SIZE/2)*jq, offs, dims)
              e  = slot - EDGE*id
              if (e >= 0 .and. e < EDGE) below_velo(e+1,i,j) = corner_velo(k)%data(d)%elts(slot+1)
