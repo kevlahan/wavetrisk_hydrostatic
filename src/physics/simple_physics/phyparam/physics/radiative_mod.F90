@@ -66,8 +66,9 @@ contains
     call sw (ngrid, nlayer, diurnal, CoefVis, Albedo, pPint, Ps_rad, Mu0, Fract, zInsol, zFluxSW, zdTsw)
     call lw (ngrid, nlayer, CoefIR, Emissiv, pPint, Ps_rad, Tsurf, pT, zFluxlw, zdTlw)
 
-    ! Surface fluxes
-    FluxRad = Emissiv * (zFluxlw + (1.0 - Albedo) * zFluxsw - Stefan * Tsurf**4)
+    ! Net radiative flux into the surface, each factor applied once: sw returns the absorbed short-wave flux
+    ! (1 - Albedo) * (downward flux), lw the absorbed long-wave flux Emissiv * (downward flux)
+    FluxRad = zFluxlw + zFluxsw - Emissiv * Stefan * Tsurf**4
 
     ! Temperature at t+dt
     pT = pT + pTimestep * (zdTsw + zdTlw)
