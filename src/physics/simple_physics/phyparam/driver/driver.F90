@@ -255,6 +255,7 @@ contains
     real                       :: ptimestep, day_fraction, nth_day
     real(8)                    :: total_time, day
     logical(kind=c_bool)       :: firstcall, lastcall
+    real, dimension(ngrid,llm) :: pdU2     ! squared vector wind difference across the interface below each layer
 
     firstcall = .true.
     lastcall  = .false.
@@ -264,8 +265,10 @@ contains
     DO iday = 0, nday-1
        PRINT *, 'Potential temperature at first level', pTheta(1,1), iday, nday-1
        DO istep = 0, step_per_day-1
+          pdU2(:,1)     = 0.0
+          pdU2(:,2:llm) = (pU(:,2:llm) - pU(:,1:llm-1))**2 + (pV(:,2:llm) - pV(:,1:llm-1))**2
           call phyparam (ngrid, llm, mask, firstcall,lastcall, 1.0*iday, timestep * istep/unjours, timestep, &
-               pPint, pPlay, pPhi, pPhi_surf, pUmag, &
+               pPint, pPlay, pPhi, pPhi_surf, pUmag, pdU2, &
                pU, pV, pW, pTheta)
 
           total_time = total_time + timestep

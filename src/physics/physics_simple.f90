@@ -143,6 +143,7 @@ contains
     real(sp), dimension(1:zlevels) :: phys_Phi                ! geopotential
     real(sp), dimension(1:zlevels) :: phys_U, phys_V, phys_W  ! velocities at edges
     real(sp), dimension(1:zlevels) :: phys_Umag               ! speed at nodes
+    real(sp), dimension(1:zlevels) :: phys_dU2                ! |u_k - u_(k-1)|^2 at nodes (element 1 unused)
     real(sp), dimension(1:Nsoil+1) :: Tsoil                   ! surface temp and soil temperatures
     real(sp), dimension(1:zlevels) :: U0, V0, W0, Theta0      ! phys_U, phys_V, phys_W, phys_Theta as passed
 
@@ -176,7 +177,7 @@ contains
     ! Backwards Euler step on current column
     call physics_call_single_col (1, zlevels, mask, &
          physics_firstcall_flag, lastcall_flag, nth_day, day_fraction, phys_dt, &
-         phys_Play, phys_Pint, phys_Phi, phys_Phisurf, phys_Umag, &
+         phys_Play, phys_Pint, phys_Phi, phys_Phisurf, phys_Umag, phys_dU2, &
          phys_U, phys_V, phys_W, phys_Theta, Tsoil) ! updated values
 
     ! Solution at t+h: the physics increments (output minus input, both single precision, differenced in double) are
@@ -227,6 +228,12 @@ contains
          nullify (mass, temp, mean_m, mean_t, exner)
       end do
 
+      ! Squared vector wind difference across the interface below each layer, for the turbulent diffusivities
+      phys_dU2(1) = 0.0_sp
+      do k = 2, zlevels
+         phys_dU2(k) = real (shear2 (dom, i, j, k, offs, dims), kind=sp)
+      end do
+
       ! Retrieve surface temperature and soil column temperatures from dynamics
       ! (Tsoil(1) is surface temperature)
       do k = zmin, 0
@@ -234,4 +241,31 @@ contains
       end do
     end subroutine pack_physics_vars
   end subroutine physics_call
+
+  real(dp) function shear2 (dom, i, j, k, offs, dims)
+    ! |u_k - u_(k-1)|^2 at the node: twice the kinetic energy (diagnostics_mod's kinetic_energy, TRiSK form) of the
+    ! difference of the edge velocities of layers k and k-1, over the same six edges: the node's RT, DG and UP
+    ! and the RT of its W neighbour, the DG of its SW neighbour and the UP of its S neighbour
+    type(Domain), intent(in) :: dom
+    integer,      intent(in) :: i, j, k
+    integer,      intent(in) :: offs(N_BDRY+1)
+    integer,      intent(in) :: dims(2,N_BDRY+1)
+
+    integer               :: d, e, id
+    integer, dimension(6) :: ide
+    real(dp)              :: du
+
+    d  = dom%id + 1
+    id = idx (i, j, offs, dims)
+
+    ide = [EDGE*id+RT+1, EDGE*id+DG+1, EDGE*id+UP+1, EDGE*idx (i-1, j, offs, dims)+RT+1, &
+         EDGE*idx (i-1, j-1, offs, dims)+DG+1, EDGE*idx (i, j-1, offs, dims)+UP+1]
+
+    shear2 = 0.0_dp
+    do e = 1, 6
+       du = sol(S_VELO,k)%data(d)%elts(ide(e)) - sol(S_VELO,k-1)%data(d)%elts(ide(e))
+       shear2 = shear2 + du**2 * dom%len%elts(ide(e)) * dom%pedlen%elts(ide(e))
+    end do
+    shear2 = shear2 * dom%areas%elts(id+1)%hex_inv / 2.0_dp
+  end function shear2
 end module physics_simple_mod
