@@ -1,7 +1,7 @@
 module comm_mod
   use kind_mod,   only : dp
 
-  use shared_mod, only : ADJZONE, AT_EDGE, AT_NODE, Coord, EDGE, N_GLO_DOMAIN, NODE, NONE, &
+  use shared_mod, only : ADJZONE, AT_EDGE, AT_NODE, Coord, EDGE, MIN_LEVEL_PATCH, N_GLO_DOMAIN, NODE, NONE, &
        EAST, NORTH, NORTHEAST, NORTHWEST, SOUTH, SOUTHEAST, SOUTHWEST, WEST, POLE, RT, DG, UP, N_BDRY, BDRY_THICKNESS
 
   use arch_mod,   only : glo_id, loc_id, owner, rank
@@ -1507,14 +1507,31 @@ contains
 
   
   pure function domain_load (dom) result(load)
+    ! Load of a Domain: its active nodes and edges (mask > ADJZONE). Checkpoints save it, and distribute_grid balances the
+    ! tasks with it (next-fit) at every restart.
+    ! With a computational root (MIN_LEVEL_PATCH = 1) the root patch is the Domain's MIN_LEVEL: it has no wavelets, so
+    ! its mask never marks it active, and a Domain with nothing above MIN_LEVEL would weigh 0. Next-fit then gives a run
+    ! of such Domains to one task, which carries them all once they refine (17 Dec 2026: 1100 Domains on one task of
+    ! 160, 8 GB, steps 80 times slower). Every interior node and edge of the root patch counts as active, as MIN_LEVEL
+    ! does in the legacy layout, where it carries wavelets against the root below it.
     implicit none
 
     type(Domain), intent(in) :: dom
     integer                  :: load
 
+    integer :: n0, n1
+
     load = count( &
          abs(dom%mask_n%elts(2:dom%node%length)) > ADJZONE) &
          + count( &
          abs(dom%mask_e%elts(EDGE+1:dom%midpt%length)) > ADJZONE)
+
+    if (MIN_LEVEL_PATCH == 1) then
+       n0 = dom%patch%elts(MIN_LEVEL_PATCH+1)%elts_start ! the root patch's first node (from 0)
+       n1 = n0 + PATCH_SIZE**2
+       load = load &
+            + count (abs(dom%mask_n%elts(n0+1:n1)) <= ADJZONE) &
+            + count (abs(dom%mask_e%elts(EDGE*n0+1:EDGE*n1)) <= ADJZONE)
+    end if
   end function domain_load
 end module comm_mod
