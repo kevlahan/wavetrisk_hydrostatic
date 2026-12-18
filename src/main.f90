@@ -16,7 +16,7 @@ module main_mod
        time, time_end, timeint_type, tke_closure, vert_diffuse, vtk_grid, wave_speed, z_null, zlevels, zmin, zmax
 
   use arch_mod,           only : abort_run, barrier, distribute_grid, glo_id, init_arch_mod, n_process, rank
-  use adapt_mod,          only : adapt, compress_wavelets_scalar, WT_after_step
+  use adapt_mod,          only : adapt, compress_wavelets_scalar, WT_after_scalar, WT_after_step
   use coarse_grid_mod,    only : read_optim_grid, smooth_Xu, update_geom_check_grid, zrotate
   use coarse_grid_mod,    only : read_root_coords, read_root_halo, read_root_weights, read_root_halo_geometry
   use comm_mod,           only : get_coord, set_coord
@@ -514,6 +514,9 @@ contains
        ! The remap moves only the nodes with mask >= ADJZONE (remap.f90): rebuild the others from them, as after a
        ! time step, so that no trend reads values still on the old vertical grid
        call WT_after_step (sol(:,1:zlevels), wav_coeff(:,1:zlevels), level_start-1)
+       ! The TKE closure's tke likewise (remap_tke moves it at the same nodes). The inverse transform starts at
+       ! level_start, so its wavelets are needed from level_start+1 only: WT_after_scalar's default
+       if (tke_closure) call WT_after_scalar (tke, wav_tke)
        iremap = 1
     else
        iremap = iremap + 1
