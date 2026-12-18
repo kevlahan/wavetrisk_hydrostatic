@@ -18,7 +18,7 @@ module main_mod
   use arch_mod,           only : abort_run, barrier, distribute_grid, glo_id, init_arch_mod, n_process, rank
   use adapt_mod,          only : adapt, compress_wavelets_scalar, WT_after_scalar, WT_after_step
   use coarse_grid_mod,    only : read_optim_grid, smooth_Xu, update_geom_check_grid, zrotate
-  use root_startup_mod,   only : make_root_level, copy_root_part, free_root_level
+  use root_startup_mod,   only : make_root_level, copy_root_part
   use comm_mod,           only : get_coord, set_coord
   use comm_mpi_mod,       only : init_comm_mpi_mod
   use diagnostics_mod,    only : rho_dz_i, theta_i, theta2temp
@@ -570,7 +570,8 @@ contains
 
     ! Computational grid at min_level
     if (ROOT_LEVEL == MIN_LEVEL) then
-       ! made as the legacy layout makes it (root_startup_mod), copied in four parts
+       ! made as the legacy layout makes it (root_startup_mod; at an in-run restart from what the process kept),
+       ! copied in four parts
        call make_root_level
        call copy_root_part (1) ! interior nodes
     else
@@ -611,7 +612,6 @@ contains
        call comm_root_areas
        call copy_root_part (2) ! interior weights, geometry of the level below
        call copy_root_part (4) ! legacy values where the legacy grid has interior cells of sibling patches
-       call free_root_level
     end if
 
     call apply_onescale2 (set_level, level_start, z_null, -BDRY_THICKNESS, BDRY_THICKNESS)

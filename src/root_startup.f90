@@ -20,8 +20,18 @@ module root_startup_mod
   ! (refine_scaffold), then the MIN_LEVEL halo exchange of the overlap areas and hex_inv, emulated from what every legacy
   ! Domain sends (its border band, keep_refined) and area_post_comm.
   ! Step 4 (make_root_level, copy_root_part): the MIN_LEVEL root patches of this rank's Domains are copied into grid at
-  ! four points of init_structures. The scaffolds are freed before the model runs.
+  ! four points of init_structures.
   ! Every rank holds the node state of every legacy Domain (a few arrays) and builds one full Domain object at a time.
+  !
+  ! In-run restarts: every checkpoint save calls restart, which calls init_structures and so make_root_level, and load
+  ! balancing may then move Domains between ranks. The state of steps 1 and 3 (snap, hmap, last_snap, leg_areas, conn)
+  ! and the sections of this rank's Domains (rsec1-4, rsec_id) are module state kept for the life of the process: not
+  ! freed at a restart (deallocate_structures does not touch them) nor at finalize, but at exit, like the rest of the
+  ! process. A Domain the rank already had keeps its sections; the legacy parents of the Domains new to the rank are
+  ! refined and finished again from the kept state (finish_scaffold only reads it), as a rebuild would do. A launch,
+  ! also one that resumes from a checkpoint, builds everything. Held between saves, per task: the kept state, about 2 MB
+  ! at J5, 9 MB at J6, 21 MB at J7, 50 MB at J8 and 130 MB at J9, plus the sections of the rank's Domains, 43 KB
+  ! (PATCH_SIZE 4) to 736 KB (PATCH_SIZE 32) per Domain.
   !
   ! XU_GRID is not supported: it is a global iteration (the build aborts).
   use kind_mod,   only : dp
@@ -39,6 +49,7 @@ module root_startup_mod
   use geom_mod,       only : mid_pt, project_on_sphere, sph2cart
   use init_mod,       only : assign_coord, ccentre, ccentre_penta, check_grid, coriolis, cpt_areas, cpt_triarea, lengths, midpt
   use comm_mod,       only : create_comm, create_comm_pole, rot_direction, update_comm
+  use comm_mpi_mod,   only : sum_int
   use coarse_grid_mod, only : dom_id_from_HR_id, zrotate
   use refine_patch_mod, only : area_post_comm, connect_children, get_areas, refine_patch1, refine_patch2, set_areas
   use wavelet_mod,     only : Iu_Base_Wgt
@@ -48,7 +59,7 @@ module root_startup_mod
   implicit none
 
   private
-  public :: make_root_level, copy_root_part, free_root_level
+  public :: make_root_level, copy_root_part
 
   ! The legacy layout with the same MIN_LEVEL (meaningful only when ROOT_LEVEL == MIN_LEVEL)
   integer, parameter :: LEG_LEVEL = MIN_LEVEL - 1                        ! its ROOT_LEVEL
@@ -76,9 +87,15 @@ module root_startup_mod
   real(dp),        allocatable :: leg_areas(:,:,:) ! (7, 0:NBAND+1, 0:LEG_NDOM-1): band, then pole slots SE and NW
   type(Int_Array), allocatable :: conn(:)         ! (0:LEG_NDOM-1): source, p_chd, c, ngh_pa, s
 
+  ! Steps 1 and 3 have run in this process (build_scaffolds): their state is kept for the in-run restarts
+  logical :: scaffolds_built = .false.
+
   ! Root-level values of this rank's Domains (make_root_level), copied into grid at four points of init_structures
-  ! (copy_root_part), in four parts (root_sections: sections 1-4)
+  ! (copy_root_part), in four parts (root_sections: sections 1-4), by local Domain; rsec_id: the global id (from 0) of
+  ! each. Kept until the next make_root_level of the process (in-run restart), which reuses those of the Domains the
+  ! rank still has.
   real(dp), allocatable :: rsec1(:,:,:,:), rsec2(:,:,:,:), rsec3(:,:), rsec4(:,:,:,:)
+  integer,  allocatable :: rsec_id(:)
 
   ! Values per root patch of the computational-root layout (sections 1, 3 and 4 of root_sections)
   integer, parameter :: ROOT_NREC = 18, ROOT_NG4 = 47
@@ -104,7 +121,6 @@ contains
        call abort_run
     end if
 
-    call free_scaffold_nodes
     allocate (snap(NSTORE,0:LEG_NDOM-1,N_SNAP), own(NSTORE,0:LEG_NDOM-1), hmap(0:LEG_NDOM-1), work)
 
     ! init_grid and init_comm of every legacy Domain: icosahedral nodes and halo exchange slots
@@ -144,14 +160,6 @@ contains
     end if
     deallocate (own, work)
   end subroutine build_scaffold_nodes
-
-
-  subroutine free_scaffold_nodes
-    implicit none
-    if (allocated (snap)) deallocate (snap)
-    if (allocated (hmap)) deallocate (hmap)
-    last_snap = 0
-  end subroutine free_scaffold_nodes
 
 
   subroutine replay_scaffold (dom, d_leg)
@@ -621,7 +629,6 @@ contains
     type(Domain), allocatable :: work
 
     call build_scaffold_nodes
-    call free_scaffolds
     allocate (work, conn(0:LEG_NDOM-1), leg_areas(7,0:NBAND+1,0:LEG_NDOM-1))
     do d = 0, LEG_NDOM-1
        call init (conn(d), 0)
@@ -634,13 +641,6 @@ contains
     end do
     deallocate (work)
   end subroutine build_scaffolds
-
-
-  subroutine free_scaffolds
-    implicit none
-    if (allocated (leg_areas)) deallocate (leg_areas)
-    if (allocated (conn))      deallocate (conn)
-  end subroutine free_scaffolds
 
 
   subroutine refine_scaffold (dom, d_leg)
@@ -942,45 +942,81 @@ contains
 
 
   subroutine make_root_level
-    ! Computational-root layout (ROOT_LEVEL = MIN_LEVEL), at start-up: the root patches of this rank's Domains as the
-    ! legacy layout with the same MIN_LEVEL makes them at MIN_LEVEL (its root patches' children), bit for bit. Every rank
-    ! builds every legacy Domain (build_scaffolds), keeps the values of its own root patches (the parts copy_root_part
-    ! copies into grid) and frees the rest.
+    ! Computational-root layout (ROOT_LEVEL = MIN_LEVEL), in init_structures: the root patches of this rank's Domains as
+    ! the legacy layout with the same MIN_LEVEL makes them at MIN_LEVEL (its root patches' children), bit for bit, kept
+    ! in rsec1-4 (the parts copy_root_part copies into grid). The first call of the process builds every legacy Domain
+    ! (build_scaffolds) and keeps that state. Each call reuses the sections of the Domains the rank had at the previous
+    ! call (an in-run restart) and finishes the legacy parents of the Domains new to the rank (all of them at the first
+    ! call) from the kept state.
     implicit none
     integer, parameter :: NB = PATCH_SIZE + 2*BDRY_THICKNESS
 
-    integer :: c, d, d_leg
+    integer :: c, d, d_glo, d_leg, k, n_made, n_reused
+    integer,  allocatable :: had(:), old_id(:)
+    real(dp), allocatable :: o1(:,:,:,:), o2(:,:,:,:), o3(:,:), o4(:,:,:,:)
     type(Domain), allocatable :: dom
 
-    call build_scaffolds
+    if (.not. scaffolds_built) then
+       call build_scaffolds
+       scaffolds_built = .true.
+    end if
 
-    call free_root_level
+    ! had(d_glo): local index of Domain d_glo in the sections of the previous call, 0 if the rank did not have it
+    allocate (had(0:N_GLO_DOMAIN-1))
+    had = 0
+    if (allocated (rsec_id)) then
+       call move_alloc (rsec1, o1)
+       call move_alloc (rsec2, o2)
+       call move_alloc (rsec3, o3)
+       call move_alloc (rsec4, o4)
+       call move_alloc (rsec_id, old_id)
+       do k = 1, size(old_id)
+          had(old_id(k)) = k
+       end do
+    end if
+
     allocate (rsec1(ROOT_NREC,0:PATCH_SIZE-1,0:PATCH_SIZE-1,size(grid)), rsec2(3,0:NB-1,0:NB-1,size(grid)), &
-         rsec3(ROOT_NBELOW,size(grid)), rsec4(ROOT_NG4,0:NB-1,0:NB-1,size(grid)))
+         rsec3(ROOT_NBELOW,size(grid)), rsec4(ROOT_NG4,0:NB-1,0:NB-1,size(grid)), rsec_id(size(grid)))
+    n_reused = 0
+    do d_glo = 0, N_GLO_DOMAIN-1
+       if (owner(d_glo+1) /= rank) cycle
+       d = loc_id(d_glo+1) + 1
+       rsec_id(d) = d_glo
+       k = had(d_glo)
+       if (k == 0) cycle
+       rsec1(:,:,:,d) = o1(:,:,:,k)
+       rsec2(:,:,:,d) = o2(:,:,:,k)
+       rsec3(:,d)     = o3(:,k)
+       rsec4(:,:,:,d) = o4(:,:,:,k)
+       n_reused = n_reused + 1
+    end do
+    if (allocated (o1)) deallocate (o1, o2, o3, o4, old_id)
+
+    ! The Domains new to the rank: their legacy parents finished from the kept state
     allocate (dom)
     do d_leg = 0, LEG_NDOM-1
-       if (all (owner([(new_root_id (d_leg, c) + 1, c = 1, N_CHDRN)]) /= rank)) cycle
+       if (.not. any ([(new_here (new_root_id (d_leg, c)), c = 1, N_CHDRN)])) cycle
        call finish_scaffold (dom, d_leg)
        do c = 1, N_CHDRN
-          if (owner(new_root_id (d_leg, c) + 1) /= rank) cycle
-          d = loc_id(new_root_id (d_leg, c) + 1) + 1
+          d_glo = new_root_id (d_leg, c)
+          if (.not. new_here (d_glo)) cycle
+          d = loc_id(d_glo+1) + 1
           call root_sections (dom, c, rsec1(:,:,:,d), rsec2(:,:,:,d), rsec3(:,d), rsec4(:,:,:,d))
        end do
     end do
-    deallocate (dom)
+    deallocate (dom, had)
 
-    call free_scaffolds
-    call free_scaffold_nodes
+    n_made   = sum_int (size(grid) - n_reused)
+    n_reused = sum_int (n_reused)
+    if (rank == 0) write (6,'(a,i0,a,i0,a)') 'Coarsest level: ', n_made, ' Domains made, ', n_reused, &
+         ' kept (all ranks)'
+  contains
+    logical function new_here (d_glo)
+      ! Domain d_glo is this rank's and its sections are not kept from the previous call
+      integer, intent(in) :: d_glo
+      new_here = owner(d_glo+1) == rank .and. had(d_glo) == 0
+    end function new_here
   end subroutine make_root_level
-
-
-  subroutine free_root_level
-    implicit none
-    if (allocated (rsec1)) deallocate (rsec1)
-    if (allocated (rsec2)) deallocate (rsec2)
-    if (allocated (rsec3)) deallocate (rsec3)
-    if (allocated (rsec4)) deallocate (rsec4)
-  end subroutine free_root_level
 
 
   subroutine copy_root_part (part)
