@@ -37,7 +37,11 @@ module checkpoint_mod
 
   ! Version number of the checkpoint file layout.
   ! Version 3: the domain record adds remap_pending and the size of the step taken before the save after the remap phase.
-  integer(int64), parameter :: CP_VERSION = 3_int64
+  ! Version 4: in a layout whose root is below MIN_LEVEL (MIN_LEVEL_PATCH > 1), the domain record adds the live MIN_LEVEL
+  ! values (the Domain's MIN_LEVEL patches and its pole nodes at MIN_LEVEL) after the coarsest-scale solution. The restart
+  ! starts the inverse transform at MIN_LEVEL, so a save and its restart change no value (a computational root holds
+  ! them already)
+  integer(int64), parameter :: CP_VERSION = 4_int64
   integer(int64), protected :: loaded_version = CP_VERSION
 
   ! The checkpoint holds the state before its step's vertical remap. time_step sets it before writing a checkpoint, as
@@ -208,13 +212,14 @@ contains
     allocate(off_loc(size(grid)))
     allocate(len_loc(size(grid)))
 
-    ! Room for every patch's data and 64 KiB more per Domain, a bound that is rarely exceeded: no reallocation. Pages
-    ! not written are not touched
+    ! Room for every patch's data (with a root below MIN_LEVEL, the MIN_LEVEL patches twice: values and wavelets) and 64 KiB more
+    ! per Domain, a bound that is rarely exceeded: no reallocation. Pages not written are not touched
     patch_bytes = 8_int64 * PATCH_SIZE**2 * (sum (MULT(1:N_VARIABLE)) * (zmax-zmin+1) + merge (zlevels, 0, vert_diffuse)) &
          + 4_int64 * N_CHDRN
     room = 1048576_int64
     do d = 1, size(grid)
        room = room + 65536_int64 + grid(d)%patch%length * patch_bytes
+       if (MIN_LEVEL_PATCH > 1) room = room + grid(d)%lev(min_level)%length * patch_bytes
     end do
     allocate (payload(room))
     payload_len = 0_int64
@@ -995,6 +1000,30 @@ contains
 
     end if
 
+    ! The live MIN_LEVEL values (version 4, a root below MIN_LEVEL): the Domain's MIN_LEVEL patches and its pole nodes at
+    ! MIN_LEVEL. The root holds only their restriction, from which P(R(x)) + w rebuilds x only to round-off; the restart
+    ! starts the inverse transform at MIN_LEVEL instead
+    if (MIN_LEVEL_PATCH > 1) then
+       call apply_to_pole_d (write_scalar, grid(d), min_level, z_null, fid, .true.)
+       do j = 1, grid(d)%lev(min_level)%length
+          p_par = grid(d)%lev(min_level)%elts(j)
+          do k = zmin, zmax
+             do v = 1, N_VARIABLE
+                ibeg = MULT(v)*grid(d)%patch%elts(p_par+1)%elts_start + 1
+                iend = ibeg + MULT(v)*PATCH_SIZE**2 - 1
+                call put (sol(v,k)%data(d)%elts(ibeg:iend))
+             end do
+          end do
+          if (vert_diffuse) then
+             do k = 1, zlevels
+                ibeg = grid(d)%patch%elts(p_par+1)%elts_start + 1
+                iend = ibeg + PATCH_SIZE**2 - 1
+                call put (tke(k)%data(d)%elts(ibeg:iend))
+             end do
+          end if
+       end do
+    end if
+
     ! Finer scales.
     do l = min_level, level_end
 
@@ -1503,6 +1532,28 @@ contains
 
           end do
 
+       end if
+
+       ! The live MIN_LEVEL values (version 4, a root below MIN_LEVEL), as dump_domain wrote them
+       if (loaded_version >= 4 .and. MIN_LEVEL_PATCH > 1) then
+          call apply_to_pole_d (read_scalar, grid(d), min_level, z_null, fid, .true.)
+          do j = 1, grid(d)%lev(min_level)%length
+             p_par = grid(d)%lev(min_level)%elts(j)
+             do k = zmin, zmax
+                do v = 1, N_VARIABLE
+                   ibeg = MULT(v)*grid(d)%patch%elts(p_par+1)%elts_start + 1
+                   iend = ibeg + MULT(v)*PATCH_SIZE**2 - 1
+                   read(fid) sol(v,k)%data(d)%elts(ibeg:iend)
+                end do
+             end do
+             if (vert_diffuse) then
+                do k = 1, zlevels
+                   ibeg = grid(d)%patch%elts(p_par+1)%elts_start + 1
+                   iend = ibeg + PATCH_SIZE**2 - 1
+                   read(fid) tke(k)%data(d)%elts(ibeg:iend)
+                end do
+             end if
+          end do
        end if
 
        !

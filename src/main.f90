@@ -330,6 +330,7 @@ contains
 
   subroutine restart 
     ! Fresh restart from checkpoint data (all structures reset)
+    use shared_mod, only : MIN_LEVEL_PATCH
 
     implicit none
 
@@ -352,8 +353,15 @@ contains
 
     ! Compute masks based on active wavelets in saved data
     call adapt (set_thresholds, .false.)  
-    call inverse_wavelet_transform (wav_coeff, sol, jmin_in=max (level_start-1, ROOT_LEVEL))
-    if (vert_diffuse) call inverse_scalar_transform (wav_tke, tke, jmin_in=max (level_start-1, ROOT_LEVEL))
+    ! A version-4 checkpoint of a layout whose root is below MIN_LEVEL (MIN_LEVEL_PATCH > 1) holds the live MIN_LEVEL
+    ! values: the inverse transform starts there. Otherwise as before (versions 1-3 hold only their restriction)
+    if (loaded_version >= 4 .and. MIN_LEVEL_PATCH > 1) then
+       call inverse_wavelet_transform (wav_coeff, sol, jmin_in=level_start)
+       if (vert_diffuse) call inverse_scalar_transform (wav_tke, tke, jmin_in=level_start)
+    else
+       call inverse_wavelet_transform (wav_coeff, sol, jmin_in=max (level_start-1, ROOT_LEVEL))
+       if (vert_diffuse) call inverse_scalar_transform (wav_tke, tke, jmin_in=max (level_start-1, ROOT_LEVEL))
+    end if
 
     ! A checkpoint written by time_step precedes that step's vertical remap (CP_VERSION 3): take the remap decision now,
     ! as the step did not
