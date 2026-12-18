@@ -50,8 +50,10 @@ contains
 
     if (diurnal) then
        zTim1 =   sin (Declin)
-       zTim2 =   cos (Declin) * cos (2.0*pi * (zDay - 0.5))
-       zTim3 = - cos (Declin) * sin (2.0*pi * (zDay - 0.5))
+       ! Hour angle from the fraction of the day (zDay = day number + gmTime): the same angle, without losing the
+       ! fraction's digits to the day number in single precision
+       zTim2 =   cos (Declin) * cos (2.0*pi * (gmTime - 0.5))
+       zTim3 = - cos (Declin) * sin (2.0*pi * (gmTime - 0.5))
 
        call SolAng (ngrid, SinLon, CosLon, SinLat, CosLat,  zTim1, zTim2, zTim3, Mu0, Fract)
     else
