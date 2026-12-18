@@ -43,6 +43,7 @@ This update fixes faults that made results depend on the number of tasks, on sav
 | Simple Physics: turbulent mixing uses the shear of the wind vector between layers, not the difference of wind speeds, so a wind turning with height mixes. | `climate` with Simple Physics, boundary layer: after 60 days global-mean surface temperature −0.7 K, near-surface wind +1.1 m/s. |
 | Simple Physics: the sun is placed at the time of the state it acts on (it was two steps behind), and the clock is kept in double precision. | `climate` with Simple Physics: the diurnal phase moves by two steps. |
 | Simple Physics: only its increments are added to the double-precision state, instead of its single-precision output replacing the state. | `climate` with Simple Physics, at round-off level. |
+| Simple Physics runs in double precision: the package is compiled with `-fdefault-real-8 -fdefault-double-8` and receives its inputs in double precision (it ran in single precision). `make` rebuilds a package built with other flags. | `climate` with Simple Physics, at round-off level; in the first steps, a dense and a uniform grid with the same finest level now differ no more than without physics. Step time unchanged. |
 | The 30-level hybrid coefficients are double-precision constants, like the other level sets. | Runs with `zlevels = 30`, at round-off level. |
 
 ### Checkpoints and restarts

@@ -5,7 +5,7 @@
 ! Description: all initialization subroutines for Simple Physics package 
 !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
 module init_physics_mod
-  use kind_mod,   only : dp, sp
+  use kind_mod,   only : dp
   use shared_mod, only : DAY, YEAR, Nsoil, c_p, grav_accel, R_d, radius, run_id, zlevels, zmin
 
   use arch_mod, only : rank
@@ -47,7 +47,6 @@ module init_physics_mod
   real(dp) :: sw_atten        = 0.99_dp                           ! attenuation of shortwave radiation coefficient
   real(dp) :: lw_atten        = 0.08_dp                           ! attenuation of longwave radiation coefficient
 
-  ! Single precision parameters
   real(dp) :: sea_albedo      = 0.112_dp                          ! sea albedo
   real(dp) :: soil_albedo     = 0.112_dp                          ! soil albedo
   real(dp) :: Emin_turb       = 1e-16_dp                          ! minimum turbulent kinetic energy
@@ -91,7 +90,7 @@ contains
     ! Initialization of physics parameters
     open (newunit=param_unit, file=trim(param_file), form="FORMATTED", action='READ')
     
-    call iniphyparam (real(dt), real(DAY), real(radius), real(grav_accel), real(R_d), real(c_p))
+    call iniphyparam (dt, DAY, radius, grav_accel, R_d, c_p)
     
     close (param_unit)
 
@@ -179,7 +178,7 @@ contains
     !-----------------------------------------------------------------------------------
     use comgeomfi, only : init_comgeomfi, nsoilmx
 
-    real :: lat(1), long(1)
+    real(dp) :: lat(1), long(1)
 
     ! Dummy latitude and longitude for initialization
     lat(1)  = 0.0_dp
@@ -214,7 +213,7 @@ contains
     call alloc(1, zlevels)
     call precompute()
     icount = 0
-    zDay_last = real(time / DAY)
+    zDay_last = time / DAY
     physics_firstcall_flag = .false.
   end subroutine physics_checkpoint_restart
 !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
@@ -232,8 +231,8 @@ contains
     !
     !-----------------------------------------------------------------------------------
     character(*), intent(in)  :: name, comment
-    real,      intent(in)  :: defval
-    real,      intent(out) :: val
+    real(dp),     intent(in)  :: defval
+    real(dp),     intent(out) :: val
     
     character(15) :: param_name
     character     :: equal_sign

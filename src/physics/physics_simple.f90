@@ -11,7 +11,7 @@ module physics_simple_mod
   
   use, intrinsic :: iso_c_binding, only : C_BOOL
   
-  use kind_mod,   only : dp, sp
+  use kind_mod,   only : dp
   use shared_mod, only : DAY, EDGE, N_BDRY, N_VARIABLE, zlevels, S_MASS, S_TEMP, S_VELO, RT, DG, UP, &
        Nsoil, dt, grav_accel, kappa, p_0, p_top, time, zlevels, zmin, z_null, NONE
 
@@ -30,8 +30,8 @@ module physics_simple_mod
   private
   public :: physics_simple_step, Rayleigh_friction
   
-  real(sp) :: phys_dt
-  real(sp) :: nth_day, day_fraction ! the sun's position: day number and fraction of the day (physics_simple_step)
+  real(dp) :: phys_dt
+  real(dp) :: nth_day, day_fraction ! the sun's position: day number and fraction of the day (physics_simple_step)
 
   ! Velocities after the physics step, written column by column: every column computes its wind speed from the
   ! velocities before the step (sol), whatever the order of columns, patches and Domains
@@ -44,13 +44,13 @@ contains
 
     integer :: d, k
 
-    phys_dt = real (h, kind=sp)
+    phys_dt = h
 
     ! The sun is placed at the time of the state the physics receives, time + h (the dynamics has advanced the state;
     ! time is advanced after the physics). This is the reference driver's convention: DYNAMICO calls the physics of
-    ! iteration it after that iteration's dynamics, with time = it * dt. Day number and fraction in double precision
-    nth_day      = real (floor ((time + h) / DAY), kind=sp)
-    day_fraction = real ((time + h) / DAY - floor ((time + h) / DAY), kind=sp)
+    ! iteration it after that iteration's dynamics, with time = it * dt
+    nth_day      = real (floor ((time + h) / DAY), kind=dp)
+    day_fraction = (time + h) / DAY - floor ((time + h) / DAY)
     
     call cal_surf_press (sol(1:N_VARIABLE,1:zlevels))
 
@@ -135,17 +135,17 @@ contains
     integer :: d, id, id_i, k, mask
 
     ! Variables needed for simple physics
-    real(sp), dimension(1:zlevels) :: phys_Play               ! pressure at layer centres
-    real(sp), dimension(0:zlevels) :: phys_Pint               ! pressure at layer interfaces
-    real(sp), dimension(1:1)       :: phys_Phisurf            ! surface geopotential
+    real(dp), dimension(1:zlevels) :: phys_Play               ! pressure at layer centres
+    real(dp), dimension(0:zlevels) :: phys_Pint               ! pressure at layer interfaces
+    real(dp), dimension(1:1)       :: phys_Phisurf            ! surface geopotential
 
-    real(sp), dimension(1:zlevels) :: phys_Theta              ! potential temperature
-    real(sp), dimension(1:zlevels) :: phys_Phi                ! geopotential
-    real(sp), dimension(1:zlevels) :: phys_U, phys_V, phys_W  ! velocities at edges
-    real(sp), dimension(1:zlevels) :: phys_Umag               ! speed at nodes
-    real(sp), dimension(1:zlevels) :: phys_dU2                ! |u_k - u_(k-1)|^2 at nodes (element 1 unused)
-    real(sp), dimension(1:Nsoil+1) :: Tsoil                   ! surface temp and soil temperatures
-    real(sp), dimension(1:zlevels) :: U0, V0, W0, Theta0      ! phys_U, phys_V, phys_W, phys_Theta as passed
+    real(dp), dimension(1:zlevels) :: phys_Theta              ! potential temperature
+    real(dp), dimension(1:zlevels) :: phys_Phi                ! geopotential
+    real(dp), dimension(1:zlevels) :: phys_U, phys_V, phys_W  ! velocities at edges
+    real(dp), dimension(1:zlevels) :: phys_Umag               ! speed at nodes
+    real(dp), dimension(1:zlevels) :: phys_dU2                ! |u_k - u_(k-1)|^2 at nodes (element 1 unused)
+    real(dp), dimension(1:Nsoil+1) :: Tsoil                   ! surface temp and soil temperatures
+    real(dp), dimension(1:zlevels) :: U0, V0, W0, Theta0      ! phys_U, phys_V, phys_W, phys_Theta as passed
 
     real(dp)                       :: latitude, longitude     ! coordinates of the column
     real(dp), dimension(1:zlevels) :: rho_dz
@@ -164,10 +164,10 @@ contains
     call cart2sph (dom%node%elts(id_i), longitude, latitude)
 
     ! Update physics latitude and longitude
-    call change_latitude_longitude (real (latitude, kind=sp), real (longitude, kind=sp))
+    call change_latitude_longitude (latitude, longitude)
 
     ! Surface geopotential for this column
-    phys_Phisurf = real (grav_accel * topography%data(d)%elts(id_i), kind=sp)
+    phys_Phisurf = grav_accel * topography%data(d)%elts(id_i)
 
     ! Inputs as passed, for the increments
     U0 = phys_U ; V0 = phys_V ; W0 = phys_W ; Theta0 = phys_Theta
@@ -181,19 +181,19 @@ contains
          phys_Play, phys_Pint, phys_Phi, phys_Phisurf, phys_Umag, phys_dU2, &
          phys_U, phys_V, phys_W, phys_Theta, Tsoil) ! updated values
 
-    ! Solution at t+h: the physics increments (output minus input, both single precision, differenced in double) are
-    ! added to the double-precision state, which is otherwise left as it was (not rounded to single precision)
+    ! Solution at t+h: the physics increments (output minus input) are added to the state, which is otherwise left
+    ! exactly as it was
     do k = 1, zlevels
        if (is_pole /= 1) velo_new(k)%data(d)%elts(id_edge(id)) = sol(S_VELO,k)%data(d)%elts(id_edge(id)) &
-            + (real ((/ phys_U(k), phys_V(k), phys_W(k) /), kind=dp) - real ((/ U0(k), V0(k), W0(k) /), kind=dp))
+            + ([phys_U(k), phys_V(k), phys_W(k)] - [U0(k), V0(k), W0(k)])
        sol(S_TEMP,k)%data(d)%elts(id_i) = sol(S_TEMP,k)%data(d)%elts(id_i) &
-            + rho_dz(k) * (real (phys_Theta(k), kind=dp) - real (Theta0(k), kind=dp)) / theta_fac
+            + rho_dz(k) * (phys_Theta(k) - Theta0(k)) / theta_fac
     end do
 
     ! Assign soil column solution at t+phys_dt to WAVETRISK data structure (full values: the soil state is the package's,
     ! and at the first call the package replaces the values passed by its cold start)
     do k = zmin, 0
-       sol(S_TEMP,k)%data(d)%elts(id_i) = real (Tsoil(abs(k)+1), kind=dp)
+       sol(S_TEMP,k)%data(d)%elts(id_i) = Tsoil(abs(k)+1)
     end do
   contains
     subroutine pack_physics_vars
@@ -201,7 +201,7 @@ contains
       integer  :: k
       real(dp) :: rho_dz_theta
 
-      phys_Pint(0)  = real (dom%surf_press%elts(id_i), kind=4)
+      phys_Pint(0)  = dom%surf_press%elts(id_i)
 
       ! WaveTRISK's potential temperature is referenced to p_0 (theta = T (p_0/p)**kappa); the package's is referenced to
       ! the surface pressure (theta = T (p_s/p)**kappa: phyparam's Exner function (p/p_s)**Rcp, and Vdif couples layer 1
@@ -222,28 +222,28 @@ contains
          call integrate_pressure_up (dom, i, j, k, offs, dims)
 
          ! Input variables for simple physics module
-         phys_Pint(k)  = real (dom%press_lower%elts(id_i),                                  kind=sp)
-         phys_Play(k)  = real (dom%press%elts(id_i),                                        kind=sp)
-         phys_Phi(k)   = real (interp (dom%geopot_lower%elts(id_i), dom%geopot%elts(id_i)), kind=sp)
-         phys_Umag(k)  = real (sqrt (2 * kinetic_energy (dom, i, j, k, offs, dims)),        kind=sp)
-         phys_U(k)     = real (sol(S_VELO,k)%data(d)%elts(EDGE*id+RT+1),                    kind=sp)
-         phys_V(k)     = real (sol(S_VELO,k)%data(d)%elts(EDGE*id+DG+1),                    kind=sp)
-         phys_W(k)     = real (sol(S_VELO,k)%data(d)%elts(EDGE*id+UP+1),                    kind=sp)
-         phys_Theta(k) = real (rho_dz_theta / rho_dz(k) * theta_fac,                        kind=sp) 
+         phys_Pint(k)  = dom%press_lower%elts(id_i)
+         phys_Play(k)  = dom%press%elts(id_i)
+         phys_Phi(k)   = interp (dom%geopot_lower%elts(id_i), dom%geopot%elts(id_i))
+         phys_Umag(k)  = sqrt (2 * kinetic_energy (dom, i, j, k, offs, dims))
+         phys_U(k)     = sol(S_VELO,k)%data(d)%elts(EDGE*id+RT+1)
+         phys_V(k)     = sol(S_VELO,k)%data(d)%elts(EDGE*id+DG+1)
+         phys_W(k)     = sol(S_VELO,k)%data(d)%elts(EDGE*id+UP+1)
+         phys_Theta(k) = rho_dz_theta / rho_dz(k) * theta_fac
 
          nullify (mass, temp, mean_m, mean_t, exner)
       end do
 
       ! Squared vector wind difference across the interface below each layer, for the turbulent diffusivities
-      phys_dU2(1) = 0.0_sp
+      phys_dU2(1) = 0.0_dp
       do k = 2, zlevels
-         phys_dU2(k) = real (shear2 (dom, i, j, k, offs, dims), kind=sp)
+         phys_dU2(k) = shear2 (dom, i, j, k, offs, dims)
       end do
 
       ! Retrieve surface temperature and soil column temperatures from dynamics
       ! (Tsoil(1) is surface temperature)
       do k = zmin, 0
-         Tsoil(abs(k)+1) = real (sol(S_TEMP,k)%data(d)%elts(id_i), kind=sp)
+         Tsoil(abs(k)+1) = sol(S_TEMP,k)%data(d)%elts(id_i)
       end do
     end subroutine pack_physics_vars
   end subroutine physics_call

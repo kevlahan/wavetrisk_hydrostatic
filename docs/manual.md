@@ -240,7 +240,7 @@ The default, `DEBUG=false`, is an optimized release build: `-O2 -g -march=native
 
 `-ffp-contract=off` stops the compiler from fusing multiplies and adds. With fusion, results depend on inlining and loop structure, so equivalent code compiled differently would not give byte-identical results. Avoid `-O3`, which has caused incorrect results and crashes in WAVETRISK.
 
-The Simple Physics package is compiled with `PHYS_F90FLAGS` (default `-std=f2003 -O2 -g -march=native -ffp-contract=off`). Test cases that use it (`climate` and `spherical_harmonics`) build it automatically before the main program, and `make clean` removes it. Because the library is rebuilt only when its sources change, do `make clean` after changing `PHYS_F90FLAGS`.
+The Simple Physics package is compiled with `PHYS_F90FLAGS` (default `-std=f2003 -O2 -g -march=native -ffp-contract=off`). It is always compiled in double precision (`-fdefault-real-8 -fdefault-double-8`, kept apart from `PHYS_F90FLAGS`). Test cases that use it (`climate` and `spherical_harmonics`) build it automatically before the main program, and `make clean` removes it. Because the library is rebuilt only when its sources change, do `make clean` after changing `PHYS_F90FLAGS`.
 
 **Boundary exchange and RHS.** Since 2.6 the boundary exchange and the RHS (trend) computation are organized for speed, with results byte-identical to the earlier code, in every configuration:
 - boundary exchange routes are cached and reused until the communication structure changes after grid adaptation;
