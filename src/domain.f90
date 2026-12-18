@@ -32,6 +32,7 @@ module domain_mod
   public :: nidx, is_penta, find_neigh_bdry_patch_domain, find_neigh_patch2_domain, find_neigh_patch_domain
   public :: par_side, get_offs_Domain, get_offs_Domain5
   public :: root_below_len, root_below_triarea
+  public :: extend_fields
 
   
   integer, parameter :: sides_dims(2,N_BDRY+1) = reshape ( [PATCH_SIZE, PATCH_SIZE, PATCH_SIZE, &
@@ -144,6 +145,10 @@ module domain_mod
   ! of that level under the root patch of each local Domain (read from the root file)
   real(dp), dimension(:,:,:,:), allocatable :: root_below_len     ! (EDGE,  0:2, 0:2, local Domain)
   real(dp), dimension(:,:,:,:), allocatable :: root_below_triarea ! (TRIAG, 0:1, 0:1, local Domain)
+
+  ! extend_Domain extends the field arrays of the Domain (sol, sol_mean) unless this is false. Only the scaffolds of
+  ! root_startup_mod (Domain objects outside grid, with no field arrays) clear it, while they are set up.
+  logical :: extend_fields = .true.
 
   
 contains
@@ -295,6 +300,7 @@ contains
     d = self%id + 1
 
     call extend (self%node, num, ORIGIN)
+    if (.not. extend_fields) return
 
     ! Atmosphere/ocean layers
     do k = 1, zlevels

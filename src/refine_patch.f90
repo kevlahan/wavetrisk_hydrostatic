@@ -18,7 +18,8 @@ module refine_patch_mod
   use comm_mpi_mod,   only : comm_masks_mpi, comm_communication_mpi, comm_nodes9_mpi, comm_patch_conn_mpi, &
        sum_int, sync_max_int
 
-  use domain_mod, only : add_patch_Domain, chd_offs, get_offs_Domain, grid, Domain, exner_fun, penal_node, penal_edge, idx, &
+  use domain_mod, only : add_patch_Domain, chd_offs, extend_fields, get_offs_Domain, grid, Domain, exner_fun, penal_node, &
+       penal_edge, idx, &
        id_edge, is_penta, Kt, Kv, sso_param, tke, wav_tke, &
        topography, trend, wav_coeff, horiz_flux, Laplacian_scalar, Laplacian_vector, &
        find_neigh_patch_Domain, add_bdry_patch_Domain
@@ -357,7 +358,7 @@ contains
     
     integer, dimension(N_BDRY+1)   :: offs_par, offs_chd
     integer, dimension(2,N_BDRY+1) :: dims_par, dims_chd
-    integer                        :: c, d, i, i_chd, i_par, j, j_chd, j_par, k, lev, num, p_chd, v
+    integer                        :: c, i, i_chd, i_par, j, j_chd, j_par, k, lev, num, p_chd
     integer                        :: id_chd, idE_chd, idNE_chd, idN_chd
     integer                        :: id_par, idE_par, idNE_par, idN_par
 
@@ -427,7 +428,6 @@ contains
     ! Set geometric quantities
     ! (circumcentres, midpoints, primal/dual edge lengths, areas, hexagon/triangle areas and coriolis)
     num = dom%node%length - dom%areas%length
-    d   = dom%id + 1
 
     call extend (dom%ccentre,  TRIAG*num,  ORIGIN)
     call extend (dom%midpt,     EDGE*num,  ORIGIN)
@@ -444,6 +444,36 @@ contains
     call apply_onescale_to_patch2 (cpt_areas,   dom, p_chd, z_null, -1, 2)
     call apply_onescale_to_patch  (cpt_triarea, dom, p_chd, z_null, -1, 1)
     call apply_onescale_to_patch  (coriolis,    dom, p_chd, z_null, -1, 1)
+
+    ! Field arrays of the new nodes (not for the scaffolds of root_startup_mod, which have none)
+    if (extend_fields) call extend_patch_fields (dom, num)
+
+    ! Initialize mask and wavelet variables to zero
+    call extend (dom%overl_areas, EDGE*num, Overl_Area(0.0_dp, 0.0_dp))
+    call extend (dom%I_u_wgt,     EDGE*num, Iu_Wgt (0.0_dp))
+    call extend (dom%R_F_wgt,          num, RF_Wgt (0.0_dp))
+    call extend (dom%mask_n,           num, ZERO)
+    call extend (dom%mask_e,      EDGE*num, ZERO)
+    
+    call apply_interscale_to_patch3 (set_WT_wgts, dom, p_par, c, z_null, 0, 0)
+    call apply_interscale_to_patch3 (set_RF_wgts, dom, p_par, c, z_null, 0, 0)
+
+    ! Extend patch level variable
+    num = dom%node%length - dom%level%length
+    call extend (dom%level, num, dom%patch%elts(p_chd+1)%level)
+  end subroutine refine_patch2
+
+
+  subroutine extend_patch_fields (dom, num)
+    ! Field arrays of the num nodes refine_patch2 adds to dom, initialized to zero
+    implicit none
+
+    type(Domain), intent(inout) :: dom
+    integer,      intent(in)    :: num
+
+    integer :: d, k, v
+
+    d = dom%id + 1
 
     ! Initialize domain variables to zero
     call extend (dom%surf_press,     num, 0.0_dp)
@@ -501,20 +531,7 @@ contains
        call extend (Laplacian_scalar(v)%data(d),      num, 0.0_dp)
     end do
     
-    ! Initialize mask and wavelet variables to zero
-    call extend (dom%overl_areas, EDGE*num, Overl_Area(0.0_dp, 0.0_dp))
-    call extend (dom%I_u_wgt,     EDGE*num, Iu_Wgt (0.0_dp))
-    call extend (dom%R_F_wgt,          num, RF_Wgt (0.0_dp))
-    call extend (dom%mask_n,           num, ZERO)
-    call extend (dom%mask_e,      EDGE*num, ZERO)
-    
-    call apply_interscale_to_patch3 (set_WT_wgts, dom, p_par, c, z_null, 0, 0)
-    call apply_interscale_to_patch3 (set_RF_wgts, dom, p_par, c, z_null, 0, 0)
-
-    ! Extend patch level variable
-    num = dom%node%length - dom%level%length
-    call extend (dom%level, num, dom%patch%elts(p_chd+1)%level)
-  end subroutine refine_patch2
+  end subroutine extend_patch_fields
   
 
   subroutine add_second_level
