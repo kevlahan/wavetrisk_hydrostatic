@@ -346,8 +346,15 @@ contains
 
     ! Compute masks based on active wavelets in saved data
     call adapt (set_thresholds, .false.)  
-    call inverse_wavelet_transform (wav_coeff, sol, jmin_in=level_start-1)
-    if (vert_diffuse) call inverse_scalar_transform (wav_tke, tke, jmin_in=level_start-1)
+    ! A version-4 checkpoint holds the live MIN_LEVEL values: the inverse transform starts there. Versions 1-3 hold only
+    ! their restriction onto the root, from which MIN_LEVEL is rebuilt as before
+    if (loaded_version >= 4) then
+       call inverse_wavelet_transform (wav_coeff, sol, jmin_in=level_start)
+       if (vert_diffuse) call inverse_scalar_transform (wav_tke, tke, jmin_in=level_start)
+    else
+       call inverse_wavelet_transform (wav_coeff, sol, jmin_in=level_start-1)
+       if (vert_diffuse) call inverse_scalar_transform (wav_tke, tke, jmin_in=level_start-1)
+    end if
 
     ! A checkpoint written by time_step precedes that step's vertical remap (CP_VERSION 3): take the remap decision now,
     ! as the step did not
