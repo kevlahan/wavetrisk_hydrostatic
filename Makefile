@@ -374,9 +374,21 @@ $(BUILD_DIR)/test.o: $(TEST_SRC)
 # unoptimized build exactly.
 PHYS_F90FLAGS ?= -std=f2003 -O2 -g -march=native -ffp-contract=off
 
+# The package is written in default real: compile it in double precision, the precision of the
+# model (physics_simple.f90 passes real(dp)). Kept apart from PHYS_F90FLAGS so that it is always set.
+PHYS_REAL8 := -fdefault-real-8 -fdefault-double-8
+
+# A package built with other flags (e.g. the earlier single-precision build) is rebuilt from scratch:
+# its objects and module files would not match.
+PHYS_DIR   := $(SRC_DIR)/physics/simple_physics/phyparam
+PHYS_STAMP := $(PHYS_DIR)/obj/.f90flags
+
 phys_package:
-	$(MAKE) -C $(SRC_DIR)/physics/simple_physics/phyparam \
-		F90=$(MPIF90) F90FLAGS="$(PHYS_F90FLAGS)"
+	@if [ -d $(PHYS_DIR)/obj ] && [ "$$(cat $(PHYS_STAMP) 2>/dev/null)" != "$(MPIF90) $(PHYS_F90FLAGS) $(PHYS_REAL8)" ]; then \
+		echo "Physics package flags changed: rebuilding it"; \
+		rm -f $(PHYS_DIR)/obj/*.o $(PHYS_DIR)/include/*.mod $(PHYS_DIR)/lib/libphyparam.so; fi
+	$(MAKE) -C $(PHYS_DIR) F90=$(MPIF90) F90FLAGS="$(PHYS_F90FLAGS) $(PHYS_REAL8)"
+	@echo "$(MPIF90) $(PHYS_F90FLAGS) $(PHYS_REAL8)" > $(PHYS_STAMP)
 
 clean:
 	rm -rf $(BUILD_DIR) \
