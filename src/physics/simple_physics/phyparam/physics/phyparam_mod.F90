@@ -142,6 +142,7 @@ contains
     end if
 
     !  Radiative transfer split step
+    FluxRad = 0.0 ! net radiative flux into the surface: none without radiation
     if (callrad) then
        pT = pTheta * zExner
 
