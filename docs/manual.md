@@ -248,6 +248,21 @@ The maximum number of computational cores must be less than or equal to the numb
 
 Since `DOMAIN_LEVEL = MIN_LEVEL - (PATCH_LEVEL+1)`, larger `MIN_LEVEL` or smaller `PATCH_LEVEL` allows more cores to be used.  For inhomogeneous problems (i.e. unbalanced) it is best to set `PATCH_LEVEL=2` and use a larger `MIN_LEVEL` while for homogeneous (i.e. well-balanced) problems it is more efficient to choose a larger `PATCH_LEVEL`. For example, if `MIN_LEVEL= 7` and `PATCH_LEVEL = 4` then up to 160 cores may be used, while if `PATCH_LEVEL = 2` then up to 2560 cores may be used. These options are set in the files `src/param_Jn.f90`.
 
+**More Domains at the same coarsest grid: computational-root layouts.** In the layouts above (`param_Jn`), the root patch of each Domain is a non-computational level `ROOT_LEVEL = MIN_LEVEL - 1`, so the number of Domains, and with it the number of tasks, is limited to <code>10 2<sup>2 DOMAIN_LEVEL</sup></code>. A computational-root layout has `ROOT_LEVEL = MIN_LEVEL`: the same coarsest grid and the same `PATCH_LEVEL`, with `DOMAIN_LEVEL` one larger, so four times as many Domains. Each Domain of `param_Jn` becomes four Domains, one per child of its root patch. The layout files are
+
+| `PARAM` | coarsest grid | Domains = maximum tasks | `PATCH_SIZE` | same grid as |
+|---|---|---|---|---|
+| `param_J4_160`  | J4 | 160  | 4  | `param_J4` (40 Domains) |
+| `param_J5_640`  | J5 | 640  | 4  | `param_J5` (160 Domains) |
+| `param_J6_2560` | J6 | 2560 | 4  | `param_J6` (640 Domains) |
+| `param_J7_2560` | J7 | 2560 | 8  | `param_J7` (640 Domains) |
+| `param_J8_2560` | J8 | 2560 | 16 | `param_J8` (640 Domains) |
+| `param_J9_2560` | J9 | 2560 | 32 | `param_J9` (640 Domains) |
+
+For example, J4J7 runs on up to 160 tasks with `PARAM=param_J4_160`, where `param_J4` allows 40. A layout for another `param_Jn` is made the same way: copy it, add one to `DOMAIN_LEVEL` and set `ROOT_LEVEL = MIN_LEVEL`. The number of tasks may be any number up to the number of Domains, as for the other layouts; a restart may use a different number of tasks.
+
+The coarsest grid of a computational-root layout is the grid of the corresponding `param_Jn`, node for node and bit for bit, for every `optimize_grid` but `XU_GRID`. It is made at start-up from the same grid files (`grids/<grid_type>_WT_<MIN_LEVEL-1>` for `DATA_GRID`) and the test case's radius and rotation rate: no other files are needed, and nothing has to be prepared before a run. To do so, every task builds the coarsest two levels of every Domain of the `param_Jn` layout, one Domain at a time, keeps what its own Domains need and frees the rest. This adds to the start-up time and memory of each task. Measured with all Domains on one task, the most any task does (one Zen 3 core, production release build): 0.25 s at J5, 1.7 s at J6, 3.2 s at J7, 9.1 s at J8 and 32 s at J9. Every checkpoint save restarts the model from the checkpoint it has just written, and load balancing may then move Domains between tasks: a task keeps what it built, reuses the coarsest level of the Domains it still has and builds only that of the Domains moved to it. What it keeps for the run takes 2 MB at J5, 9 MB at J6, 21 MB at J7, 50 MB at J8 and 130 MB at J9, plus 43 kB (`PATCH_SIZE` 4) to 736 kB (`PATCH_SIZE` 32) per Domain of the task. Measured on whole Zen 3 nodes (`drake` and `climate`, medians): an in-run restart makes the coarsest level in 0.07–0.23 s at J6 (160 and 320 tasks) instead of 1.3–1.4 s, and in 1.7 s at J7 (160 tasks, with nearly every Domain moved) instead of 3.0 s. Restarts at J8 and J9 were not measured; a restart never does more than the start-up build. `XU_GRID` (an iteration over the whole grid) is not supported: the run stops with a message.
+
 The finest allowable grid is set by the parameter max_level in the input file (e.g. `test_case.in`). The finest grid actually used changes dynamically and depends on the solution and the tolerance parameter tol.
 
 There are three options for the coarsest grid, set by the parameter `optimize_grid`:
