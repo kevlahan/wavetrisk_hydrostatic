@@ -64,7 +64,7 @@ contains
     ! (zTrans(:,ilev,il+1)) interfaces
     do ilev = 1, nlayer
        Flux  = 0.0
-       do il = nlayer-1, ilev, -1
+       do il = nlayer, ilev, -1
           Flux  = Flux + zPlanck(:,il) * (zTrans(:,ilev,il) - zTrans(:,ilev,il+1))
        end do
        zFluxdn(:,ilev) = Flux
