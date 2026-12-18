@@ -52,9 +52,9 @@
 !    initialisation only (comm_nodes3) and inherited by child patches. Not exchanged, so per copy: areas%part and any
 !    field that is never passed to update_bdry (e.g. diagnostics computed over (0,1) and used in place).
 !    Sums over all nodes count the pole once, in its owner (integrate_hex, apply_to_pole_one_patch).
-!    With a computational root level (ROOT_LEVEL == MIN_LEVEL) the root halo coordinates and geometry are read from
-!    the root file after the exchanges (read_root_halo, read_root_halo_geometry): the pole copies are identical at
-!    the root level only with a root file written by tools/j5_root from a build that has this rule.
+!    With a computational root level (ROOT_LEVEL == MIN_LEVEL) the root halo coordinates and geometry are those the
+!    legacy layout has, copied after the exchanges (root_startup_mod, copy_root_part parts 3 and 4). They are made at
+!    start-up with this rule (create_comm_pole on the legacy scaffolds), so the pole copies are identical there too.
 !    The five corner patches at a pole exist at a level together (complete_pole_rings in post_refine, pole_ring_required
 !    in the checkpoint save): the owner's stencil at the pole takes a node and an edge from each of the five.
 ! 8. Runge-Kutta updates. RK_sub_step, RK_sub_step1, RK_sub_step2 and RK_sub_step4 (time_integr) leave out the fed halo

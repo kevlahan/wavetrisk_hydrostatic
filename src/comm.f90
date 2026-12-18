@@ -14,7 +14,7 @@ module comm_mod
   
   private
   public :: comm_communication, comm_edges, comm_nodes, comm_nodes3, comm_nodes9, comm_patch_conn
-  public :: init_comm, update_comm
+  public :: create_comm, create_comm_pole, init_comm, update_comm
   public :: coord_get, coord_set, get_coord, set_coord, get9, set9, unpack, unpack_comm_struct
   public :: domain_load, rot_direction, sync_val
   public :: comm_masks, cp_bdry_inside

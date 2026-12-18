@@ -11,7 +11,6 @@ module coarse_grid_mod
   ! the linf error is smaller for the Heikes and Randall scheme.
 
   use kind_mod,   only : dp
-  use iso_fortran_env, only : int64
   use shared_mod, only : ROOT_LEVEL, N_GLO_DOMAIN
   use patch_mod,  only : PATCH_SIZE
   use shared_mod, only : BDRY_THICKNESS, Coord, DOMAIN_LEVEL, EDGE, N_BDRY, N_ICOSAH_LOZENGE, &
@@ -21,7 +20,7 @@ module coarse_grid_mod
   use arch_mod,       only : abort_run, loc_id, owner, rank
   use comm_mod,       only : get_coord, set_coord
   use comm_mpi_mod,   only : comm_nodes3_mpi, sum_real, sync_max_real
-  use domain_mod,     only : Domain, get_offs_domain, grid, idx, idx2, root_below_len, root_below_triarea
+  use domain_mod,     only : Domain, get_offs_domain, grid, idx, idx2
   use domain_ops_mod, only : apply_onescale, apply_onescale2
   use geom_mod,       only : dist, init_Coord, inner, mid_pt, norm, number_hex, project_on_sphere, vector
   use init_mod,       only : ccentre, ccentre_penta, check_grid, midpt
@@ -31,8 +30,8 @@ module coarse_grid_mod
   implicit none
 
   private
-  public :: read_optim_grid, read_root_coords, read_root_halo, read_root_weights, smooth_Xu, update_geom_check_grid, zrotate
-  public :: read_root_halo_geometry
+  public :: read_optim_grid, smooth_Xu, update_geom_check_grid, zrotate
+  public :: dom_id_from_HR_id
   
   integer                                  :: next_fid = 100
   integer,     dimension(2,4), parameter   :: HR_offs = reshape ( [0,0, 1,0, 1,1, 0,1], [2,4] ) 
@@ -102,187 +101,6 @@ contains
   end subroutine read_optim_grid
 
 
-  subroutine read_root_coords
-    ! Root node coordinates when the root is the coarsest computational level (ROOT_LEVEL == MIN_LEVEL).
-    ! They are the coordinates of the legacy grid (ROOT_LEVEL = MIN_LEVEL-1) at MIN_LEVEL, read bit for bit:
-    ! they are neither rotated nor projected again.
-    implicit none
-
-    call read_root_file (1)
-  end subroutine read_root_coords
-
-
-  subroutine read_root_halo
-    ! Halo node coordinates of the root patches as the legacy grid has them. Legacy creates its MIN_LEVEL nodes
-    ! by refinement within each of its Domains, so near the poles and pentagons its halo nodes are not those of
-    ! the neighbouring interior. Must be called after the last exchange of node coordinates, which it overrides.
-    implicit none
-
-    call read_root_file (3)
-  end subroutine read_root_halo
-
-
-  subroutine read_root_weights
-    ! Static wavelet weights at the root (overlap areas and outer velocity interpolation weights) when the root
-    ! is the coarsest computational level. Legacy computes them from the geometry of the level below.
-    ! Must be called after init_wavelets.
-    implicit none
-
-    call read_root_file (2)
-  end subroutine read_root_weights
-
-
-  subroutine read_root_halo_geometry
-    ! Legacy derived geometry and weights in the root-level halo (positions that are interior cells of sibling
-    ! patches in the legacy grid have values computed there, not in a halo)
-    implicit none
-    call read_root_file (4)
-  end subroutine read_root_halo_geometry
-
-
-  subroutine read_root_file (part)
-    ! File grids/<grid_type>_root_J<ROOT_LEVEL>_D<N_GLO_DOMAIN>.bin (stream, native float64), written by tools/j5_root:
-    !   header: int32 version, ROOT_LEVEL, N_GLO_DOMAIN, PATCH_SIZE; float64 theta_grid
-    !   section 1, for each Domain (global id), j = 0..PATCH_SIZE-1, i = 0..PATCH_SIZE-1:
-    !      node x, y, z, overl_areas a(1:4), split(1:2), I_u_wgt enc(1:9)
-    !   section 2, for each Domain, j and i = -BDRY_THICKNESS..PATCH_SIZE+BDRY_THICKNESS-1:
-    !      node x, y, z
-    !   section 3, for each Domain, at the level below its root (block of nodes 0..1, local coordinates):
-    !      len(e, i, j), j = 0..2, i = 0..2, e = 1..EDGE; triarea(t, i, j), j = 0..1, i = 0..1, t = 1..TRIAG
-    !   section 4, for each Domain, j and i = -BDRY_THICKNESS..PATCH_SIZE+BDRY_THICKNESS-1:
-    !      midpt (EDGE x 3), ccentre (TRIAG x 3), len, pedlen (EDGE), triarea, coriolis (TRIAG),
-    !      areas part(6), hex_inv, overl_areas a(4), split(2), I_u_wgt enc(9)
-    ! part = 1: interior node coordinates, 2: interior weights and section 3, 3: halo node coordinates,
-    !        4: halo geometry and weights (except at storage shared by several halo positions, which keeps its value)
-    implicit none
-    integer, intent(in) :: part
-
-    integer, parameter :: VERSION = 4, NREC = 18, NB = PATCH_SIZE + 2*BDRY_THICKNESS, NBELOW = 35, NG4 = 47
-    integer(8), parameter :: HEADER_BYTES = 24
-
-    integer        :: d, d_glo, e, fid, hdr(4), i, id, j, t
-    integer(8)     :: pos
-    integer        :: offs(N_BDRY+1)
-    integer        :: dims(2,N_BDRY+1)
-    integer        :: visits(-BDRY_THICKNESS:PATCH_SIZE+BDRY_THICKNESS-1,-BDRY_THICKNESS:PATCH_SIZE+BDRY_THICKNESS-1)
-    real(dp)       :: rec(NREC), theta_file, h(NG4)
-    real(dp)       :: below(NBELOW)
-    character(999) :: filename
-
-    write (filename, '(a,a,a,i2.2,a,i4.4,a)') "grids/", trim (grid_type), "_root_J", ROOT_LEVEL, "_D", N_GLO_DOMAIN, ".bin"
-
-    if (part == 2) then
-       if (allocated (root_below_len))     deallocate (root_below_len)
-       if (allocated (root_below_triarea)) deallocate (root_below_triarea)
-       allocate (root_below_len(EDGE,0:2,0:2,size(grid)), root_below_triarea(TRIAG,0:1,0:1,size(grid)))
-    end if
-
-    fid = get_fid ()
-    ! Every rank reads at once: the file is only read, so no turn-taking (one rank at a time between barriers) is needed
-    open (unit = fid, file = trim (filename), status = "old", form = "unformatted", access = "stream", action = "read")
-    read (fid) hdr, theta_file
-    ! theta must match bit for bit (compared as bits: -Werror=compare-reals rejects a real comparison)
-    if (any (hdr /= [VERSION, ROOT_LEVEL, N_GLO_DOMAIN, PATCH_SIZE]) .or. &
-         transfer (theta_file, 0_int64) /= transfer (theta_grid, 0_int64)) then
-       write (0,'(a)') "read_root_file: "//trim (filename)//" does not match this grid ... aborting"
-       call abort_run
-    end if
-
-    do d_glo = 0, N_GLO_DOMAIN-1
-       if (owner(d_glo+1) /= rank) cycle
-       d = loc_id(d_glo+1) + 1
-       call get_offs_Domain (grid(d), 1, offs, dims)
-       if (part == 2) then
-          pos = 1 + HEADER_BYTES + 8_8 * NREC * N_GLO_DOMAIN * PATCH_SIZE**2 + 8_8 * 3 * N_GLO_DOMAIN * NB**2 &
-               + 8_8 * NBELOW * d_glo
-          read (fid, pos=pos) below
-          root_below_len(:,:,:,d)     = reshape (below(1:27),  [EDGE,3,3])
-          root_below_triarea(:,:,:,d) = reshape (below(28:35), [TRIAG,2,2])
-       end if
-       if (part == 4) then
-          do j = -BDRY_THICKNESS, PATCH_SIZE+BDRY_THICKNESS-1
-             do i = -BDRY_THICKNESS, PATCH_SIZE+BDRY_THICKNESS-1
-                visits(i,j) = count_storage (idx (i, j, offs, dims))
-             end do
-          end do
-          do j = -BDRY_THICKNESS, PATCH_SIZE+BDRY_THICKNESS-1
-             do i = -BDRY_THICKNESS, PATCH_SIZE+BDRY_THICKNESS-1
-                if (i >= 0 .and. i < PATCH_SIZE .and. j >= 0 .and. j < PATCH_SIZE) cycle
-                if (visits(i,j) /= 1) cycle
-                pos = 1 + HEADER_BYTES + 8_8 * NREC * N_GLO_DOMAIN * PATCH_SIZE**2 + 8_8 * 3 * N_GLO_DOMAIN * NB**2 &
-                     + 8_8 * NBELOW * N_GLO_DOMAIN &
-                     + 8_8 * NG4 * (int (d_glo, 8) * NB**2 + (j + BDRY_THICKNESS) * NB + i + BDRY_THICKNESS)
-                read (fid, pos=pos) h
-                id = idx (i, j, offs, dims)
-                associate (dom => grid(d))
-                  do e = 0, EDGE-1
-                     dom%midpt%elts(EDGE*id+e+1)%x = h(1+3*e)
-                     dom%midpt%elts(EDGE*id+e+1)%y = h(2+3*e)
-                     dom%midpt%elts(EDGE*id+e+1)%z = h(3+3*e)
-                     dom%len%elts(EDGE*id+e+1)     = h(16+e)
-                     dom%pedlen%elts(EDGE*id+e+1)  = h(19+e)
-                  end do
-                  do t = 0, TRIAG-1
-                     dom%ccentre%elts(TRIAG*id+t+1)%x = h(10+3*t)
-                     dom%ccentre%elts(TRIAG*id+t+1)%y = h(11+3*t)
-                     dom%ccentre%elts(TRIAG*id+t+1)%z = h(12+3*t)
-                     dom%triarea%elts(TRIAG*id+t+1)   = h(22+t)
-                     dom%coriolis%elts(TRIAG*id+t+1)  = h(24+t)
-                  end do
-                  dom%areas%elts(id+1)%part          = h(26:31)
-                  dom%areas%elts(id+1)%hex_inv       = h(32)
-                  dom%overl_areas%elts(id+1)%a       = h(33:36)
-                  dom%overl_areas%elts(id+1)%split   = h(37:38)
-                  dom%I_u_wgt%elts(id+1)%enc         = h(39:47)
-                end associate
-             end do
-          end do
-       else if (part == 3) then
-          do j = -BDRY_THICKNESS, PATCH_SIZE+BDRY_THICKNESS-1
-             do i = -BDRY_THICKNESS, PATCH_SIZE+BDRY_THICKNESS-1
-                if (i >= 0 .and. i < PATCH_SIZE .and. j >= 0 .and. j < PATCH_SIZE) cycle
-                pos = 1 + HEADER_BYTES + 8_8 * NREC * N_GLO_DOMAIN * PATCH_SIZE**2 &
-                     + 8_8 * 3 * (int (d_glo, 8) * NB**2 + (j + BDRY_THICKNESS) * NB + i + BDRY_THICKNESS)
-                read (fid, pos=pos) rec(1:3)
-                id = idx (i, j, offs, dims) + 1
-                grid(d)%node%elts(id)%x = rec(1)
-                grid(d)%node%elts(id)%y = rec(2)
-                grid(d)%node%elts(id)%z = rec(3)
-             end do
-          end do
-       else
-          do j = 0, PATCH_SIZE-1
-             do i = 0, PATCH_SIZE-1
-                pos = 1 + HEADER_BYTES + 8_8 * NREC * (int (d_glo, 8) * PATCH_SIZE**2 + j * PATCH_SIZE + i)
-                read (fid, pos=pos) rec
-                id = idx (i, j, offs, dims) + 1
-                if (part == 2) then
-                   grid(d)%overl_areas%elts(id)%a     = rec(4:7)
-                   grid(d)%overl_areas%elts(id)%split = rec(8:9)
-                   grid(d)%I_u_wgt%elts(id)%enc       = rec(10:18)
-                else
-                   grid(d)%node%elts(id)%x = rec(1)
-                   grid(d)%node%elts(id)%y = rec(2)
-                   grid(d)%node%elts(id)%z = rec(3)
-                end if
-             end do
-          end do
-       end if
-    end do
-    close (fid)
-  contains
-    integer function count_storage (id0)
-      ! Number of positions of the root patch and its halo whose storage is node id0
-      integer, intent(in) :: id0
-      integer :: ii, jj
-      count_storage = 0
-      do jj = -BDRY_THICKNESS, PATCH_SIZE+BDRY_THICKNESS-1
-         do ii = -BDRY_THICKNESS, PATCH_SIZE+BDRY_THICKNESS-1
-            if (idx (ii, jj, offs, dims) == id0) count_storage = count_storage + 1
-         end do
-      end do
-    end function count_storage
-  end subroutine read_root_file
 
   
   subroutine smooth_Xu

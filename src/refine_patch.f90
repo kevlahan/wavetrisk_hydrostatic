@@ -33,6 +33,7 @@ module refine_patch_mod
   public :: refine, refine_patch, refine_patch1, refine_patch2
   public :: add_second_level, check_child_required, comm_root_areas, max_level_exceeded, post_refine
   public :: fill_up_level
+  public :: area_post_comm, connect_children, get_areas, set_areas
   public :: check_pole_rings, pole_ring_exists, pole_ring_required, pole_rings_on
   
   integer, parameter :: DOF_PER_PATCH = PATCH_SIZE * PATCH_SIZE * (EDGE + 1)

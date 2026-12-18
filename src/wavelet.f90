@@ -31,7 +31,7 @@ module wavelet_mod
   public :: inverse_wavelet_transform, inverse_scalar_transform, inverse_velo_transform
   public :: Compute_scalar_wavelets, Compute_velo_wavelets, Compute_velo_wavelets_penta, Restrict_velo, zero_penta_corners
   public :: Restrict_scalar, scalar_restriction, init_wavelets, set_RF_wgts, set_WT_wgts
-  public :: check_m, Prolong_full_weighting
+  public :: check_m, Prolong_full_weighting, Iu_Base_Wgt
   public :: root_scalar_wavelets, root_velo_wavelets, prepare_root_corner_velo
 
   ! Diagnostic of fill_unowned_even: number of unfed halo slots whose parent is itself unfed and odd, in the last
@@ -1161,8 +1161,8 @@ contains
     ! Compute_velo_wavelets_penta at the level below on legacy grids (pointers velo and wc_u).
     ! The velocities at the level below are restricted here from root-level velocities, as Restrict_velo does:
     ! the stencils reach nodes -1..PATCH_SIZE/2 of that level, whose halves (root nodes -2..PATCH_SIZE+1) lie in the
-    ! root patch and its halo, which must be up to date. Its static edge lengths and triangle areas come from the
-    ! root file.
+    ! root patch and its halo, which must be up to date. Its static edge lengths and triangle areas are made at
+    ! start-up (root_startup_mod, root_below_len and root_below_triarea).
     implicit none
     type(Domain), intent(inout) :: dom
     integer,      intent(in)    :: d, k ! local Domain and vertical level (of corner_velo)

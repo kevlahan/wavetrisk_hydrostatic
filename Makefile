@@ -287,6 +287,7 @@ SRC = kind.f90 \
       mask.f90 \
       refine_patch.f90 \
       coarse_grid.f90 \
+      root_startup.f90 \
       ops.f90 \
       multi_level.f90 \
       adapt.f90 \

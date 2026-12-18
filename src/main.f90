@@ -18,7 +18,7 @@ module main_mod
   use arch_mod,           only : abort_run, barrier, distribute_grid, glo_id, init_arch_mod, n_process, rank
   use adapt_mod,          only : adapt, compress_wavelets_scalar, WT_after_scalar, WT_after_step
   use coarse_grid_mod,    only : read_optim_grid, smooth_Xu, update_geom_check_grid, zrotate
-  use coarse_grid_mod,    only : read_root_coords, read_root_halo, read_root_weights, read_root_halo_geometry
+  use root_startup_mod,   only : make_root_level, copy_root_part, free_root_level
   use comm_mod,           only : get_coord, set_coord
   use comm_mpi_mod,       only : init_comm_mpi_mod
   use diagnostics_mod,    only : rho_dz_i, theta_i, theta2temp
@@ -570,7 +570,9 @@ contains
 
     ! Computational grid at min_level
     if (ROOT_LEVEL == MIN_LEVEL) then
-       call read_root_coords
+       ! made as the legacy layout makes it (root_startup_mod), copied in four parts
+       call make_root_level
+       call copy_root_part (1) ! interior nodes
     else
        select case (optimize_grid)
        case (XU_GRID)
@@ -588,7 +590,7 @@ contains
 
     call comm_nodes3_mpi (get_coord, set_coord)
     if (ROOT_LEVEL == MIN_LEVEL) then
-       call read_root_halo ! legacy halo nodes (after the exchange)
+       call copy_root_part (3) ! legacy halo nodes (after the exchange)
        do d = 1, size(grid)
           grid(d)%triarea%elts = 1.0_dp ! as the legacy grid at MIN_LEVEL where triangle areas are not computed
        end do
@@ -607,8 +609,9 @@ contains
        call add_second_level
     else
        call comm_root_areas
-       call read_root_weights
-       call read_root_halo_geometry ! legacy values where the legacy grid has interior cells of sibling patches
+       call copy_root_part (2) ! interior weights, geometry of the level below
+       call copy_root_part (4) ! legacy values where the legacy grid has interior cells of sibling patches
+       call free_root_level
     end if
 
     call apply_onescale2 (set_level, level_start, z_null, -BDRY_THICKNESS, BDRY_THICKNESS)

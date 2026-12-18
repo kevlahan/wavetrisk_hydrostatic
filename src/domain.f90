@@ -143,7 +143,7 @@ module domain_mod
   ! Static geometry of the level below a computational root level (ROOT_LEVEL == MIN_LEVEL), which legacy grids
   ! hold as a scaffold: edge lengths at nodes (0:PATCH_SIZE/2,0:PATCH_SIZE/2) and triangle areas at nodes
   ! (0:PATCH_SIZE/2-1,0:PATCH_SIZE/2-1) of the block of PATCH_SIZE/2 x PATCH_SIZE/2 nodes of that level under the root
-  ! patch of each local Domain (read from the root file)
+  ! patch of each local Domain (made at start-up, root_startup_mod)
   real(dp), dimension(:,:,:,:), allocatable :: root_below_len     ! (EDGE,  0:PATCH_SIZE/2,   0:PATCH_SIZE/2,   Domain)
   real(dp), dimension(:,:,:,:), allocatable :: root_below_triarea ! (TRIAG, 0:PATCH_SIZE/2-1, 0:PATCH_SIZE/2-1, Domain)
 
