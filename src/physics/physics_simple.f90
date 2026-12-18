@@ -202,7 +202,7 @@ contains
          rho_dz_theta = temp(id_i) + mean_t(id_i)
 
          ! Pressure at layers and interface and geopotential at next interface (set in dom%geopot)
-         call integrate_pressure_up (dom, i, j, zlev, offs, dims)
+         call integrate_pressure_up (dom, i, j, k, offs, dims)
 
          ! Input variables for simple physics module
          phys_Pint(k)  = real (dom%press_lower%elts(id_i),                                  kind=sp)

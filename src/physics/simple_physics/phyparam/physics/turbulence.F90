@@ -208,7 +208,7 @@ contains
     real, dimension(ngrid),        intent(in)  :: pZ0          ! roughness length
     real, dimension(ngrid,nlay),   intent(in)  :: pZlay        ! height of layers
     real, dimension(ngrid,nlay+1), intent(in)  :: pZint        ! height of interfaces
-    real, dimension(ngrid,nlay+1), intent(in)  :: pUmag        ! speed
+    real, dimension(ngrid,nlay),   intent(in)  :: pUmag        ! speed
     real, dimension(ngrid,nlay),   intent(in)  :: pTheta       ! potential temperature at layers
 
     real, dimension(ngrid,nlay+1), intent(out) :: pKtheta, pKv ! turbulent diffusivities at interfaces

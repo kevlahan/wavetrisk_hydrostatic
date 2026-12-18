@@ -31,6 +31,7 @@ module init_physics_mod
   logical :: turbulence_model = .true.                          ! vertical diffusion module is on
 
   ! Physics Package planet test case parameters: set to Earth values by default
+  integer  :: param_unit                                          ! unit of the parameter file the package reads
   real(dp) :: gas_molarmass   = 28.9702532_dp                     ! molar mass of main gain (used to set ideal gas const in pacakage)
   real(dp) :: perihelion      = 150_dp                            ! planet perihelion distance [MMkm]
   real(dp) :: aphelion        = 150_dp                            ! planet aphelion distance   [MMkm]
@@ -85,14 +86,14 @@ contains
 
     ! Write physics read in parameters to file (specific for each rank)
     write (param_file, '(a,i4.4)') trim(run_id)//'.physics_params.', rank
-    call write_physics_params (9*rank, param_file)
+    call write_physics_params (param_file)
 
     ! Initialization of physics parameters
-    open (unit=9*rank, file=trim(param_file), form="FORMATTED", action='READ')
+    open (newunit=param_unit, file=trim(param_file), form="FORMATTED", action='READ')
     
     call iniphyparam (real(dt), real(DAY), real(radius), real(grav_accel), real(R_d), real(c_p))
     
-    close (9*rank)
+    close (param_unit)
 
     ! Delete extra files 
     write (command, '(a,a)') '\rm ', trim (param_file)
@@ -103,7 +104,7 @@ contains
     if (resume >= 0 .and. istep_cumul > 0) call physics_checkpoint_restart
   end subroutine init_physics
 
-  subroutine write_physics_params (file_unit, file_params)
+  subroutine write_physics_params (file_params)
     !-----------------------------------------------------------------------------------
     !
     !   Description: Write desired physics parameters to a file, to be read by physics
@@ -118,8 +119,8 @@ contains
     !   Author: Gabrielle Ching-Johnson
     !
     !-----------------------------------------------------------------------------------
-    integer      :: file_unit
     character(*) :: file_params
+    integer      :: file_unit
     logical      :: physics_write
 
     if (rank == 0) then
@@ -128,11 +129,11 @@ contains
        physics_write = .false.
     end if
 
-    open (unit=file_unit, file=trim(file_params), form="FORMATTED", action='WRITE', status='REPLACE')
+    open (newunit=file_unit, file=trim(file_params), form="FORMATTED", action='WRITE', status='REPLACE')
 
 
     ! Write physics parameters for reading by physics package
-    write (file_unit,*) "planet_rat  = ", radius
+    write (file_unit,*) "planet_rad  = ", radius
     write (file_unit,*) "g           = ", grav_accel
     write (file_unit,*) "cpp         = ", c_p
     write (file_unit,*) "mugaz       = ", gas_molarmass 
@@ -142,12 +143,12 @@ contains
     write (file_unit,*) "aphelie     = ", aphelion
     write (file_unit,*) "peri_day    = ", perihelion_day
     write (file_unit,*) "obliquit    = ", obliquity
-    write (file_unit,*) "Cd_mer      = ", sea_surf
-    write (file_unit,*) "Cd_ter      = ", soil_surf
-    write (file_unit,*) "I_mer       = ", sea_inertia
-    write (file_unit,*) "I_ter       = ", soil_inertia
-    write (file_unit,*) "alb_ter     = ", sea_albedo
-    write (file_unit,*) "alb_mer     = ", soil_albedo
+    write (file_unit,*) "cd_mer      = ", sea_surf
+    write (file_unit,*) "cd_ter      = ", soil_surf
+    write (file_unit,*) "i_mer       = ", sea_inertia
+    write (file_unit,*) "i_ter       = ", soil_inertia
+    write (file_unit,*) "alb_ter     = ", soil_albedo
+    write (file_unit,*) "alb_mer     = ", sea_albedo
     write (file_unit,*) "emi_mer     = ", sea_emissive
     write (file_unit,*) "emi_ter     = ", soil_emmisive
     write (file_unit,*) "emin_turb   = ", emin_turb
@@ -225,7 +226,7 @@ contains
     !
     !   Description: Physics plugin to read REALs from a file
     !
-    !   Assumption: File is already open with unit number: 9*rank
+    !   Assumption: File is already open with unit number param_unit
     !
     !   Author: Gabrielle Ching-Johnson
     !
@@ -238,7 +239,7 @@ contains
     character     :: equal_sign
 
     ! Read line from input file
-    read (9*rank,*) param_name, equal_sign, val
+    read (param_unit,*) param_name, equal_sign, val
 
     if (trim (param_name) /= trim (name)) val = defval
   end subroutine read_paramr
@@ -248,7 +249,7 @@ contains
     !
     !   Description: Physics plugin to read integers from a file
     !
-    !   Assumption: File is already open with unit number: 9*rank
+    !   Assumption: File is already open with unit number param_unit
     !
     !   Author: Gabrielle Ching-Johnson
     !
@@ -261,7 +262,7 @@ contains
     character     :: equal_sign
 
     ! Read line from input file
-    read (9*rank,*) param_name, equal_sign, val
+    read (param_unit,*) param_name, equal_sign, val
 
     if (trim (param_name) /= trim (name)) val = defval
   end subroutine read_parami
@@ -271,7 +272,7 @@ contains
     !
     !   Description: Physics plugin to read logicals from a file
     !
-    !   Assumption: File is already open with unit number: 9*rank
+    !   Assumption: File is already open with unit number param_unit
     !
     !   Author: Gabrielle Ching-Johnson
     !
@@ -284,7 +285,7 @@ contains
     character     :: equal_sign
 
     ! Read line from input file
-    read (9*rank,*) param_name, equal_sign, val
+    read (param_unit,*) param_name, equal_sign, val
 
     if (trim (param_name) /= trim (name)) val = defval
   end subroutine read_paramb
