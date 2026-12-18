@@ -43,7 +43,7 @@ This update fixes faults that made results depend on the number of tasks, on sav
 | Simple Physics: turbulent mixing uses the shear of the wind vector between layers, not the difference of wind speeds, so a wind turning with height mixes. | `climate` with Simple Physics, boundary layer: after 60 days global-mean surface temperature −0.7 K, near-surface wind +1.1 m/s. |
 | Simple Physics: the sun is placed at the time of the state it acts on (it was two steps behind), and the clock is kept in double precision. | `climate` with Simple Physics: the diurnal phase moves by two steps. |
 | Simple Physics: only its increments are added to the double-precision state, instead of its single-precision output replacing the state. | `climate` with Simple Physics, at round-off level. |
-| Simple Physics runs in double precision: the package is compiled with `-fdefault-real-8 -fdefault-double-8` and receives its inputs in double precision (it ran in single precision). `make` rebuilds a package built with other flags. | `climate` with Simple Physics, at round-off level; in the first steps, a dense and a uniform grid with the same finest level now differ no more than without physics. Step time unchanged. |
+| Simple Physics computes in double precision: the package is compiled with `-fdefault-real-8 -fdefault-double-8`; it computed in single precision. | `climate` with Simple Physics, at round-off level (60 days, J4: global means within the spread of a round-off change). Dense and uniform grids now differ only as much as without physics over the first steps. Step time unchanged. |
 | The 30-level hybrid coefficients are double-precision constants, like the other level sets. | Runs with `zlevels = 30`, at round-off level. |
 
 ### Checkpoints and restarts
@@ -117,7 +117,7 @@ Always on; used by `Full_Multigrid` and `Scheduled_Relaxation_Jacobi` in `lin_so
 ### Build
 
 - Release builds (`DEBUG=false`) add `-ffp-contract=off` and link-time optimization (`-flto=auto`) at compile and link.
-- The Simple Physics package is now compiled with `-O2 -march=native -ffp-contract=off` (default `PHYS_F90FLAGS`). It was previously unoptimized. The `climate` and `spherical_harmonics` builds compile it automatically. Its library is rebuilt only if its sources change, so run `make clean` once after updating to rebuild it with the new flags.
+- The Simple Physics package is now compiled with `-O2 -march=native -ffp-contract=off` (default `PHYS_F90FLAGS`). It was previously unoptimized. It is also always compiled in double precision (`PHYS_REAL8 = -fdefault-real-8 -fdefault-double-8`, added whatever `PHYS_F90FLAGS` is). The `climate` and `spherical_harmonics` builds compile it automatically, and rebuild it when its sources or its flags change (the flags are recorded in its `obj/.f90flags`), so an existing build needs no `make clean`.
 
 Disabling contraction stops GCC from fusing multiplies and adds into FMA instructions. With fusion, results depend on inlining and loop structure, so equivalent code built differently is not byte-identical. Release builds of 2.6 therefore reproduce 2.5 built with `-ffp-contract=off`, not 2.5 built with the old default flags. The two differ only in rounding.
 

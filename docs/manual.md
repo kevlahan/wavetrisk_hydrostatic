@@ -240,7 +240,7 @@ The default, `DEBUG=false`, is an optimized release build: `-O2 -g -march=native
 
 `-ffp-contract=off` stops the compiler from fusing multiplies and adds. With fusion, results depend on inlining and loop structure, so equivalent code compiled differently would not give byte-identical results. Avoid `-O3`, which has caused incorrect results and crashes in WAVETRISK.
 
-The Simple Physics package is compiled with `PHYS_F90FLAGS` (default `-std=f2003 -O2 -g -march=native -ffp-contract=off`). It is always compiled in double precision (`-fdefault-real-8 -fdefault-double-8`, kept apart from `PHYS_F90FLAGS`). Test cases that use it (`climate` and `spherical_harmonics`) build it automatically before the main program, and `make clean` removes it. Because the library is rebuilt only when its sources change, do `make clean` after changing `PHYS_F90FLAGS`.
+The Simple Physics package is compiled with `PHYS_F90FLAGS` (default `-std=f2003 -O2 -g -march=native -ffp-contract=off`). It is always compiled in double precision (`-fdefault-real-8 -fdefault-double-8`, kept apart from `PHYS_F90FLAGS`). Test cases that use it (`climate` and `spherical_harmonics`) build it automatically before the main program, and `make clean` removes it. The library is rebuilt when its sources or its flags change (the flags are recorded in its `obj/.f90flags`).
 
 **Boundary exchange and RHS.** Since 2.6 the boundary exchange and the RHS (trend) computation are organized for speed, with results byte-identical to the earlier code, in every configuration:
 - boundary exchange routes are cached and reused until the communication structure changes after grid adaptation;
@@ -519,7 +519,7 @@ Each sub-model of Simple Physics can be turned on or off individually using the 
 </code>
 </pre>
 All submodels are turned on by default. The vertical diffusion module uses layer heights above the ground.
-The package computes in single precision; WaveTRISK adds only its increments to the double-precision state.
+The package computes in double precision (the Makefile always compiles it with `-fdefault-real-8 -fdefault-double-8`); WaveTRISK adds only its increments to the state.
 The surface albedo and the emissivity are each applied once to the surface radiation, so the surface energy budget closes (unlike the reference package, DYNAMICO's phyparam, which applies the albedo twice).
 Its parameters are module variables of `init_physics_mod` set in the test case (for example `obliquity`, `diurnal` and `soil_model` in `test/climate/climate.f90`), passed to the package at start-up. Every column is land: the `soil_*` parameters (`soil_surf`, `soil_inertia`, `soil_albedo`, `soil_emmisive`) act and the `sea_*` parameters have no effect, so the surface albedo is set with `soil_albedo`.
 More physics models could be added to the physics module directory. When using the Simple Physics model the code must be compiled with the flag
