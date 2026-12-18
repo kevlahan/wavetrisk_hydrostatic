@@ -138,6 +138,7 @@ contains
     real(sp), dimension(1:zlevels) :: phys_U, phys_V, phys_W  ! velocities at edges
     real(sp), dimension(1:zlevels) :: phys_Umag               ! speed at nodes
     real(sp), dimension(1:Nsoil+1) :: Tsoil                   ! surface temp and soil temperatures
+    real(sp), dimension(1:zlevels) :: U0, V0, W0, Theta0      ! phys_U, phys_V, phys_W, phys_Theta as passed
 
     real(dp)                       :: latitude, longitude     ! coordinates of the column
     real(dp), dimension(1:zlevels) :: rho_dz
@@ -164,6 +165,9 @@ contains
     ! Surface geopotential for this column
     phys_Phisurf = real (grav_accel * topography%data(d)%elts(id_i), kind=sp)
 
+    ! Inputs as passed, for the increments
+    U0 = phys_U ; V0 = phys_V ; W0 = phys_W ; Theta0 = phys_Theta
+
     ! Mask for adaptive grid
     mask = grid(d)%mask_n%elts(id_i)
 
@@ -173,13 +177,17 @@ contains
          phys_Play, phys_Pint, phys_Phi, phys_Phisurf, phys_Umag, &
          phys_U, phys_V, phys_W, phys_Theta, Tsoil) ! updated values
 
-    ! Assign solution at t+h
+    ! Solution at t+h: the physics increments (output minus input, both single precision, differenced in double) are
+    ! added to the double-precision state, which is otherwise left as it was (not rounded to single precision)
     do k = 1, zlevels
-       if (is_pole /= 1) velo_new(k)%data(d)%elts(id_edge(id)) = real ((/ phys_U(k), phys_V(k), phys_W(k) /), kind=dp)
-       sol(S_TEMP,k)%data(d)%elts(id_i) = rho_dz(k) * real (phys_Theta(k), kind=dp) - sol_mean(S_TEMP,k)%data(d)%elts(id_i)
+       if (is_pole /= 1) velo_new(k)%data(d)%elts(id_edge(id)) = sol(S_VELO,k)%data(d)%elts(id_edge(id)) &
+            + (real ((/ phys_U(k), phys_V(k), phys_W(k) /), kind=dp) - real ((/ U0(k), V0(k), W0(k) /), kind=dp))
+       sol(S_TEMP,k)%data(d)%elts(id_i) = sol(S_TEMP,k)%data(d)%elts(id_i) &
+            + rho_dz(k) * (real (phys_Theta(k), kind=dp) - real (Theta0(k), kind=dp))
     end do
 
-    ! Assign soil column solution at t+phys_dt to WAVETRISK data structure
+    ! Assign soil column solution at t+phys_dt to WAVETRISK data structure (full values: the soil state is the package's,
+    ! and at the first call the package replaces the values passed by its cold start)
     do k = zmin, 0
        sol(S_TEMP,k)%data(d)%elts(id_i) = real (Tsoil(abs(k)+1), kind=dp)
     end do
