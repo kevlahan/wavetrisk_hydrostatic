@@ -13,7 +13,7 @@ module physics_simple_mod
   
   use kind_mod,   only : dp, sp
   use shared_mod, only : DAY, EDGE, N_BDRY, N_VARIABLE, zlevels, S_MASS, S_TEMP, S_VELO, RT, DG, UP, &
-       Nsoil, dt, grav_accel, p_top, time, zlevels, zmin, z_null, NONE
+       Nsoil, dt, grav_accel, kappa, p_0, p_top, time, zlevels, zmin, z_null, NONE
 
   use diagnostics_mod,    only : cal_surf_press, kinetic_energy, integrate_pressure_up
   use domain_mod,         only : Domain, Float_Field, exner, exner_fun, mass, temp, mean_m, mean_t, grid, sol, sol_mean, &
@@ -149,6 +149,7 @@ contains
 
     real(dp)                       :: latitude, longitude     ! coordinates of the column
     real(dp), dimension(1:zlevels) :: rho_dz
+    real(dp)                       :: theta_fac               ! (p_s/p_0)**kappa (see pack_physics_vars)
     
     logical(kind=C_BOOL)           :: lastcall_flag = .false.
 
@@ -186,7 +187,7 @@ contains
        if (is_pole /= 1) velo_new(k)%data(d)%elts(id_edge(id)) = sol(S_VELO,k)%data(d)%elts(id_edge(id)) &
             + (real ((/ phys_U(k), phys_V(k), phys_W(k) /), kind=dp) - real ((/ U0(k), V0(k), W0(k) /), kind=dp))
        sol(S_TEMP,k)%data(d)%elts(id_i) = sol(S_TEMP,k)%data(d)%elts(id_i) &
-            + rho_dz(k) * (real (phys_Theta(k), kind=dp) - real (Theta0(k), kind=dp))
+            + rho_dz(k) * (real (phys_Theta(k), kind=dp) - real (Theta0(k), kind=dp)) / theta_fac
     end do
 
     ! Assign soil column solution at t+phys_dt to WAVETRISK data structure (full values: the soil state is the package's,
@@ -201,6 +202,11 @@ contains
       real(dp) :: rho_dz_theta
 
       phys_Pint(0)  = real (dom%surf_press%elts(id_i), kind=4)
+
+      ! WaveTRISK's potential temperature is referenced to p_0 (theta = T (p_0/p)**kappa); the package's is referenced to
+      ! the surface pressure (theta = T (p_s/p)**kappa: phyparam's Exner function (p/p_s)**Rcp, and Vdif couples layer 1
+      ! to the surface temperature directly). Multiply by theta_fac on the way in, divide on the way out
+      theta_fac = (dom%surf_press%elts(id_i) / p_0)**kappa
 
       do k = 1, zlevels
          mass   =>      sol(S_MASS,k)%data(d)%elts
@@ -223,7 +229,7 @@ contains
          phys_U(k)     = real (sol(S_VELO,k)%data(d)%elts(EDGE*id+RT+1),                    kind=sp)
          phys_V(k)     = real (sol(S_VELO,k)%data(d)%elts(EDGE*id+DG+1),                    kind=sp)
          phys_W(k)     = real (sol(S_VELO,k)%data(d)%elts(EDGE*id+UP+1),                    kind=sp)
-         phys_Theta(k) = real (rho_dz_theta / rho_dz(k),                                    kind=sp) 
+         phys_Theta(k) = real (rho_dz_theta / rho_dz(k) * theta_fac,                        kind=sp) 
 
          nullify (mass, temp, mean_m, mean_t, exner)
       end do
