@@ -1,6 +1,6 @@
 # WAVETRISK 2.6 release notes
 
-WAVETRISK 2.6 speeds up the regular timestep of the native Domain solver and the elliptic solver used by `mode_split`, and fixes a crash in every `mode_split` run on Linux. Results are unchanged: every output is byte-identical to WAVETRISK 2.5 when both are built with floating-point contraction disabled, as release builds now are.
+WAVETRISK 2.6 speeds up the regular timestep of the native Domain solver and the elliptic solver used by `mode_split`, and fixes a crash in every `mode_split` run on Linux. Results are unchanged: every output is byte-identical to WAVETRISK 2.5 when both are built with floating-point contraction disabled, as release builds now are. The December 2026 update below changes results.
 
 ## Summary
 
@@ -14,6 +14,68 @@ The test case is the adaptive `climate` case compiled with `PARAM=param_J5` (`ma
 Strong-scaling efficiency from 20 to 160 tasks at tolerance 0.025 rose from 59 / 64% to 74 / 79%. The changes that remove communication rounds matter more as the number of ranks grows. At 20 tasks the speedup is 1.6×.
 
 With `mode_split = .true.` (`drake` J6–J8, 6 layers, 160 tasks) the elliptic solve takes 130 ms per step instead of 168 ms, and the step about 495 ms instead of about 540 ms.
+
+## December 2026 update
+
+This update fixes faults that made results depend on the number of tasks, on saves and on output, and corrects the vertical remap, the TKE closure, mode splitting and Simple Physics (`physics_type = "Simple"`). Most `drake` and `climate` runs change from the first steps, so results are not comparable with earlier 2.6 builds or with 2.5. With the same input, a run now gives the same results whatever the number of tasks and whether or when it saves.
+
+### Results that change
+
+| Change | Runs affected |
+|---|---|
+| Saves and restarts are lossless (checkpoint version 4): the checkpoint stores the coarsest computed level, which a restart rebuilt from the root and the wavelets only to round-off. Every run is affected, since each run restarts from checkpoint 0 after its initial adaptation. | `climate`, and `drake` with the TKE closure, from the first steps (at step 60 with `max_level` 6, relative L2 differences up to 1e-4 in mass and 9e-4 in velocity); `drake` without the TKE closure from its first save during the run. |
+| Results no longer depend on how the sphere is split into Domains and tasks: the elliptic solver and the threshold norms sum exactly, vertical diffusion reads current halos, and no mask marks are lost at Domain seams. | All. `drake` changes at the solver tolerance while the grid grows; `climate` is unchanged. |
+| Wavelet transforms: each pole has one owner whose values the other copies receive, the pentagon corner velocity edges are zeroed before they are read, and `Prolong_scalar` again inverts `Restrict_scalar`. | `drake` and `climate`, from the first steps (thresholds change by up to 3e-2 in `drake` J6). |
+| The finer levels keep the change made by vertical diffusion (`drake`) and by Simple Physics (`climate`): the wavelet transform now runs after them. | `drake` and `climate`, from step 1. Mass is conserved as before. |
+| The nodes the vertical remap does not move are rebuilt from the remapped ones, and, with the TKE closure, so is `tke`. Before, the next step read them on the old vertical grid. | Every run that remaps. `climate` changes from the step after the first remap; `drake` with `relax = .true.` changes in its velocities (about 1e-3 of the maximum at step 10). |
+| `remap = .false.` is honoured: such runs no longer remap. | Runs with `remap = .false.`. |
+| TKE closure (`tke_closure = .true.`): `tke` follows the adaptive grid, the boundary values are part of the implicit solve, and the remap reads `tke` floored at `e_min`. | Every run with the TKE closure (`drake` J6, 200 steps: kinetic energy 1.7% lower). |
+| Implicit vertical diffusion of buoyancy uses the top layer's own coupling in its top row. | `drake` (kinetic energy changes by about 3e-6 relative over 200 steps). |
+| The multigrid V-cycle smooths each level against its own right-hand side. | `mode_split` runs, within the solver tolerance. |
+| `drake` runs with mode splitting again (`mode_split = .true.`, the default); `drake.f90` had set it to `.false.` by mistake. | `drake`. |
+| VTK output no longer changes the run. | `drake` with output. |
+| `drake` relaxes and `jet` nudges with the size of the step just taken, so a step with a save is the same as one without. | `drake` and `jet` runs that save. |
+| `jet` keeps its zonal-mean nudging across saves and restarts, and sets its land mask's parameters before building the mask. | `jet`. |
+| Simple Physics: vertical diffusion uses layer heights above the ground, not above sea level. | `climate` with topography. Unchanged without topography. |
+| Simple Physics receives potential temperature referenced to the surface pressure, as it expects; it was referenced to `p_0`. | `climate` with Simple Physics, most over high ground: with mountains, the surface where `ps` < 800 hPa is 16–18 K colder after 30–60 days; flat, the global mean moves by −0.45 K and zonal means by up to 3 K. |
+| Simple Physics: the surface albedo and the emissivity are each applied once to the surface radiation, so the surface energy budget closes; before, about 10% of the solar flux at the surface (A(1-A) at albedo A = 0.112) was neither absorbed nor reflected. WaveTRISK's Simple Physics no longer matches the reference package (DYNAMICO's phyparam) here. | `climate` with Simple Physics: a warmer climate, global-mean surface temperature +6.4 K (flat) to +7.1 K (mountains) after 60 days and +9.4 K after one year; kinetic energy +14–20% at 60 days. |
+| Simple Physics: the top layer emits long-wave radiation downward. | `climate` with Simple Physics, top two layers: the top layer 10–11.5 K colder after 60 days, the next about 2 K warmer. |
+| Simple Physics: turbulent mixing uses the shear of the wind vector between layers, not the difference of wind speeds, so a wind turning with height mixes. | `climate` with Simple Physics, boundary layer: after 60 days global-mean surface temperature −0.7 K, near-surface wind +1.1 m/s. |
+| Simple Physics: the sun is placed at the time of the state it acts on (it was two steps behind), and the clock is kept in double precision. | `climate` with Simple Physics: the diurnal phase moves by two steps. |
+| Simple Physics: only its increments are added to the double-precision state, instead of its single-precision output replacing the state. | `climate` with Simple Physics, at round-off level. |
+| The 30-level hybrid coefficients are double-precision constants, like the other level sets. | Runs with `zlevels = 30`, at round-off level. |
+
+### Checkpoints and restarts
+
+- Saves are lossless (checkpoint version 4): the checkpoint also stores the coarsest computed level, and the restart starts from it, so a run that saves continues exactly as one that does not. Checkpoints grow by a fixed amount per layout. At `max_level` 6 the files are 19% larger at J5 (`drake` 17.8 → 21.1 MB, `climate` 88 → 105 MB, 20 tasks) and 5% larger at J4 before compression, and 25–37% (J5) and 6–8% (J4) larger compressed; the share is smaller at higher `max_level`. Save time grows with the bytes, and the restart is unchanged. On a dedicated node (legacy `param_J5`, 20 tasks), a save during the run took 0.77 → 0.91 s (`drake`) and 3.3 → 3.9 s (`climate`) at `max_level` 6, and 2.7 → 2.8 s and 11.2 → 11.8 s at `max_level` 7. The restart after a save took 0.1–0.9 s either way.
+- A save prunes inactive patches; afterwards, values at inactive nodes next to them may differ from a run without the save. The solution is unaffected.
+- A checkpoint saved during a run holds the state before that step's vertical remap, and the restart then takes the remap decision as a run without the save does (checkpoint version 3).
+- Checkpoints of earlier versions and builds still load; the first exchange after the load replaces their pole copies with the owner's values.
+- The adaptive thresholds of layers outside `1:zlevels` (the soil layers of `climate`, the free surface of `drake`) are now saved as 0; they were never used.
+- A restart keeps the saved time counter (`itime`, in ticks of the time step's resolution) unless `time_end` has changed. Recomputing it from the time, as before, was off by up to several hundred ticks once the counter passed 2^53, so long runs then resumed with a slightly different clock. The step number in the step lines does not change.
+- A checkpoint whose saved loads are all zero now restarts with the Domains split equally, as at a fresh start, instead of hanging.
+- Saving and restarting are faster: each task writes its Domains in one piece, the load reads them straight from the file, and the compression uses `zstd -1` on 4 threads. A restart after a save takes 0.1–0.5 s instead of 0.7–12 s (`climate` J6, 20 tasks). The checkpoint files are the same bytes whatever the number of compression threads.
+
+### Input and output
+
+- `mode_split` defaults to `.true.`, and is set to `.false.` for compressible equations, so `climate` and the DCMIP cases need not set it.
+- The step line printed at a save now shows the step just taken; before, its `dt` column showed the next step.
+- A fresh start counts only the model layers when deciding whether the initial refinement can stop. Starts from rest (`drake`, `climate`) still refine to `max_level`.
+- VTK export is much faster (`drake` J7 on 4 tasks: 228 s → 7.2 s).
+- With Simple Physics, error and warning messages of rank 0 go to standard error again; no `fort.0` file appears in the run directory.
+
+### Speed
+
+Steps are faster, mostly from fewer boundary exchanges and global reductions. For example, at 128 tasks fewer exchanges in the masks and wavelet transforms alone make the median `drake` step 18% faster and the `climate` step 4% faster. The exact sums cost about 1% of a `drake` step.
+
+### Compatibility
+
+- Results differ from earlier 2.6 builds and from 2.5; compare only runs made with the same build.
+- Checkpoints of earlier builds load (see above).
+- Earlier executables cannot read version 4 checkpoints (they stop with "unsupported version"). This build reads versions 1 to 4.
+- Input files: `mode_split` may be left out; the TKE closure is selected with `tke_closure` (the manual called it `tke_diffuse`).
+- Simple Physics parameters: `soil_surf`, `soil_inertia` and `soil_albedo` set in a test case now take effect (the package used its own defaults or swapped the albedos; the default values give the same results). Every column is land, so the `sea_*` parameters have no effect: a test case that changed `sea_albedo` to change the surface albedo must set `soil_albedo` instead.
+- A `climate` run resumed from a checkpoint of an earlier build continues with the fixed Simple Physics.
 
 ## Changes
 
