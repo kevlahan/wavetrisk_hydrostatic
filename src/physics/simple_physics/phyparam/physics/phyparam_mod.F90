@@ -14,7 +14,7 @@ module phyparam_mod
   public :: phyparam, alloc, precompute, zDay_last, icount
 contains
   subroutine phyparam (ngrid, nlayer, mask, firstcall, lastcall, rJourvrai, gmTime, pTimestep, pPlay, pPint, &
-       pPhi, pPhi_surf, pUmag, pU, pV, pW, pTheta) bind (c, name='phyparam_phyparam')
+       pPhi, pPhi_surf, pUmag, pdU2, pU, pV, pW, pTheta) bind (c, name='phyparam_phyparam')
 
     use,          intrinsic :: iso_c_binding
     use phys_const,     only : g, Rcp, r, unjours
@@ -55,6 +55,8 @@ contains
     real, dimension(ngrid,nlayer),   intent(in)    :: pPhi       ! geopotential atlayer centres [m^2/s^2]
     real, dimension(ngrid),          intent(in)    :: pPhi_surf  ! surface geopotential         [m^2/s^2]
     real, dimension(ngrid,nlayer),   intent(in)    :: pUmag      ! speed at layers              [m/s]
+    real, dimension(ngrid,nlayer),   intent(in)    :: pdU2       ! |u(il) - u(il-1)|^2 across the interface below layer il
+                                                                 ! (il >= 2; element 1 unused) [m^2/s^2]
 
     logical(kind=c_bool), value,     intent(in)    :: firstcall  ! true at the first call
     logical(kind=c_bool), value,     intent(in)    :: lastcall   ! true at the last call
@@ -164,7 +166,7 @@ contains
        zFluxId = FluxRad + FluxGrd
 
        call Vdif (ngrid, nlayer, mask, zDay, pTimestep, CapCal, Emissiv, zFluxId, Z0, pPlay, pPint, zZlay, zZint, pUmag, &
-            pU, pV, pW, pTheta, Tsurf)
+            pdU2, pU, pV, pW, pTheta, Tsurf)
     else ! no vertical turbulent diffusion
        if (callrad) then
           Tsurf = Tsurf + pTimestep * (FluxRad + FluxGrd) / CapCal

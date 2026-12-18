@@ -12,7 +12,7 @@ module turbulence
   public ::  dVdZ2_min, LmixMin, p_0, Ri_c, Vdif
 contains
   subroutine Vdif (ngrid, nlay, mask, pTime, pTimestep, pCapCal, pEmis, pFluxSrf, pZ0, pPlay, pPint, pZlay, pZint, pUmag, &
-       pU, pV, pW, pTheta, pTsrf)
+       pdU2, pU, pV, pW, pTheta, pTsrf)
     use phys_const, only: g, R, Rcp, Cpp
     !============================================================================================
     !
@@ -48,6 +48,8 @@ contains
     real, dimension(ngrid,nlay),   intent(in) :: pZlay         ! z coordinate at layers     [m]
     real, dimension(ngrid,nlay+1), intent(in) :: pZint         ! z coordinate at interfaces [m]
     real, dimension(ngrid,nlay),   intent(in) :: pUmag         ! speed at layers [m/s]
+    real, dimension(ngrid,nlay),   intent(in) :: pdU2          ! |u(il) - u(il-1)|^2, vector wind difference squared
+                                                               ! across the interface below layer il (il >= 2) [m^2/s^2]
 
     ! Output variables: advanced using backwards Euler step
     real, dimension(ngrid,nlay),   intent(inout) :: pU, pV, pW ! velocities [m/s]
@@ -76,7 +78,7 @@ contains
     call Vdif_Cd (ngrid, mask, pZ0, G, pZlay(:,1), pUmag(:,1), pTheta(:,1), pTsrf, zCdv, zCd_theta)
 
     ! Turbulent diffusion coefficients K
-    call Vdif_K (ngrid, nlay, mask, G, pZlay, pZint, pZ0, pUmag, pTheta, zKv, zKtheta)
+    call Vdif_K (ngrid, nlay, mask, G, pZlay, pZint, pZ0, pdU2, pTheta, zKv, zKtheta)
 
     ! Vertical integration for turbulent diffusion of velocities
     zb(:,1)      = zCdv          * zb0(:,1)       ! boundary condition
@@ -197,7 +199,7 @@ contains
     end do
   end subroutine Vdif_Cd
 
-  subroutine Vdif_K (ngrid, nlay, mask, pG, pZlay, pZint, pZ0, pUmag, pTheta, pKv, pKtheta)
+  subroutine Vdif_K (ngrid, nlay, mask, pG, pZlay, pZint, pZ0, pdU2, pTheta, pKv, pKtheta)
     ! Turbulent diffusion coefficients for velocity (pKU) and potential temperature (pKtheta) using mixing length model
     ! (assumes Pr = 1 so that pKtheta = pKU: same diffusion coefficients for velocity and potential temperature)
     implicit none
@@ -208,14 +210,15 @@ contains
     real, dimension(ngrid),        intent(in)  :: pZ0          ! roughness length
     real, dimension(ngrid,nlay),   intent(in)  :: pZlay        ! height of layers
     real, dimension(ngrid,nlay+1), intent(in)  :: pZint        ! height of interfaces
-    real, dimension(ngrid,nlay),   intent(in)  :: pUmag        ! speed
+    real, dimension(ngrid,nlay),   intent(in)  :: pdU2         ! vector wind difference squared across the interface
+                                                               ! below layer il (il >= 2) [m^2/s^2]
     real, dimension(ngrid,nlay),   intent(in)  :: pTheta       ! potential temperature at layers
 
     real, dimension(ngrid,nlay+1), intent(out) :: pKtheta, pKv ! turbulent diffusivities at interfaces
 
     integer :: ig, il
     real    :: Lmix, Ri
-    real    :: dTheta, dU, dUdZ2, Theta, N2
+    real    :: dTheta, dUdZ2, Theta, N2
     real    :: dZ, z1
 
     ! Turbulent diffusivities at interfaces
@@ -228,9 +231,8 @@ contains
           Lmix = Karman * z1 / (1.0 + Karman * z1 / LmixMin) ! mixing length
 
           dTheta = pTheta(ig,il) - pTheta(ig,il-1)
-          dU     = pUmag (ig,il) - pUmag (ig,il-1)
           dZ     = pZlay (ig,il) - pZlay (ig,il-1)
-          dUdZ2  = (dU/dZ)**2
+          dUdZ2  = pdU2(ig,il) / dZ**2 ! squared vertical shear of the wind vector (as the original package)
 
           if (dUdZ2 > dVdZ2_min) then
              Theta = 0.5 * (pTheta(ig,il) + pTheta(ig,il-1)) ! potential temperature at interface below layer il
