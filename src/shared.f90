@@ -373,6 +373,10 @@ module shared_mod
   real(dp)   :: cfl_safety           = 0.9_dp                                   ! safety factor for maximum stable advectice time step
   real(dp)   :: dt_phys              = 30 * MINUTE                              ! interval for physics split step
   real(dp)   :: dt_write             = 5  * DAY                                 ! interval for writing data
+  ! Regrid (main.f90, regrid_due): rebuild the grid in memory, which frees the patches the adapt no longer needs and
+  ! rebalances the Domains over the ranks; the results are unchanged. regrid_ratio <= 0: never
+  real(dp)   :: regrid_ratio         = 1.3_dp                                   ! regrid when stored nodes have grown by this factor
+  integer    :: regrid_gap           = 10                                       ! steps after a load before a regrid may follow
   real(dp)   :: min_mass_remap       = 0.9_dp                                   ! minimum relative layer mass compared to initial value at which to remap
   real(dp)   :: porosity             = 1e-2_dp                                  ! porosity for solid regions when using penalization
 

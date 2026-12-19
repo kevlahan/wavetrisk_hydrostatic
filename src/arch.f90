@@ -1,6 +1,7 @@
 module arch_mod
 
   use mpi_f08
+  use iso_fortran_env, only : int64
 
   use kind_mod,   only : dp
   use shared_mod, only : N_GLO_DOMAIN, n_domain, run_id
@@ -9,7 +10,8 @@ module arch_mod
 
   private
   public :: MPI_IN, MPI_DP, MPI_SP
-  public :: abort_run, barrier, comm, cp_load, distribute_grid, glo_id, finalize, init_arch_mod, loc_id, n_process, owner, rank
+  public :: abort_run, barrier, comm, cp_load, cp_nbytes, distribute_grid, glo_id, finalize, init_arch_mod, loc_id, n_process, &
+       owner, rank
 
   type(MPI_Comm)                :: comm
   type(MPI_Datatype), parameter :: MPI_IN = MPI_INTEGER
@@ -19,7 +21,8 @@ module arch_mod
   integer                       :: n_process, rank
   integer                       :: loc_id(N_GLO_DOMAIN), owner(N_GLO_DOMAIN) 
   integer,          allocatable :: glo_id(:,:)
-  integer,          allocatable :: cp_load(:)
+  integer,          allocatable :: cp_load(:)   ! checkpoint directory: load of each global domain
+  integer(int64),   allocatable :: cp_nbytes(:) ! checkpoint directory: serialized size (bytes) of each global domain
   
   
 contains
@@ -69,7 +72,7 @@ contains
     integer, intent(in) :: cp_idx
 
     integer                            :: d, r, n_domain_floor
-    integer, dimension(:), allocatable :: wgt_d
+    real(dp), dimension(:), allocatable :: wgt_d
     logical                            :: next_fit
 
     real(dp)                           :: balanced_wgt
@@ -101,10 +104,13 @@ contains
              error stop "distribute_grid: wrong size for cp_load"
           end if
 
-          wgt_d = cp_load
+          ! A Domain's step work follows the patches it stores, not its active count: weigh it by its stored bytes
+          if (.not. allocated(cp_nbytes)) error stop "distribute_grid: cp_nbytes is not allocated"
+          if (size(cp_nbytes) /= N_GLO_DOMAIN) error stop "distribute_grid: wrong size for cp_nbytes"
+          wgt_d = real(cp_nbytes, kind=dp)
 
           balanced_wgt = &
-               real(sum(wgt_d), kind=dp) / real(n_process, kind=dp)
+               sum(wgt_d) / real(n_process, kind=dp)
 
           !
           ! With every weight zero no domain reaches the balanced
@@ -143,7 +149,7 @@ contains
                    owner(d+1) = r - 1
 
                    wgt_cur_rank(r) = &
-                        wgt_cur_rank(r) + real(wgt_d(d+1), kind=dp)
+                        wgt_cur_rank(r) + wgt_d(d+1)
 
                    d = d + 1
 
@@ -158,7 +164,7 @@ contains
                         balanced_wgt * (1.0_dp + imbalance_goal)) then
 
                       wgt_cur_rank(r) = &
-                           wgt_cur_rank(r) - real(wgt_d(d), kind=dp)
+                           wgt_cur_rank(r) - wgt_d(d)
 
                       d = d - 1
 

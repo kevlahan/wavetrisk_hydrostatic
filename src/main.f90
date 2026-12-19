@@ -10,7 +10,7 @@ module main_mod
        dt, dt_init, dt_write, dx_avg, gamma, grav_accel, iremap, iremap_max, istep, istep_cumul, itime, iwrite, &
        linear_solver, level_start, level_end, log_min_mass, log_total_mass, match_time, &
        min_mass, min_mass_remap, min_level, max_level, mode_split, n_active, n_domain, n_node_old, n_patch_old, optimize_grid, &
-       P_top, penta_node, penta_node_std, physics_type, physics_model, r_adv, r_dif, radius, remap, &
+       P_top, penta_node, penta_node_std, physics_type, physics_model, r_adv, r_dif, radius, regrid_gap, regrid_ratio, remap, &
        R_d, run_id, sigma_z, resume, scalars, sso, test_case, theta_grid, threshold, threshold_def, &
        time, time_end, timeint_type, tke_closure, vert_diffuse, vtk_grid, wave_speed, z_null, zlevels, zmin, zmax
 
@@ -78,6 +78,13 @@ module main_mod
   ! (drake's relaxation, jet's nudging) uses it, not dt: a checkpoint's restart sets dt to the next step's size.
   ! Checkpoints save it (version 3), so a restart leaves it unchanged and a fresh restart from a save at a step gets it
   real(dp)                           :: dt_taken = 0.0_dp
+
+  ! The regrid (regrid_due): all ranks' stored nodes and the busiest rank's stored nodes per active node right after the
+  ! last regrid (-1 before the first)
+  integer                            :: regrid_stored = -1
+  real(dp)                           :: regrid_busiest = -1.0_dp
+  ! The cumulative step of the last load (restart): regrid_due counts the steps since
+  integer                            :: load_step = 0
 
   
   type Initial_State
@@ -325,17 +332,23 @@ contains
 
   end subroutine write_checkpoint
 
-  subroutine restart 
-    ! Fresh restart from checkpoint data (all structures reset)
+  subroutine restart (from_memory)
+    ! Fresh restart from checkpoint data (all structures reset). With from_memory, from the records the regrid keeps in
+    ! memory: the same restart, which logs one line instead of its banners
 
     implicit none
+    logical, intent(in), optional :: from_memory
 
     integer(8) :: itime_from_time, itime_saved
+    logical    :: quiet
+
+    quiet = .false.
+    if (present (from_memory)) quiet = from_memory
 
     call deallocate_structures  ! deallocate all dynamic arrays and variables
     call init_basic
 
-    if (rank == 0) then
+    if (rank == 0 .and. .not. quiet) then
        write (6,'(a,/)') &
             '********************************************************* Begin Restart &
             &**********************************************************'
@@ -345,6 +358,7 @@ contains
 
     call init_structures          ! initialize coarsest grid and distribute load
     call load_adapt_mpi (cp_idx, dt_taken) ! load checkpoint data (and the size of the step taken before the save)
+    load_step = istep_cumul ! the checkpoint's step (regrid_due counts the steps since)
     if (NCAR_topo) call load_topo ! load topography data
 
     ! Compute masks based on active wavelets in saved data
@@ -400,7 +414,7 @@ contains
        ! Versions 1 and 2 do not hold the size of the step taken before the save: use the next step's, as before
        if (loaded_version < 3) dt_taken = dt_new
 
-       if (rank == 0) then
+       if (rank == 0 .and. .not. quiet) then
           write (6,'(/,A,es12.6,3(A,es8.2),A,I2,A,I9,/)') &
                'time [d] = ', time/DAY, &
                '  mass threshold = ', sum (threshold(S_MASS,1:zlevels)) / dble (zlevels), &
@@ -473,6 +487,14 @@ contains
           call write_and_export (vtk_grid)
           return
        end if
+    else if (regrid_due ()) then
+       ! The regrid: the same save and restart, with the records kept in memory (no file, no export). The restart rebuilds
+       ! the grid the adapt needs, so the patches it no longer needs are freed, and rebalances the Domains over the ranks
+       itime  = itime + idt
+       time   = itime / time_mult
+       remap_pending = .true.
+       call regrid
+       return
     end if
 
     ! !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
@@ -495,6 +517,61 @@ contains
     end if
   end subroutine time_step
 
+
+  logical function regrid_due ()
+    ! Whether time_step regrids at this step. Patches are freed only when the grid is rebuilt (a save's or the regrid's
+    ! restart), and a step costs what the busiest rank stores. So regrid when, since the last regrid, the stored nodes
+    ! have grown by regrid_ratio either over all ranks (the grid grew) or on the busiest rank per active node of the grid
+    ! (the active grid shrank or moved between ranks). Never in the first regrid_gap steps after a load (a save's,
+    ! a resume's or a regrid's restart: load_step), and at the first check after it if no regrid has happened yet: a
+    ! fresh start stores its whole initial grid. The regrid is exact, so this decides only the cost (two reductions per step)
+    implicit none
+    integer  :: d, n_loc, n_all, n_max
+    real(dp) :: busiest
+
+    regrid_due = .false.
+    if (regrid_ratio <= 0.0_dp .or. istep_cumul - load_step <= max (regrid_gap, 1)) return
+
+    n_loc = 0
+    do d = 1, size(grid)
+       n_loc = n_loc + grid(d)%node%length
+    end do
+    n_all   = sum_int (n_loc)
+    n_max   = sync_max_int (n_loc)
+    busiest = real (n_max, dp) / real (max (1, n_active(AT_NODE)), dp)
+
+    regrid_due = regrid_stored < 0 .or. n_all > regrid_ratio * regrid_stored .or. busiest > regrid_ratio * regrid_busiest
+  end function regrid_due
+
+  subroutine regrid
+    ! Rebuild the grid in memory: dump_adapt_mpi keeps the records, restart reloads them (load_adapt_mpi takes them from
+    ! the ranks that held them) on the Domain layout balanced by stored bytes. Records the counts regrid_due compares with
+    implicit none
+    integer :: d, n_loc, n_before, step, istep_run
+
+    n_loc = 0
+    do d = 1, size(grid)
+       n_loc = n_loc + grid(d)%node%length
+    end do
+    n_before = sum_int (n_loc)
+    step     = istep_cumul
+
+    istep_run = istep
+    call dump_adapt_mpi (cp_idx, dt_taken, in_memory=.true.)
+    call restart (from_memory=.true.) ! its restart takes the split steps and the remap, and sets dt_new
+    ! The restart counts the steps from 0 again (init_basic), as a save's does, and runs with istep = 0 (update_case then
+    ! sets its fields on the whole grid). A run without the regrid goes on counting: time_step's save test (no save at
+    ! the first step after a load) must see the same count, or a save due right after the regrid is skipped
+    istep = istep_run
+
+    n_loc = 0
+    do d = 1, size(grid)
+       n_loc = n_loc + grid(d)%node%length
+    end do
+    regrid_stored  = sum_int (n_loc)
+    regrid_busiest = real (sync_max_int (n_loc), dp) / real (max (1, n_active(AT_NODE)), dp) ! counted by the restart
+    if (rank == 0) write (6,'(a,i9,a,i12,a,i12)') 'Regrid at step ', step, ': stored nodes ', n_before, ' -> ', regrid_stored
+  end subroutine regrid
 
   subroutine adapt_grid
     ! Adapt the grid on the current wavelets, then rebuild the finer levels on it
