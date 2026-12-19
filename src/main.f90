@@ -78,7 +78,7 @@ module main_mod
 
   ! Size of the step time_step took last (0 before the first step). A driver that completes the step after time_step
   ! (drake's relaxation, jet's nudging) uses it, not dt: a checkpoint's restart sets dt to the next step's size.
-  ! Checkpoints save it (version 3), so a restart leaves it unchanged and a fresh restart from a save at a step gets it
+  ! Checkpoints save it (version 5), so a restart leaves it unchanged and a fresh restart from a save at a step gets it
   real(dp)                           :: dt_taken = 0.0_dp
 
   ! The regrid (regrid_due): all ranks' stored nodes and the busiest rank's stored nodes per active node right after the
@@ -370,9 +370,10 @@ contains
 
     ! Compute masks based on active wavelets in saved data
     call adapt (set_thresholds, .false.)  
-    ! A version-4 checkpoint of a layout whose root is below MIN_LEVEL (MIN_LEVEL_PATCH > 1) holds the live MIN_LEVEL
-    ! values: the inverse transform starts there. Otherwise as before (versions 1-3 hold only their restriction)
-    if (loaded_version >= 4 .and. MIN_LEVEL_PATCH > 1) then
+    ! A version-5 checkpoint of a layout whose root is below MIN_LEVEL (MIN_LEVEL_PATCH > 1) holds the live MIN_LEVEL
+    ! values: the inverse transform starts there. Version 1 holds only their restriction onto the root, from which
+    ! MIN_LEVEL is rebuilt as before; a computational root (MIN_LEVEL_PATCH = 1) holds MIN_LEVEL itself
+    if (loaded_version == 5 .and. MIN_LEVEL_PATCH > 1) then
        call inverse_wavelet_transform (wav_coeff, sol, jmin_in=level_start)
        if (vert_diffuse) call inverse_scalar_transform (wav_tke, tke, jmin_in=level_start)
     else
@@ -380,23 +381,21 @@ contains
        if (vert_diffuse) call inverse_scalar_transform (wav_tke, tke, jmin_in=max (level_start-1, ROOT_LEVEL))
     end if
 
-    ! A checkpoint written by time_step precedes that step's split steps and vertical remap (CP_VERSION 5): take them now,
-    ! the split steps with the size of the step taken (dt_taken), as the step did not. A version 3 or 4 checkpoint was
-    ! written after its split steps: the remap decision alone
+    ! A checkpoint written by time_step precedes that step's split steps and vertical remap (version 5): take them now,
+    ! the split steps with the size of the step taken (dt_taken), as the step did not, at the step's start time. A
+    ! version 1 checkpoint has nothing pending
     if (remap_pending) then
-       if (loaded_version >= 5) then ! at the step's start time, as the step took them
 #ifdef PHYSICS
-          ! A new process resuming takes them here, before initialize gets to init_physics: initialize the Simple physics
-          ! first (its parameters read, its work arrays allocated, its saved state kept: physics_checkpoint_restart), as
-          ! for any step it takes. Nothing else the split steps and the remap use is set after the restart
-          if (physics_model .and. trim (physics_type) == "Simple" .and. .not. physics_initialized) call init_physics
+       ! A new process resuming takes them here, before initialize gets to init_physics: initialize the Simple physics
+       ! first (its parameters read, its work arrays allocated, its saved state kept: physics_checkpoint_restart), as
+       ! for any step it takes. Nothing else the split steps and the remap use is set after the restart
+       if (physics_model .and. trim (physics_type) == "Simple" .and. .not. physics_initialized) call init_physics
 #endif
-          itime_saved = itime
-          itime = itime - nint (dt_taken * time_mult, 8); time = itime / time_mult
-          dt = dt_taken
-          call split_steps (dt_taken)
-          itime = itime_saved; time = itime / time_mult
-       end if
+       itime_saved = itime
+       itime = itime - nint (dt_taken * time_mult, 8); time = itime / time_mult
+       dt = dt_taken
+       call split_steps (dt_taken)
+       itime = itime_saved; time = itime / time_mult
        call remap_step
        remap_pending = .false.
     end if
@@ -418,8 +417,8 @@ contains
        dt_new = cpt_dt ()
        dt = dt_new
 
-       ! Versions 1 and 2 do not hold the size of the step taken before the save: use the next step's, as before
-       if (loaded_version < 3) dt_taken = dt_new
+       ! Version 1 does not hold the size of the step taken before the save: use the next step's, as before
+       if (loaded_version == 1) dt_taken = dt_new
 
        if (rank == 0 .and. .not. quiet) then
           write (6,'(/,A,es12.6,3(A,es8.2),A,I2,A,I9,/)') &

@@ -35,20 +35,20 @@ module checkpoint_mod
   integer(int64), parameter :: CP_MAGIC = &
        int(z'5741564554524953', int64)
 
-  ! Version number of the checkpoint file layout.
-  ! Version 3: the domain record adds remap_pending and the size of the step taken before the save after the remap phase.
-  ! Version 4: in a layout whose root is below MIN_LEVEL (MIN_LEVEL_PATCH > 1), the domain record adds the live MIN_LEVEL
-  ! values (the Domain's MIN_LEVEL patches and its pole nodes at MIN_LEVEL) after the coarsest-scale solution. The restart
-  ! starts the inverse transform at MIN_LEVEL, so a save and its restart change no value (a computational root holds
-  ! them already)
-  ! Version 5: same layout; remap_pending now means that the step's split steps (physics, vertical diffusion, the test
-  ! case's forcing) and its remap are pending, as time_step saves right after the adapt. A version 3 or 4 checkpoint was
-  ! saved after its split steps, so its restart takes the remap alone
+  ! Version number of the checkpoint file layout. This build writes version 5 and reads versions 1 and 5 only.
+  ! Version 1 (WAVETRISK 2.6 and earlier): the domain record holds the clock (step, time, ticks, output counter) and no
+  ! vertical remap phase (WAVETRISK_LEGACY_IREMAP gives it, see validate_clocks), no pending steps, no step size and no
+  ! MIN_LEVEL values: the restart rebuilds MIN_LEVEL from the root, exact only to round-off.
+  ! Version 5: the domain record adds, after the clock, the remap phase, remap_pending and the size of the step taken
+  ! before the save (dt_taken), and, in a layout whose root is below MIN_LEVEL (MIN_LEVEL_PATCH > 1), after the
+  ! coarsest-scale solution the live MIN_LEVEL values (the Domain's MIN_LEVEL patches and its pole nodes at MIN_LEVEL),
+  ! so a save and its restart change no value (a computational root, MIN_LEVEL_PATCH = 1, holds them already).
+  ! remap_pending means that the step's split steps (physics, vertical diffusion, the test case's forcing) and its remap
+  ! are pending, as time_step saves right after the adapt. Versions 2 to 4 (December 2026 development builds) are refused
   integer(int64), parameter :: CP_VERSION = 5_int64
   integer(int64), protected :: loaded_version = CP_VERSION
 
-  ! The checkpoint holds the state before its step's split steps and vertical remap (version 5; before the vertical remap
-  ! only in versions 3 and 4). time_step sets it before writing a checkpoint, as the split steps and the remap change sol
+  ! The checkpoint holds the state before its step's split steps and vertical remap (version 5). time_step sets it before writing a checkpoint, as the split steps and the remap change sol
   ! at every level but not wav_coeff, from which the restart rebuilds the finer levels; the restart takes the pending
   ! steps and clears it. Version 1 and 2 checkpoints load it as .false.
   logical, public :: remap_pending = .false.
@@ -869,7 +869,9 @@ contains
           error stop "read_checkpoint_directory: bad checkpoint magic"
        end if
 
-       if (header(2) < 1_int64 .or. header(2) > CP_VERSION) then
+       if (header(2) /= 1_int64 .and. header(2) /= CP_VERSION) then
+          write (0,'(a,i0,a)') 'read_checkpoint_directory: checkpoint version ', header(2), &
+               ' is not supported: this build reads versions 1 and 5'
           error stop "read_checkpoint_directory: unsupported version"
        end if
 
@@ -1027,7 +1029,7 @@ contains
 
     end if
 
-    ! The live MIN_LEVEL values (version 4, a root below MIN_LEVEL): the Domain's MIN_LEVEL patches and its pole nodes at
+    ! The live MIN_LEVEL values (version 5, a root below MIN_LEVEL): the Domain's MIN_LEVEL patches and its pole nodes at
     ! MIN_LEVEL. The root holds only their restriction, from which P(R(x)) + w rebuilds x only to round-off; the restart
     ! starts the inverse transform at MIN_LEVEL instead
     if (MIN_LEVEL_PATCH > 1) then
@@ -1254,7 +1256,7 @@ contains
     implicit none
 
     integer,  intent(in)    :: id
-    real(dp), intent(inout) :: dt_taken ! size of the step taken before the save: set from version 3, else unchanged
+    real(dp), intent(inout) :: dt_taken ! size of the step taken before the save: set from version 5, else unchanged
 
     integer :: d, gid
     integer :: fid
@@ -1488,11 +1490,9 @@ contains
        pending=0
        taken=0.0_dp
        read(unit,pos=positions(d)) step,seconds,ticks,output
-       if (loaded_version>=2) then
+       if (loaded_version == CP_VERSION) then
           read(unit) phase
           if (phase < 1) error stop 'invalid saved remap phase'
-       end if
-       if (loaded_version>=3) then
           read(unit) pending
           if (pending /= 0 .and. pending /= 1) error stop 'invalid saved remap flag'
           read(unit) taken
@@ -1507,8 +1507,8 @@ contains
     call MPI_Allreduce(hi,global_hi,7,MPI_INTEGER8,MPI_MAX,comm)
     if (any(global_lo/=global_hi)) error stop 'checkpoint domain clocks or remap phases disagree'
     remap_pending = global_lo(6) == 1_int64
-    if (loaded_version>=3) dt_taken = transfer(global_lo(7),dt_taken)
-    if (loaded_version>=2) then
+    if (loaded_version == CP_VERSION) then
+       dt_taken = transfer(global_lo(7),dt_taken)
        iremap=int(global_lo(5))
     else
        if (rank==0) then
@@ -1540,8 +1540,8 @@ contains
     integer(int64), intent(inout) :: domain_pos(:)
 
     integer :: c, d
-    integer :: pending ! remap flag (version 3), kept by validate_clocks
-    real(dp) :: taken  ! size of the step taken before the save (version 3), kept by validate_clocks
+    integer :: pending ! remap flag (version 5), kept by validate_clocks
+    real(dp) :: taken  ! size of the step taken before the save (version 5), kept by validate_clocks
     integer :: ibeg, iend
     integer :: j, k, l
     integer :: old_n_patch
@@ -1573,9 +1573,11 @@ contains
        read(fid) time
        read(fid) itime
        read(fid) iwrite
-       if (loaded_version >= 2) read(fid) iremap
-       if (loaded_version >= 3) read(fid) pending
-       if (loaded_version >= 3) read(fid) taken
+       if (loaded_version == CP_VERSION) then
+          read(fid) iremap
+          read(fid) pending
+          read(fid) taken
+       end if
        read(fid) threshold
 
        !
@@ -1631,8 +1633,8 @@ contains
 
        end if
 
-       ! The live MIN_LEVEL values (version 4, a root below MIN_LEVEL), as dump_domain wrote them
-       if (loaded_version >= 4 .and. MIN_LEVEL_PATCH > 1) then
+       ! The live MIN_LEVEL values (version 5, a root below MIN_LEVEL), as dump_domain wrote them
+       if (loaded_version == CP_VERSION .and. MIN_LEVEL_PATCH > 1) then
           call apply_to_pole_d (read_scalar, grid(d), min_level, z_null, fid, .true.)
           do j = 1, grid(d)%lev(min_level)%length
              p_par = grid(d)%lev(min_level)%elts(j)
