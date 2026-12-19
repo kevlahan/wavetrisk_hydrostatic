@@ -12,6 +12,7 @@ module physics_simple_mod
   use, intrinsic :: iso_c_binding, only : C_BOOL
   
   use kind_mod,   only : dp
+  use wavelet_mod, only : split_col ! the split steps' columns
   use shared_mod, only : DAY, EDGE, N_BDRY, N_VARIABLE, zlevels, S_MASS, S_TEMP, S_VELO, RT, DG, UP, &
        Nsoil, dt, grav_accel, kappa, p_0, p_top, time, zlevels, zmin, z_null, NONE
 
@@ -54,7 +55,8 @@ contains
     
     call cal_surf_press (sol(1:N_VARIABLE,1:zlevels))
 
-    ! Compute Simple Physics split step on all columns (the wind speed of a column reads neighbouring edges, halos included)
+    ! Compute Simple Physics split step on the columns split_col flags (a split step: split_step_end keeps only their
+    ! increments). The wind speed of a column reads neighbouring edges, halos included
     call update_bdry (sol(S_VELO,1:zlevels), NONE, 978)
     velo_new = sol(S_VELO,1:zlevels)
     call apply_no_bdry2 (physics_call, z_null)
@@ -156,6 +158,9 @@ contains
     d    = dom%id + 1
     id   = idx (i, j, offs, dims)
     id_i = id + 1
+
+    ! A split step: computed in the columns split_col flags (split_step_end keeps the increments of these columns only)
+    if (.not. split_col (dom, i, j, offs, dims)) return
 
     ! Save prognostic variables in physics data structure
     call pack_physics_vars

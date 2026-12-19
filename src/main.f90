@@ -15,7 +15,8 @@ module main_mod
        time, time_end, timeint_type, tke_closure, vert_diffuse, vtk_grid, wave_speed, z_null, zlevels, zmin, zmax
 
   use arch_mod,           only : abort_run, barrier, distribute_grid, glo_id, init_arch_mod, n_process, rank
-  use adapt_mod,          only : adapt, compress_wavelets_scalar, WT_after_scalar, WT_after_step
+  use adapt_mod,          only : adapt, compress_wavelets_scalar, split_scalar_end, split_scalar_start, split_step_end, &
+       split_step_start, tke_inv_pending
   use coarse_grid_mod,    only : read_optim_grid, smooth_Xu, update_geom_check_grid, zrotate 
   use comm_mod,           only : get_coord, set_coord
   use comm_mpi_mod,       only : init_comm_mpi_mod
@@ -51,7 +52,7 @@ module main_mod
        precompute_geometry, set_level, set_thresholds
 
   use time_integr_mod, only : dt_step, dt_step_split,  init_RK_mem, q1, q2, q3, q4, dq1, &
-       Euler, Euler_split, RK2_split, RK3, RK3_split, RK33_opt, RK34_opt, RK4, RK4_split, RK45_opt
+       Euler, Euler_split, Euler_split_step, RK2_split, RK3, RK3_split, RK33_opt, RK34_opt, RK4, RK4_split, RK45_opt
 
   use coord_arithmetic_mod
 
@@ -65,6 +66,7 @@ module main_mod
 
   private
   public :: cpt_min_mass, initialize, restart, time_step
+  logical :: remap_merged = .false. ! this step's remap runs inside its last column split step (split_steps)
   public :: dt_taken
   protected :: dt_taken
 
@@ -327,7 +329,7 @@ contains
 
     implicit none
 
-    integer(8) :: itime_from_time
+    integer(8) :: itime_from_time, itime_saved
 
     call deallocate_structures  ! deallocate all dynamic arrays and variables
     call init_basic
@@ -356,9 +358,17 @@ contains
        if (vert_diffuse) call inverse_scalar_transform (wav_tke, tke, jmin_in=level_start-1)
     end if
 
-    ! A checkpoint written by time_step precedes that step's vertical remap (CP_VERSION 3): take the remap decision now,
-    ! as the step did not
+    ! A checkpoint written by time_step precedes that step's split steps and vertical remap (CP_VERSION 5): take them now,
+    ! the split steps with the size of the step taken (dt_taken), as the step did not. A version 3 or 4 checkpoint was
+    ! written after its split steps: the remap decision alone
     if (remap_pending) then
+       if (loaded_version >= 5) then ! at the step's start time, as the step took them
+          itime_saved = itime
+          itime = itime - nint (dt_taken * time_mult, 8); time = itime / time_mult
+          dt = dt_taken
+          call split_steps (dt_taken)
+          itime = itime_saved; time = itime / time_mult
+       end if
        call remap_step
        remap_pending = .false.
     end if
@@ -401,7 +411,7 @@ contains
   subroutine time_step 
     implicit none
     integer(8) :: idt, ialign
-    logical    :: cp_now, save_data 
+    logical    :: save_data
 
     ! New time step
     istep       = istep       + 1
@@ -429,11 +439,86 @@ contains
     ! !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
     !    Dynamics time step
     ! !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+    ! The dynamics' last transform is forward only: adapt_grid follows, and its inverse transform rebuilds the finer levels
+    ! from the same coarse values and wavelets. The adapt's thresholds read sol before that projection
     if (mode_split) then
-       call dt_step_split (dt)
+       call dt_step_split (dt, inverse = .false.)
     else
-       call dt_step (sol(1:N_VARIABLE,1:zlevels), wav_coeff(1:N_VARIABLE,1:zlevels), trend_ml, dt)
+       call dt_step (sol(1:N_VARIABLE,1:zlevels), wav_coeff(1:N_VARIABLE,1:zlevels), trend_ml, dt, inverse = .false.)
     end if
+
+    ! !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+    !    Grid adaptation, on the dynamics' wavelets only: the grid is set before any split step, so that the physics
+    !    (and the other split steps) act on it but do not refine it
+    ! !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+    call adapt_grid
+
+    ! A checkpoint saved at this step holds the state right after the adapt: the dynamics' grid, which a restart rebuilds
+    ! exactly from the saved wavelets. Its split steps and remap are pending: the restart takes them (remap_pending), with
+    ! the step's size (dt_taken), so that a run that saves continues exactly as one that does not
+    if (save_data) then
+       if (modulo (iwrite+1, CP_EVERY) == 0) then
+          itime  = itime + idt
+          time   = itime / time_mult
+          iwrite = iwrite + 1
+          remap_pending = .true.
+          call write_checkpoint ! its restart takes the split steps and the remap, and sets dt_new
+          call write_and_export (vtk_grid)
+          return
+       end if
+    end if
+
+    ! !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+    !    Split steps (physics, vertical diffusion), then the vertical remap when due
+    ! !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+    call split_steps (dt)
+    call remap_step
+    if (log_total_mass) call cal_total_mass (.false.) ! change in total mass
+
+    ! !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+    !    Update time step and save data
+    ! !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+    itime  = itime + idt
+    time   = itime / time_mult
+    dt_new = cpt_dt ()
+
+    if (save_data) then
+       iwrite = iwrite + 1
+       call write_and_export (vtk_grid)
+    end if
+  end subroutine time_step
+
+
+  subroutine adapt_grid
+    ! Adapt the grid on the current wavelets, then rebuild the finer levels on it
+    implicit none
+
+    call adapt (set_thresholds)
+    call inverse_wavelet_transform (wav_coeff, sol)
+    if (tke_closure) then ! as adapt and the inverse transform do for sol: inactive wavelets to zero, finer levels rebuilt
+       call compress_wavelets_scalar (wav_tke)
+       call inverse_scalar_transform (wav_tke, tke)
+       tke_inv_pending = .false. ! the inverse transform split_scalar_end deferred is this one
+    end if
+  end subroutine adapt_grid
+
+
+  subroutine split_steps (h)
+    ! The split steps of a time step of size h, after the dynamics and the adapt: vertical diffusion (ocean) or the physics
+    ! (atmosphere). The vertical remap follows them (remap_step). A restart from a checkpoint saved before them takes them
+    implicit none
+    real(dp), intent(in) :: h
+
+    ! When the remap is due, it runs inside the column split step before it (vertical diffusion or Simple physics), so
+    ! that one increment, one restriction and one transform (split_step_end) serve both: the remap of the step's columns
+    ! follows the column step as before, and coarse = restricted fine still holds after it. The remap decision is taken
+    ! before the split steps (remap_due), from the state after the adapt
+    remap_merged = .false.
+#ifdef PHYSICS
+    if (vert_diffuse .or. (physics_model .and. trim (physics_type) == 'Simple')) remap_merged = remap_due ()
+#else
+    if (vert_diffuse) remap_merged = remap_due ()
+#endif
 
     ! !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
     !    Physics split step
@@ -441,15 +526,16 @@ contains
 
     ! Ocean (incompressible) 
     if (vert_diffuse) then ! ocean (incompressible) models
+       ! A split step: it updates each level's columns on their own. Its increments are restricted onto the coarser
+       ! levels, then transformed (split_step_end), so that the coarse levels are again the restriction of the finer ones.
+       ! The TKE closure's tke likewise (split_scalar_end): it follows the adaptive grid as sol does, and a save
+       ! (coarse tke + wav_tke) keeps it exactly
+       call split_step_start (sol(:,1:zlevels))
+       if (tke_closure) call split_scalar_start (tke)
        call vertical_diffusion
-       ! It updates every level separately, after the dynamics' last wavelet transform: restrict the new values onto
-       ! the coarser levels and recompute all wavelets, so that adapt and the inverse transform below give back the
-       ! diffused finer levels (WT_after_step would keep the unrestricted coarse values and spread their mismatch up)
-       call forward_wavelet_transform (sol, wav_coeff)
-       ! The TKE closure's tke likewise: the TKE step updates each level's columns on their own. Transformed here and
-       ! reconstructed after adapt below, tke follows the adaptive grid as sol does, and a save (coarse tke + wav_tke)
-       ! keeps it exactly
-       if (tke_closure) call forward_scalar_transform (tke, wav_tke)
+       if (remap_merged) call remap_vertical_coordinates ! the step's remap (remap_merged)
+       call split_step_end (sol(:,1:zlevels), wav_coeff(:,1:zlevels))
+       if (tke_closure) call split_scalar_end (tke, wav_tke)
     end if
 
     ! Atmosphere (compressible) 
@@ -457,72 +543,52 @@ contains
     if (physics_model) then
        select case (physics_type)
        case ("Held_Suarez")
-          call Euler (sol(1:N_VARIABLE,1:zlevels), wav_coeff(1:N_VARIABLE,1:zlevels), trend_physics_Held_Suarez, dt) 
+          call Euler_split_step (sol(1:N_VARIABLE,1:zlevels), wav_coeff(1:N_VARIABLE,1:zlevels), &
+               trend_physics_Held_Suarez, h)
        case ("Simple")
-          call physics_simple_step (dt)
-          call forward_wavelet_transform (sol, wav_coeff) ! as after vertical diffusion (soil levels zmin:0 included)
+          ! A split step (soil levels zmin:0 included): its increments are restricted, then transformed (split_step_end)
+          call split_step_start (sol(:,zmin:zlevels))
+          call physics_simple_step (h)
+          if (remap_merged) call remap_vertical_coordinates ! the step's remap (remap_merged)
+          call split_step_end (sol(:,zmin:zlevels), wav_coeff(:,zmin:zlevels))
        end select
     end if
 #endif 
-
-    ! !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
-    !    Grid adaptation
-    ! !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
-    call adapt (set_thresholds)
-    call inverse_wavelet_transform (wav_coeff, sol)
-    if (tke_closure) then ! as adapt and the inverse transform do for sol: inactive wavelets to zero, finer levels rebuilt
-       call compress_wavelets_scalar (wav_tke)
-       call inverse_scalar_transform (wav_tke, tke)
-    end if
-
-    ! !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
-    !    Vertical remapping (after grid adaptation to ensure ADJCENT_ZONE and ZERO cells are remapped consistently)
-    ! !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
-    ! A checkpoint written at this step holds the state before the remap: the remap changes sol at every level but not
-    ! wav_coeff, from which the restart rebuilds the finer levels. The restart takes the remap decision (remap_pending)
-    cp_now = .false.
-    if (save_data) cp_now = modulo (iwrite+1, CP_EVERY) == 0
-    if (.not. cp_now) then
-       call remap_step
-       if (log_total_mass) call cal_total_mass (.false.) ! change in total mass
-    end if
-
-    ! !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
-    !    Update time step and save data
-    ! !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
-    itime  = itime + idt
-    time   = itime / time_mult
-    if (.not. cp_now) dt_new = cpt_dt ()
-
-    if (save_data) then
-       iwrite = iwrite + 1
-       if (cp_now) then
-          remap_pending = .true.
-          call write_checkpoint ! its restart takes the remap decision and sets dt_new
-       end if
-       call write_and_export (vtk_grid)
-    end if
-  end subroutine time_step
+  end subroutine split_steps
 
   subroutine remap_step
     ! Vertical remapping when due (remap = .true.): minimum relative mass below min_mass_remap, or every iremap_max steps
     implicit none
 
-    min_mass = cpt_min_mass () 
-    if (remap .and. (min_mass < min_mass_remap .or. iremap == iremap_max)) then ! without remap, never (was every iremap_max)
+    if (remap_merged) then ! the remap ran inside the split step before it (split_steps)
+       remap_merged = .false.
+       iremap = 1
+       return
+    end if
+    if (remap_due ()) then ! without remap, never (was every iremap_max)
        if (rank == 0 .and. log_min_mass) write (6,'(a)') 'Remapping vertical coordinates ...'
+       ! A split step: the remap moves the nodes where the dynamics computes trends (mask >= TRSK, remap.f90); the
+       ! increments of the nodes split_col flags are restricted, then transformed (split_step_end), which rebuilds the
+       ! other nodes from them, so that no trend reads values still on the old vertical grid. The TKE closure's tke
+       ! likewise (remap_tke moves it at the same nodes)
+       call split_step_start (sol(:,1:zlevels))
+       if (tke_closure) call split_scalar_start (tke)
        call remap_vertical_coordinates
-       ! The remap moves only the nodes with mask >= ADJZONE (remap.f90): rebuild the others from them, as after a
-       ! time step, so that no trend reads values still on the old vertical grid
-       call WT_after_step (sol(:,1:zlevels), wav_coeff(:,1:zlevels), level_start-1)
-       ! The TKE closure's tke likewise (remap_tke moves it at the same nodes). The inverse transform starts at
-       ! level_start, so its wavelets are needed from level_start+1 only: WT_after_scalar's default
-       if (tke_closure) call WT_after_scalar (tke, wav_tke)
+       call split_step_end (sol(:,1:zlevels), wav_coeff(:,1:zlevels))
+       if (tke_closure) call split_scalar_end (tke, wav_tke)
        iremap = 1
     else
        iremap = iremap + 1
     end if
   end subroutine remap_step
+
+  logical function remap_due ()
+    ! Whether the vertical remap is due: remap = .true. and the minimum relative mass is below min_mass_remap, or
+    ! iremap_max steps since the last
+    implicit none
+    min_mass  = cpt_min_mass ()
+    remap_due = remap .and. (min_mass < min_mass_remap .or. iremap == iremap_max)
+  end function remap_due
 
   subroutine init_basic
     

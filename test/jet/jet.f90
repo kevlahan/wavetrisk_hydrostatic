@@ -186,7 +186,7 @@ contains
     implicit none
 
     if (modulo (istep_cumul, 10) == 0) call zonal_mean (zonal, y2)
-    call euler (sol, wav_coeff, trend_nudge, dt_taken)
+    call euler_split_step (sol, wav_coeff, trend_nudge, dt_taken) ! a split step (time_integr_mod)
   end subroutine nudge
 end program jet
 

@@ -1,7 +1,8 @@
 module wavelet_mod
   
   use kind_mod,   only : dp
-  use shared_mod, only : ADJZONE, EDGE, Coord, scalars, hex_sides, hex_s_offs, nghb_pt, adj_tri, no_adj_tri, bfly_tri, &
+  use shared_mod, only : ADJZONE, EDGE, TRSK, Coord, scalars, hex_sides, hex_s_offs, nghb_pt, adj_tri, &
+       no_adj_tri, bfly_tri, &
        end_pt, opp_no, N_BDRY, ORIGIN, IJMINUS, IJPLUS, IMINUS, IMINUSJPLUS, IPLUS, IPLUSJMINUS, JMINUS, JPLUS, RT, DG, UP, &
        Z_NULL, INSIDE, OUTER1, OUTER2, N_VARIABLE, vert_diffuse, zmin, zmax, zlevels, AT_NODE, radius, &
        UPZ, UZM, UZP, VMM, VMP, VMPP, VPP, UMZ, VPM, VPMM, WMM, WMMM, WMP, WPM, WPP, WPPP, &
@@ -13,7 +14,8 @@ module wavelet_mod
   use comm_mod,       only : halo_edge_fed, halo_slot_fed
   use comm_mpi_mod,   only : halo_epoch, sum_int, update_bdry, update_bdry1, update_bdry__finish, update_bdry__start
   use domain_mod,     only : chd_offs, get_offs_Domain, init_Field
-  use domain_ops_mod, only : apply_interscale_d, apply_interscale_d2, apply_onescale_to_patch, apply_to_penta_d
+  use domain_ops_mod, only : apply_interscale_d, apply_interscale_d2, apply_onescale_d, apply_onescale_to_patch, &
+       apply_to_penta_d
   use dyn_arrays,     only : init
   use geom_mod,       only : arc_intersect_test, cross, direction, dist, inner, mid_pt, normalize_Coord, vector, triarea
   use patch_mod,      only : init_Overl_Area, init_Iu_Wgt, init_RF_Wgt, Iu_wgt, LAST, LAST_BDRY, PATCH_SIZE
@@ -31,6 +33,15 @@ module wavelet_mod
   public :: Compute_scalar_wavelets, Compute_velo_wavelets, Compute_velo_wavelets_penta, Restrict_velo, zero_penta_corners
   public :: Restrict_scalar, scalar_restriction, init_wavelets, set_RF_wgts, set_WT_wgts
   public :: check_m, Prolong_full_weighting
+  public :: split_increment, restrict_increment
+  public :: split_col, split_interp_init
+  type :: col_flags
+     logical, allocatable :: v(:)
+  end type col_flags
+  type(col_flags), allocatable :: colf(:) ! split_col's flags, per Domain (split_interp_init)
+
+  ! Split steps (restrict_increment): the state on which the increment is being restricted
+  real(dp), dimension(:), pointer :: sstate => null ()
 
   
   real(dp), parameter :: Iu_Base_Wgt(9) = [16.0_dp, -1.0_dp, 1.0_dp, 1.0_dp, -1.0_dp, -1.0_dp, -1.0_dp, 1.0_dp, 1.0_dp] / 16.0_dp
@@ -83,6 +94,14 @@ module wavelet_mod
   interface inverse_scalar_transform
      procedure :: inverse_scalar_transform_0, inverse_scalar_transform_1
   end interface inverse_scalar_transform
+
+  interface split_increment
+     procedure :: split_increment_1, split_increment_2
+  end interface split_increment
+
+  interface restrict_increment
+     procedure :: restrict_increment_1, restrict_increment_2
+  end interface restrict_increment
 
   interface inverse_velo_transform
      procedure inverse_velo_transform_0, inverse_velo_transform_1
@@ -290,6 +309,328 @@ contains
     end do
   end subroutine forward_scalar_transform_1
   
+
+
+  ! !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+  !    Split steps: increment form (adapt_mod's split_step_start / split_step_end)
+  ! !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+  ! A split step (Simple physics, vertical diffusion and TKE, the vertical remap, a pointwise Euler forcing) changes each
+  ! level's columns on their own. Its increment delta = q* - q^n is kept at the nodes split_col flags (mask >= ADJZONE, and the
+  ! TRSK-only nodes read before the inverse transform rebuilds them) and the three edges each owns (RT, DG, UP, as du_source),
+  ! and set to zero elsewhere, where the inverse transform interpolates. It is then restricted from level_end down to
+  ! level_start-1 with the operators the inverse transform inverts:
+  ! R_p for node fields (subsample and lift, Restrict_scalar: where the even child was computed) and R_u for velocity (mean of
+  ! the two child half-edges, where the half-edge that carries the wavelet is kept). So the coarse levels are the restriction of
+  ! the finer ones again, as after an RK stage (whose trends are restricted, Dubos and Kevlahan 2013, Algorithm 2), and
+  ! WT_after_step then reproduces every computed fine value that the adaptive grid keeps.
+
+  subroutine split_increment_2 (q, q0)
+    ! On entry q0 holds the state before the split step (q^n) and q the state after it (q*). On return q0 holds the increment
+    ! delta = q - q0 at the nodes split_col flags and at the edges they own, and zero elsewhere, where q is reset to q^n.
+    ! Every stored point of every level, halos included (a halo the step did not write keeps delta = 0; the owners' values
+    ! arrive by exchange before anything reads them). Each point is one element of the Domain's arrays, so the flags
+    ! (colf) apply to the arrays element by element: node id carries the flag of its column, edge EDGE*id+e that of its
+    ! owner id
+    implicit none
+    type(Float_Field), intent(inout), target :: q(:,:), q0(:,:)
+
+    integer :: d, e, k, n, v
+
+    do k = 1, size (q,2)
+       do d = 1, size (grid)
+          n = grid(d)%node%length
+          do v = scalars(1), scalars(2)
+             call increment_array (q(v,k)%data(d)%elts(1:n), q0(v,k)%data(d)%elts(1:n), colf(d)%v(1:n))
+          end do
+          do e = 1, EDGE
+             call increment_array (q(S_VELO,k)%data(d)%elts(e:EDGE*n:EDGE), q0(S_VELO,k)%data(d)%elts(e:EDGE*n:EDGE), &
+                  colf(d)%v(1:n))
+          end do
+       end do
+    end do
+    q%bdry_uptodate  = .false.
+    q0%bdry_uptodate = .false.
+  end subroutine split_increment_2
+
+
+  subroutine split_increment_1 (q, q0)
+    ! split_increment_2 for a node field of its own (the TKE closure's tke)
+    implicit none
+    type(Float_Field), intent(inout), target :: q(:), q0(:)
+
+    integer :: d, k, n
+
+    do k = 1, size (q)
+       do d = 1, size (grid)
+          n = grid(d)%node%length
+          call increment_array (q(k)%data(d)%elts(1:n), q0(k)%data(d)%elts(1:n), colf(d)%v(1:n))
+       end do
+    end do
+    q%bdry_uptodate  = .false.
+    q0%bdry_uptodate = .false.
+  end subroutine split_increment_1
+
+
+  subroutine increment_array (a, a0, comp)
+    ! split_increment on one array: a holds q*, a0 q^n (on return the increment); comp the column flags
+    implicit none
+    real(dp), intent(inout) :: a(:), a0(:)
+    logical,  intent(in)    :: comp(:)
+
+    integer :: i
+
+    do i = 1, size (a)
+       if (comp(i)) then
+          a0(i) = a(i) - a0(i)
+       else
+          a(i)  = a0(i)
+          a0(i) = 0.0_dp
+       end if
+    end do
+  end subroutine increment_array
+
+
+  integer function inc_level_lo ()
+    ! The lowest level the split-step increment is formed and restricted on: level_start-1 where the grid stores a level
+    ! below level_start (the legacy layout: Domain%lev from min_level-1), else level_start (a layout whose lowest stored
+    ! level is level_start, as the 640 build's computational root, where level_start is authoritative)
+    inc_level_lo = max (level_start-1, lbound (grid(1)%lev, 1))
+  end function inc_level_lo
+
+
+  subroutine split_interp_init
+    ! Sets the split steps' column flags (split_col) on the current masks. split_step_start calls it
+    ! at every split step: the masks change at each adapt
+    integer :: d, l
+
+    if (allocated (colf)) deallocate (colf)
+    allocate (colf(size (grid)))
+    do d = 1, size (grid)
+       colf(d)%v = grid(d)%mask_n%elts(1:grid(d)%node%length) >= TRSK ! slots set below keep this (computed)
+       do l = level_start, level_end
+          call apply_onescale_d (set_col, grid(d), l, z_null, -1, 1)
+       end do
+    end do
+  end subroutine split_interp_init
+
+
+  subroutine set_col (dom, i, j, zlev, offs, dims)
+    ! split_col's flag at node (i,j): nodes with mask >= ADJZONE, and of the TRSK-only nodes only those whose value a kept
+    ! wavelet reads before the inverse transform rebuilds it:
+    !   - an even node (a parent's even child) with a kept odd node (mask >= ADJZONE) among its 12 odd neighbours: these
+    !     are the Interp_node stencils that read it (Compute_scalar_wavelets) and Restrict_scalar's lift stencil;
+    !   - a node owning a kept edge (mask_e >= ADJZONE): the edge's value comes from its owner's column.
+    ! The other TRSK-only nodes take the values the inverse transform gives them (interpolation, zero wavelet)
+    type(Domain),                   intent(inout) :: dom
+    integer,                        intent(in)    :: i, j, zlev
+    integer, dimension(N_BDRY+1),   intent(in)    :: offs
+    integer, dimension(2,N_BDRY+1), intent(in)    :: dims
+
+    integer, parameter :: OFF(2,12) = reshape ([1,0, -1,0, -1,-2, 1,2, 1,1, -1,-1, -1,1, 1,-1, 0,1, 0,-1, 2,1, -2,-1], [2,12])
+    integer :: e, id, m, n
+
+    id = idx (i, j, offs, dims)
+    m  = dom%mask_n%elts(id+1)
+    if (m >= ADJZONE .or. m < TRSK) return
+    do e = 1, EDGE
+       if (dom%mask_e%elts(EDGE*id+e) >= ADJZONE) return
+    end do
+    if (modulo (i, 2) == 0 .and. modulo (j, 2) == 0) then
+       do n = 1, 12
+          if (dom%mask_n%elts(idx (i+OFF(1,n), j+OFF(2,n), offs, dims)+1) >= ADJZONE) return
+       end do
+    end if
+    colf(dom%id+1)%v(id+1) = .false.
+  end subroutine set_col
+
+
+  logical function split_col (dom, i, j, offs, dims)
+    ! Whether a split step computes the column of node (i,j) (its scalars and its three edges RT, DG, UP): the flags set_col
+    ! sets, that is every node with mask >= ADJZONE and the TRSK-only nodes read before the inverse transform rebuilds them.
+    ! The other TRSK-only nodes are interpolated, as they serve only the TRSK stencils of the dynamics
+    type(Domain),                   intent(in) :: dom
+    integer,                        intent(in) :: i, j
+    integer, dimension(N_BDRY+1),   intent(in) :: offs
+    integer, dimension(2,N_BDRY+1), intent(in) :: dims
+
+    split_col = colf(dom%id+1)%v(idx (i, j, offs, dims)+1)
+  end function split_col
+
+
+  subroutine restrict_increment_2 (q, inc, wavelet)
+    ! Restrict the increment inc (split_increment) from level_end down to level_start-1 and add each coarse value's change to q.
+    ! wavelet is scratch (the caller's WT_after_step recomputes it). Its scalar part holds the increment's wavelets, computed only
+    ! at odd nodes with mask >= ADJZONE (the others stay zero, as compress_wavelets leaves them), so that the lift is the one the
+    ! inverse transform undoes.
+    !
+    ! HALOS: each level's scalar increments are exchanged (1001) before their wavelets are computed, and the wavelets (1002)
+    ! before the lift reads them. The velocity restriction reads interior child edges only. q's halos are stale on return
+    implicit none
+    type(Float_Field), intent(inout), target :: q(:,:), inc(:,:), wavelet(:,:)
+
+    integer :: d, k, l, v
+
+    call zero_float (wavelet(scalars(1):scalars(2),:))
+    do l = level_end-1, inc_level_lo (), -1
+       call update_bdry (inc(scalars(1):scalars(2),:), l+1, 1001)
+       do k = 1, size (q,2)
+          do d = 1, size (grid)
+             do v = scalars(1), scalars(2)
+                scalar => inc(v,k)%data(d)%elts
+                wc_s   => wavelet(v,k)%data(d)%elts
+                call apply_interscale_d (Compute_scalar_wavelets_inc, grid(d), l, z_null, 0, 0)
+             end do
+          end do
+       end do
+       wavelet(scalars(1):scalars(2),:)%bdry_uptodate = .false.
+       call update_bdry (wavelet(scalars(1):scalars(2),:), l+1, 1002)
+
+       do k = 1, size (q,2)
+          do d = 1, size (grid)
+             do v = scalars(1), scalars(2)
+                sstate => q(v,k)%data(d)%elts
+                scalar => inc(v,k)%data(d)%elts
+                wc_s   => wavelet(v,k)%data(d)%elts
+                call apply_interscale_d (Restrict_scalar_inc, grid(d), l, z_null, 0, 1) ! +1 to include poles
+             end do
+             sstate => q(S_VELO,k)%data(d)%elts
+             velo   => inc(S_VELO,k)%data(d)%elts
+             call apply_interscale_d (Restrict_velo_inc, grid(d), l, z_null, 0, 0)
+          end do
+       end do
+       inc%bdry_uptodate = .false. ! level l changed
+    end do
+    nullify (sstate, scalar, velo, wc_s)
+    q%bdry_uptodate       = .false.
+    wavelet%bdry_uptodate = .false.
+  end subroutine restrict_increment_2
+
+
+  subroutine Compute_scalar_wavelets_inc (dom, i_par, j_par, i_chd, j_chd, zlev, offs_par, dims_par, offs_chd, dims_chd)
+    ! Compute_scalar_wavelets for restrict_increment: at the odd children with mask >= ADJZONE (the kept wavelets, the ones
+    ! WT_after_step's inverse transform reads)
+    implicit none
+    type(Domain),                   intent(inout) :: dom
+    integer,                        intent(in)    :: i_par, j_par, i_chd, j_chd, zlev
+    integer, dimension(N_BDRY+1),   intent(in)    :: offs_par, offs_chd
+    integer, dimension(2,N_BDRY+1), intent(in)    :: dims_par, dims_chd
+
+    integer :: id_chd, idN_chd, idE_chd, idNE_chd, id2N_chd, id2E_chd, id2S_chd, id2W_chd, id2NE_chd
+
+    id_chd    = idx (i_chd,   j_chd,   offs_chd, dims_chd)
+    idN_chd   = idx (i_chd,   j_chd+1, offs_chd, dims_chd)
+    idE_chd   = idx (i_chd+1, j_chd,   offs_chd, dims_chd)
+    idNE_chd  = idx (i_chd+1, j_chd+1, offs_chd, dims_chd)
+    id2N_chd  = idx (i_chd,   j_chd+2, offs_chd, dims_chd)
+    id2E_chd  = idx (i_chd+2, j_chd,   offs_chd, dims_chd)
+    id2S_chd  = idx (i_chd,   j_chd-2, offs_chd, dims_chd)
+    id2W_chd  = idx (i_chd-2, j_chd,   offs_chd, dims_chd)
+    id2NE_chd = idx (i_chd+2, j_chd+2, offs_chd, dims_chd)
+
+    if (dom%mask_n%elts(idE_chd+1) >= ADJZONE) &
+         wc_s(idE_chd+1)  = scalar(idE_chd+1)  - Interp_node (dom, idE_chd,  id_chd,    id2E_chd, id2NE_chd, id2S_chd)
+    if (dom%mask_n%elts(idNE_chd+1) >= ADJZONE) &
+         wc_s(idNE_chd+1) = scalar(idNE_chd+1) - Interp_node (dom, idNE_chd, id2NE_chd, id_chd,   id2E_chd,  id2N_chd)
+    if (dom%mask_n%elts(idN_chd+1) >= ADJZONE) &
+         wc_s(idN_chd+1)  = scalar(idN_chd+1)  - Interp_node (dom, idN_chd,  id_chd,    id2N_chd, id2W_chd,  id2NE_chd)
+  end subroutine Compute_scalar_wavelets_inc
+
+
+  subroutine restrict_increment_1 (q, inc, wavelet)
+    ! restrict_increment_2 for a node field of its own (the TKE closure's tke)
+    implicit none
+    type(Float_Field), intent(inout), target :: q(:), inc(:), wavelet(:)
+
+    integer :: d, k, l
+
+    call zero_float (wavelet)
+    do l = level_end-1, inc_level_lo (), -1
+       call update_bdry (inc, l+1, 1003)
+       do k = 1, size (q)
+          do d = 1, size (grid)
+             scalar => inc(k)%data(d)%elts
+             wc_s   => wavelet(k)%data(d)%elts
+             call apply_interscale_d (Compute_scalar_wavelets, grid(d), l, z_null, 0, 0)
+          end do
+       end do
+       wavelet%bdry_uptodate = .false.
+       call update_bdry (wavelet, l+1, 1004)
+       do k = 1, size (q)
+          do d = 1, size (grid)
+             sstate => q(k)%data(d)%elts
+             scalar => inc(k)%data(d)%elts
+             wc_s   => wavelet(k)%data(d)%elts
+             call apply_interscale_d (Restrict_scalar_inc, grid(d), l, z_null, 0, 1) ! +1 to include poles
+          end do
+       end do
+       inc%bdry_uptodate = .false.
+    end do
+    nullify (sstate, scalar, wc_s)
+    q%bdry_uptodate       = .false.
+    wavelet%bdry_uptodate = .false.
+  end subroutine restrict_increment_1
+
+
+  subroutine Restrict_scalar_inc (dom, i_par, j_par, i_chd, j_chd, zlev, offs_par, dims_par, offs_chd, dims_chd)
+    ! R_p of the increment (scalar) onto the parent where its even child was computed (Restrict_scalar's gate: child mask /= 0,
+    ! that is >= TRSK); the parent's state (sstate) changes by as much as its increment
+    implicit none
+    type(Domain),                   intent(inout) :: dom
+    integer,                        intent(in)    :: i_par, j_par, i_chd, j_chd, zlev
+    integer, dimension(N_BDRY+1),   intent(in)    :: offs_par, offs_chd
+    integer, dimension(2,N_BDRY+1), intent(in)    :: dims_par, dims_chd
+
+    integer  :: id_par
+    real(dp) :: old
+
+    id_par = idx (i_par, j_par, offs_par, dims_par) + 1
+    if (.not. split_col (dom, i_chd, j_chd, offs_chd, dims_chd)) return ! the parent keeps its own increment
+    old = scalar(id_par)
+    call Restrict_scalar (dom, i_par, j_par, i_chd, j_chd, zlev, offs_par, dims_par, offs_chd, dims_chd)
+    sstate(id_par) = sstate(id_par) + (scalar(id_par) - old)
+  end subroutine Restrict_scalar_inc
+
+
+  subroutine Restrict_velo_inc (dom, i_par, j_par, i_chd, j_chd, zlev, offs_par, dims_par, offs_chd, dims_chd)
+    ! R_u of the velocity increment (velo) onto each parent edge whose wavelet half-edge (id2 of Compute_velo_wavelets: the
+    ! odd child's RT and UP edges, the even child's DG edge) is kept (mask >= ADJZONE): there the inverse transform rebuilds
+    ! both half-edges from the parent and that wavelet, exactly when the parent is their mean. The parent's state (sstate)
+    ! changes by as much as its increment
+    implicit none
+    type(Domain),                   intent(inout) :: dom
+    integer,                        intent(in)    :: i_par, j_par, i_chd, j_chd, zlev
+    integer, dimension(N_BDRY+1),   intent(in)    :: offs_par, offs_chd
+    integer, dimension(2,N_BDRY+1), intent(in)    :: dims_par, dims_chd
+
+    integer :: id_par, id_chd, idE_chd, idN_chd, idNE_chd
+
+    id_par   = idx (i_par,   j_par,   offs_par, dims_par)
+    id_chd   = idx (i_chd,   j_chd,   offs_chd, dims_chd)
+    idE_chd  = idx (i_chd+1, j_chd,   offs_chd, dims_chd)
+    idNE_chd = idx (i_chd+1, j_chd+1, offs_chd, dims_chd)
+    idN_chd  = idx (i_chd,   j_chd+1, offs_chd, dims_chd)
+
+    ! Both halves must have been computed (split_col): otherwise the parent keeps its own increment
+    if (dom%mask_e%elts(EDGE*idE_chd+RT+1) >= ADJZONE .and. split_col (dom, i_chd, j_chd, offs_chd, dims_chd) .and. &
+         split_col (dom, i_chd+1, j_chd, offs_chd, dims_chd)) call mean (RT, id_chd, idE_chd)
+    if (dom%mask_e%elts(EDGE*id_chd +DG+1) >= ADJZONE .and. split_col (dom, i_chd, j_chd, offs_chd, dims_chd) .and. &
+         split_col (dom, i_chd+1, j_chd+1, offs_chd, dims_chd)) call mean (DG, idNE_chd, id_chd)
+    if (dom%mask_e%elts(EDGE*idN_chd+UP+1) >= ADJZONE .and. split_col (dom, i_chd, j_chd, offs_chd, dims_chd) .and. &
+         split_col (dom, i_chd, j_chd+1, offs_chd, dims_chd)) call mean (UP, id_chd, idN_chd)
+  contains
+    subroutine mean (e, id1, id2)
+      integer, intent(in) :: e, id1, id2
+
+      integer  :: ip
+      real(dp) :: new
+
+      ip  = EDGE*id_par + e + 1
+      new = 0.5_dp * (velo(EDGE*id1+e+1) + velo(EDGE*id2+e+1))
+      sstate(ip) = sstate(ip) + (new - velo(ip))
+      velo(ip)   = new
+    end subroutine mean
+  end subroutine Restrict_velo_inc
+
 
   subroutine inverse_wavelet_transform (wavelet, scaling, jmin_in, jmax_in)
     ! Inverse wavelet transform
