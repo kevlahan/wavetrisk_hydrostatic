@@ -51,6 +51,14 @@ December 2026 update (see `docs/wavetrisk-2.6-notes.md`, "December 2026 update")
 - Saves and restarts are lossless: a run that saves continues exactly as one that does not (checkpoint version 4).
 - `drake` runs with mode splitting again, and `mode_split = .true.` is the default (ignored for compressible equations).
 - Faster steps, saves and restarts, and much faster VTK export.
+
+Split steps ([Section 7.13](#markdown-header-713-split-steps)). Results change for every test case with physics, vertical diffusion, the vertical remap or a relaxation:
+
+- Every change of the solution outside the Runge-Kutta stages (Simple Physics, vertical diffusion and TKE, the vertical remap, relaxation, nudging and Held-Suarez forcing) is now restricted as an increment from the finest level down before the wavelet transform. Each coarse value is again the restriction of the finer level after every split step, as after a Runge-Kutta stage.
+- The coarse velocity trend is now the restriction of the fine one in full (pressure gradient and, with `mode_split`, the explicit free-surface gradient included), so this also holds for velocity after every Runge-Kutta stage.
+- The grid adapts right after the dynamics, before the physics: the physics no longer refines the grid directly. The adapt's thresholds are computed before the dynamics' last inverse transform, which the adapt's own transform replaces.
+- Split steps compute only the active nodes and the few `TRSK` nodes read before the inverse transform; the other `TRSK` nodes are interpolated. A due vertical remap runs inside the column split step before it.
+- Checkpoint version 5: a save is written after the adapt, and the restart replays the step's split steps.
 ##### WAVETRISK 2.5
 The adaptive checkpoint implementation was significantly revised to improve scalability, robustness, and storage efficiency.
 
@@ -157,7 +165,8 @@ Consolidated common communication interfaces by reusing shared abstract interfac
 >[7.9 Domain boundary cells](#markdown-header-79-domain-boundary-cells)   
 >[7.10 Calculations on adapted grid](#markdown-header-710-calculations-on-adapted-grid)     
 >[7.11 Diagnostic variables](#markdown-header-711-diagnostic-variables)  
->[7.12 Horizontal diffusion](#markdown-header-712-horizontal-diffusion)
+>[7.12 Horizontal diffusion](#markdown-header-712-horizontal-diffusion)  
+>[7.13 Split steps](#markdown-header-713-split-steps)
 
 [8. Paraview visualization](#markdown-header-8-paraview-visualization)     
 >[ 8.1 Selecting objects to display](#markdown-header-81-selecting-objects-to-display)  
@@ -330,6 +339,8 @@ The reader also accepts version 1. For an exact continuation of a legacy run, se
 Version 3 adds a remap flag. A checkpoint written during a run holds the state before that step's vertical remap, because the remap changes the solution but not the wavelet coefficients from which a restart rebuilds the finer levels. The restart then takes the step's remap decision (the remap counter, or the minimum relative mass), as a run without the save does. Version 3 also stores the size of the step taken before the save (`dt_taken` in `main_mod`). The restart sets `dt` to the next step's size, so a driver that completes the step after `time_step`, such as the drake relaxation, uses `dt_taken`. On a fresh restart, drake replays the pending relaxation with it. Versions 1 and 2 load as before; for them `dt_taken` is the next step's size.
 
 Version 4 also stores the values of the coarsest computed level (`MIN_LEVEL`), which lies above the root. Earlier versions rebuilt that level at a restart from the root and the wavelets, which is exact only to round-off. The restart now starts the inverse wavelet transform from the stored values, so a run that saves, or restarts from its own checkpoint, continues exactly as one that does not. Each run writes checkpoint 0 after its initial adaptation and restarts from it, and a save during a run is followed by such a restart, so this affects every run. Versions 1 to 3 load as before: a run resumed from one continues as it did with the build that wrote it. Executables older than version 4 stop with `read_checkpoint_directory: unsupported version` when given a version 4 checkpoint.
+
+Version 5 has the layout of version 4. A checkpoint written during a run now holds the state right after the grid adaptation, before the step's split steps and remap ([Section 7.13](#markdown-header-713-split-steps)), and the restart replays them with `dt_taken`. A version 3 or 4 checkpoint was written after its split steps, so its restart takes the remap decision alone, as before.
 
 A restart keeps the time counter `itime` saved in the checkpoint unless `time_end` has changed; recomputing it from the time was off by up to several hundred ticks once the counter passed 2<sup>53</sup>. The step number in the step lines is not affected. The adaptive thresholds of layers outside `1:zlevels` (soil layers, a free surface layer) are saved as 0; they are not used. If every Domain load saved in a checkpoint is zero, the restart splits the Domains equally between the tasks, as a fresh start does.
 
@@ -874,6 +885,65 @@ The non-dimensional viscosity is specified based on the maximum level of resolut
 
 Note that for stability `C_visc(S_MASS,S_TEMP,S_DIVU) <= (1/9)`<sup>Laplace order</sup> and `C_visc(S_ROTU) <= (1/9/4)`<sup>Laplace order</sup>. 
 The default value is `C_visc = 1.5e-3` and `C_visc(S_DIVU) = (1/9)`<sup>Laplace order</sup> (maximum stable for hyperdiffusion) is recommended to guarantee stability when running the climate test cases with a large range of resolution levels.
+
+<a id="markdown-header-713-split-steps"></a>
+### 7.13 Split steps
+**The principle: coarse = restricted fine.** On the adaptive grid each coarse value is the restriction of the finer level: mass and potential temperature by the scalar restriction R<sub>p</sub>, velocity by the velocity restriction R<sub>u</sub>. The finer values are then the inverse wavelet transform of the coarse ones and the kept wavelets. The dynamics keep this property stage by stage. Dubos and Kevlahan (2013, Algorithm 2) compute the trends at every level from the fine level down and replace each coarse trend by the restriction of the finer one: the flux divergence of the scalars, and the complete velocity trend (source and gradient terms, including θ<sub>e</sub>∇Exner and, with `mode_split`, the explicit free-surface gradient of each stage). After each Runge-Kutta stage `WT_after_step` computes the wavelets, sets those outside the adjacent zone to zero and rebuilds the finer levels. The transform changes a computed value only at a transition between resolutions, where a kept node has a neighbour that is not computed. That correction is part of the method (Aechtner, Kevlahan & Dubos 2015; Aechtner 2014, pp. 58-59) and keeps mass conserved, as the coarse values stay authoritative.
+
+**Split steps** are the other changes of the solution in a time step:
+
+- Simple Physics with its soil;
+- vertical diffusion and the TKE closure (ocean);
+- the vertical remap;
+- an Euler step with a pointwise trend: the drake relaxation, jet nudging, Held-Suarez forcing.
+
+They act column by column at each level, so on their own a coarse value would no longer be the restriction of its finer level. Each split step therefore runs between `split_step_start` and `split_step_end` (`adapt_mod`; `split_scalar_start` and `split_scalar_end` for `tke`):
+
+1. `split_step_start` keeps q<sup>n</sup>.
+2. The step changes q in the columns it computes (below).
+3. `split_step_end` forms the increment δ = q* − q<sup>n</sup> in those columns and zero elsewhere (`split_increment`). It restricts δ from the finest level down (`restrict_increment`), R<sub>p</sub> for every node field and R<sub>u</sub> for velocity, adding each coarse value's change to q. Then it calls `WT_after_step`, as after a Runge-Kutta stage.
+
+So after every split step, as after every Runge-Kutta stage, each coarse value is again the restriction of the finer level, and the inverse transform reproduces every computed value the adaptive grid keeps.
+
+**Why the increment, and why these restrictions.**
+
+- *The increment form.* Restricting δ rather than q* leaves untouched the coarse values the step does not reach, and a column that the step leaves unchanged contributes exactly zero.
+- *R<sub>p</sub> = subsample and lift* (`Restrict_scalar`). The even child's value is lifted by the wavelets of its 12 odd neighbours. This is the operator the inverse transform inverts, so restriction followed by the inverse transform returns the kept fine values exactly. It is the conservative restriction of the dynamics, so a split step that conserves a column integral at the finest level conserves it on the coarse levels too. Only the wavelets of kept odd children (mask ≥ `ADJZONE`) are lifted, the ones `compress_wavelets` keeps.
+- *R<sub>u</sub> = half-edge mean* (`Restrict_velo_inc`): the coarse edge takes the mean of its two half-edges, where both are kept and computed. It is the velocity restriction of the dynamics, which conserves circulation and therefore vorticity (Dubos & Kevlahan 2013).
+- *One restriction, then one transform.* Restricting before the transform makes the transform's own correction vanish except at transitions, as for a Runge-Kutta stage. When the vertical remap is due it runs inside the column split step before it (vertical diffusion, or Simple Physics), so that one increment, one restriction and one transform serve both. The remap decision is taken before the split steps, from the state after the adapt.
+
+**Which columns a split step computes.** The grid's computed nodes have mask ≥ `TRSK`. Nodes with mask `TRSK` to below `ADJZONE` (the TRSK-only nodes) exist only so that the TRSK operators of the dynamics have complete stencils; their values are normally found by interpolation. A split step therefore computes every node with mask ≥ `ADJZONE`, and of the TRSK-only nodes only those whose value is read before the inverse transform rebuilds them (`set_col` in `wavelet_mod`):
+
+- an even node (the even child of a parent) with a kept odd node among its 12 odd neighbours: these are the interpolation stencils of the kept wavelets and the lift stencil of R<sub>p</sub>;
+- a node that owns a kept edge (mask ≥ `ADJZONE`): the edge's value comes from its owner's column.
+
+The other TRSK-only nodes keep the increment zero, and the inverse transform gives them interpolated values. The restriction skips a child that is not computed (the parent keeps its own increment), and R<sub>u</sub> averages only half-edges whose owners are computed. On the J4-J6 climate case this computes 26% fewer columns than all nodes ≥ `TRSK`; drake 7% fewer.
+
+The edges a node owns (RT, DG, UP) are computed where the node is computed, as `du_source` does in the dynamics: the one-sided edge rule. A symmetric rule (an edge computed if either end is) was tested and is a separate physics change.
+
+**Order in a time step** (`main_mod`'s `time_step`):
+
+1. The dynamics (`dt_step` or `dt_step_split`). Their last transform is forward only. `adapt_grid` follows at once and its inverse transform rebuilds the finer levels from the same coarse values and wavelets, so the inverse in between would be discarded. The adapt's thresholds are computed from the solution before that projection.
+2. `adapt_grid`: the grid adapts on the dynamics' wavelets only. The physics never refines the grid directly; it influences the grid only through the state the dynamics evolve.
+3. A save, if due (below).
+4. The split steps (`split_steps`): vertical diffusion and TKE, or the physics, with the remap merged when due; then the test case's own split step (drake relaxation, jet nudging).
+5. The remap (`remap_step`), unless it ran inside the split step.
+
+The TKE closure's `tke` is restricted and transformed like `sol`. Its inverse transform waits for the next reader of `tke` or for the next adapt, whichever comes first (`tke_inv_pending`); both rebuild `tke` from the same coarse values and wavelets.
+
+**Saves.** A checkpoint is written right after the adapt, where `sol` and `wav_coeff` agree. The step's split steps and remap are still pending (`remap_pending`). The restart replays them with the size of the step taken (`dt_taken`), so a run that saves continues exactly as one that does not (checkpoint version 5, [Section 3.2](#markdown-header-32-checkpointing-and-restarting)).
+
+**The free surface.** With `mode_split` the free-surface correction (`free_surface_update`) is computed at each level in the form of the dynamics before this change: each level computes its own values and `WT_after_step` keeps the coarse ones. This conserves mass to round-off because the coarse values stay authoritative. The increment form of a split step was tested here and drifted mass (about 3×10<sup>-8</sup> over 300 drake steps), so it is not used. The proper fix is a flux form of the free-surface update, restricted as the dynamics' fluxes are; that is planned as a separate change.
+
+**Tests.** The changes were validated with a test harness that is not part of the source (a patch on top of it, with the comparison switches for the earlier forms):
+
+- test A counts the mask classes;
+- test B applies a synthetic split step, a constant or a scaling, and checks it is kept exactly;
+- test C measures how much `WT_after_step` changes the computed values after each Runge-Kutta stage and each split step.
+
+After each split step test C is at round-off. After the Runge-Kutta stages it is at round-off for velocity; mass and potential temperature change only at transitions, by design.
+
+References: Dubos & Kevlahan 2013 (DK13), Aechtner, Kevlahan & Dubos 2015 (AKD15), Kevlahan & Dubos 2019 (KD19), and M. Aechtner, *Adaptive wavelet modelling of geophysical flows on the sphere*, PhD thesis, McMaster University, 2014.
 
 <a id="markdown-header-8-paraview-visualization"></a>
 ## 8. Paraview visualization
