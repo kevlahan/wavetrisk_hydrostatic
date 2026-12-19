@@ -57,7 +57,7 @@ module main_mod
   use coord_arithmetic_mod
 
 #ifdef PHYSICS
-  use init_physics_mod,  only : init_physics, init_soil_grid
+  use init_physics_mod,  only : init_physics, init_soil_grid, physics_initialized
   use physics_trend_mod, only : physics_simple_step, trend_physics_Held_Suarez  
   use callkeys, only : lverbose
 #endif
@@ -183,7 +183,8 @@ contains
     call initialize_thresholds
 
 #ifdef PHYSICS
-    if (physics_model .and. physics_type == "Simple") call init_physics 
+    ! (unless a resume's restart already did, before the step it took: see restart)
+    if (physics_model .and. physics_type == "Simple" .and. .not. physics_initialized) call init_physics
 #endif
   end subroutine initialize
 
@@ -363,6 +364,12 @@ contains
     ! written after its split steps: the remap decision alone
     if (remap_pending) then
        if (loaded_version >= 5) then ! at the step's start time, as the step took them
+#ifdef PHYSICS
+          ! A new process resuming takes them here, before initialize gets to init_physics: initialize the Simple physics
+          ! first (its parameters read, its work arrays allocated, its saved state kept: physics_checkpoint_restart), as
+          ! for any step it takes. Nothing else the split steps and the remap use is set after the restart
+          if (physics_model .and. trim (physics_type) == "Simple" .and. .not. physics_initialized) call init_physics
+#endif
           itime_saved = itime
           itime = itime - nint (dt_taken * time_mult, 8); time = itime / time_mult
           dt = dt_taken

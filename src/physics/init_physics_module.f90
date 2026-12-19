@@ -16,7 +16,7 @@ module init_physics_mod
   implicit none
 
   private
-  public :: init_physics, init_soil_grid, physics_checkpoint_restart, physics_firstcall_flag
+  public :: init_physics, init_soil_grid, physics_checkpoint_restart, physics_firstcall_flag, physics_initialized
   public :: convecAdj_model, diurnal, radiation_model, soil_model, turbulence_model
   public :: gas_molarmass, perihelion, aphelion, perihelion_day, obliquity, sea_surf, soil_surf, sea_inertia, soil_emmisive 
   public :: min_turbmix, sw_atten, lw_atten, sea_albedo, soil_albedo, Emin_turb
@@ -52,6 +52,7 @@ module init_physics_mod
   real(dp) :: Emin_turb       = 1e-16_dp                          ! minimum turbulent kinetic energy
 
   logical(KIND=C_BOOL) :: physics_firstcall_flag = .true. ! flag for the physics package, true if call physics for 1st time
+  logical              :: physics_initialized    = .false. ! init_physics has run in this process (it runs once)
 contains
   subroutine init_physics 
     !-----------------------------------------------------------------------------------
@@ -101,6 +102,7 @@ contains
     ! Physics single column module extra levels initialization (as needs soil flag set in iniphyparam)
     call initialize_extra_levels (Nsoil+1)
     if (resume >= 0 .and. istep_cumul > 0) call physics_checkpoint_restart
+    physics_initialized = .true.
   end subroutine init_physics
 
   subroutine write_physics_params (file_params)
