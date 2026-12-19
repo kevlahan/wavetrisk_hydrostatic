@@ -180,8 +180,10 @@ contains
     
     integer :: d, ibeg, iend, k
     
-    ! External pressure gradient
+    ! External pressure gradient, restricted at kept parent edges (R_u, as in u_star): the coarse velocity update is then
+    ! the restriction of the fine one, so that the transform after the step keeps the velocity the fine levels computed
     call grad_eta
+    call restrict_edge_field (horiz_flux(S_TEMP))
     
     do d = 1, size(grid)
        ibeg = (1+2*(POSIT(S_VELO)-1))*grid(d)%patch%elts(2+1)%elts_start + 1

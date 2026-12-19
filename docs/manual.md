@@ -59,6 +59,7 @@ Split steps ([Section 7.13](#markdown-header-713-split-steps)). Results change f
 - The grid adapts right after the dynamics, before the physics: the physics no longer refines the grid directly. The adapt's thresholds are computed before the dynamics' last inverse transform, which the adapt's own transform replaces.
 - Split steps compute only the active nodes and the few `TRSK` nodes read before the inverse transform; the other `TRSK` nodes are interpolated. A due vertical remap runs inside the column split step before it.
 - Checkpoint version 5: a save is written after the adapt, and the restart replays the step's split steps.
+- With `mode_split`, the velocity update of the free-surface step takes the restricted free-surface gradient, so the coarse velocity is the restriction of the fine one after it too.
 
 `drake`'s dynamic potential-temperature thresholds have a floor ([Section 1.4](#markdown-header-14-drake)): nearly unstratified layers no longer refine the grid on the round-off of their norm. Production `drake` (J6–J8) has 1.2–8 times fewer degrees of freedom with the TKE closure and 11–13 times fewer without, and its results change.
 ##### WAVETRISK 2.5
@@ -937,7 +938,7 @@ The TKE closure's `tke` is restricted and transformed like `sol`. Its inverse tr
 
 **Saves.** A checkpoint is written right after the adapt, where `sol` and `wav_coeff` agree. The step's split steps and remap are still pending (`remap_pending`). The restart replays them with the size of the step taken (`dt_taken`), so a run that saves continues exactly as one that does not (checkpoint version 5, [Section 3.2](#markdown-header-32-checkpointing-and-restarting)).
 
-**The free surface.** With `mode_split` the free-surface correction (`free_surface_update`) is computed at each level in the form of the dynamics before this change: each level computes its own values and `WT_after_step` keeps the coarse ones. This conserves mass to round-off because the coarse values stay authoritative. The increment form of a split step was tested here and drifted mass (about 3×10<sup>-8</sup> over 300 drake steps), so it is not used. The proper fix is a flux form of the free-surface update, restricted as the dynamics' fluxes are; that is planned as a separate change.
+**The free surface.** With `mode_split` the free surface and the layer correction of `free_surface_update` are computed at each level in the form of the dynamics before this change: each level computes its own values and `WT_after_step` keeps the coarse ones. This conserves mass to round-off because the coarse values stay authoritative. The increment form of a split step was tested here and drifted mass (about 3×10<sup>-8</sup> over 300 drake steps), so it is not used. The velocity update (`u_update`) takes the restricted free-surface gradient: `restrict_edge_field` replaces it at each kept parent edge by R<sub>u</sub> of the finer level's, as the Runge-Kutta stages do for the explicit gradient. The coarse velocity is then the restriction of the fine one after the update too, and the transform after it changes the computed velocity only at round-off (test C: 2×10<sup>-13</sup>, against up to 10<sup>-2</sup> relative before). A free surface consistent across levels needs a composite elliptic solve; that is planned as a separate change.
 
 **Tests.** The changes were validated with a test harness that is not part of the source (a patch on top of it, with the comparison switches for the earlier forms):
 
@@ -945,7 +946,7 @@ The TKE closure's `tke` is restricted and transformed like `sol`. Its inverse tr
 - test B applies a synthetic split step, a constant or a scaling, and checks it is kept exactly;
 - test C measures how much `WT_after_step` changes the computed values after each Runge-Kutta stage and each split step.
 
-After each split step test C is at round-off. After the Runge-Kutta stages it is at round-off for velocity; mass and potential temperature change only at transitions, by design.
+After each split step test C is at round-off. After the Runge-Kutta stages and the free-surface update it is at round-off for velocity; mass and potential temperature change only at transitions, by design.
 
 References: Dubos & Kevlahan 2013 (DK13), Aechtner, Kevlahan & Dubos 2015 (AKD15), Kevlahan & Dubos 2019 (KD19), and M. Aechtner, *Adaptive wavelet modelling of geophysical flows on the sphere*, PhD thesis, McMaster University, 2014.
 
