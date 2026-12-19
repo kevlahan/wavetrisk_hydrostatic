@@ -59,6 +59,8 @@ Split steps ([Section 7.13](#markdown-header-713-split-steps)). Results change f
 - The grid adapts right after the dynamics, before the physics: the physics no longer refines the grid directly. The adapt's thresholds are computed before the dynamics' last inverse transform, which the adapt's own transform replaces.
 - Split steps compute only the active nodes and the few `TRSK` nodes read before the inverse transform; the other `TRSK` nodes are interpolated. A due vertical remap runs inside the column split step before it.
 - Checkpoint version 5: a save is written after the adapt, and the restart replays the step's split steps.
+
+`drake`'s dynamic potential-temperature thresholds have a floor ([Section 1.4](#markdown-header-14-drake)): nearly unstratified layers no longer refine the grid on the round-off of their norm. Production `drake` (J6–J8) has 1.2–8 times fewer degrees of freedom with the TKE closure and 11–13 times fewer without, and its results change.
 ##### WAVETRISK 2.5
 The adaptive checkpoint implementation was significantly revised to improve scalability, robustness, and storage efficiency.
 
@@ -206,6 +208,8 @@ DCMIP 2012 test case 4: baroclinic instability (Jablonowski and Williamson 2006,
 <a id="markdown-header-14-drake"></a>
 ### 1.4 drake 
 Simplified Drake passage test case on a small planet (inspired by [Ferreira, Marshall and Rose (2011)](https://doi.org/10.1175/2010JCLI3580.1). Used to investigate western boundary current generated turbulence ([Kevlahan and Poulin 2022](http:doi.org/10.1175/JPO-D-21-0318.1)). 
+
+With dynamic thresholds (`default_thresholds = .false.`) each variable's threshold in layer k is `tol` times its L2 norm in that layer. Below the pycnocline the buoyancy is zero (or nearly so), and the norm of the potential temperature Θ is then round-off, so `tol` times it would refine the grid on round-off. `set_thresholds_case` therefore holds each layer's Θ threshold, per unit of mass, to at least `theta_floor` = 10<sup>-3</sup> times the column's largest: threshold(Θ,k) ≥ `theta_floor` · max<sub>j</sub>(threshold(Θ,j)/‖μ<sub>j</sub>‖) · ‖μ<sub>k</sub>‖. Only nearly unstratified layers reach the floor (in production `drake`, layers 1 and 2: any value between about 10<sup>-6</sup> and 0.09 floors the same layers), so the grid follows the velocity and the stratified layers. The mass thresholds need no floor, and the velocity's threshold is zero only at a start from rest, where the first step's grid is refined on purpose.
 <a id="markdown-header-15-flat-projection-data"></a>
 ### 1.5 flat projection data   
 No longer included. Use the python scripts that process the vtk data files instead (see [Section 4.2](#markdown-header-42-data-analysis-of-vtk-files-using-python-scripts)).
