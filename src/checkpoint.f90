@@ -40,14 +40,16 @@ module checkpoint_mod
   ! Version 5: the domain record adds, after the clock, the remap phase, remap_pending and the size of the step taken
   ! before the save (dt_taken), and after the coarsest-scale solution the live MIN_LEVEL values (the Domain's MIN_LEVEL
   ! patches and its pole nodes at MIN_LEVEL), so a save and its restart change no value. remap_pending means that the
-  ! step's split steps (physics, vertical diffusion, the test case's forcing) and its remap are pending, as time_step
-  ! saves right after the adapt. Versions 2 to 4 (December 2026 development builds) are refused
+  ! step's split steps (physics, vertical diffusion, the test case's forcing) and its remap are pending: builds before the
+  ! reordering of the step saved right after the adapt, before them. This build saves at the end of the step and writes
+  ! it as 0 (nothing pending); it still restarts a checkpoint with 1 (main_mod's restart). Versions 2 to 4 (December 2026
+  ! development builds) are refused
   integer(int64), parameter :: CP_VERSION = 5_int64
   integer(int64), protected :: loaded_version = CP_VERSION
 
-  ! The checkpoint holds the state before its step's split steps and vertical remap (version 5). time_step sets it before writing a checkpoint, as the split steps and the remap change sol
-  ! at every level but not wav_coeff, from which the restart rebuilds the finer levels; the restart takes the pending
-  ! steps and clears it. Version 1 and 2 checkpoints load it as .false.
+  ! The checkpoint holds the state before its step's split steps and vertical remap (version 5, written before the
+  ! reordering of the step). This build never sets it: its checkpoints are taken at the end of the step. Loaded from a
+  ! checkpoint, the restart takes the pending steps and clears it. Version 1 checkpoints load it as .false.
   logical, public :: remap_pending = .false.
 
   ! Absolute byte offset of each global domain within the checkpoint file.

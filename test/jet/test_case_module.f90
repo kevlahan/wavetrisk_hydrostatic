@@ -1496,6 +1496,19 @@ contains
     close (10)
   end subroutine write_zonal_avg
 
+  subroutine nudge_step (h)
+    ! Relaxation to the initial zonal flow as a split step (time_integr_mod's Euler_split_step), with the step's size h:
+    ! main_mod's split_step_case, taken last by time_step's split steps. The zonal means are updated every 10 steps of the
+    ! run (istep_cumul: istep restarts at every checkpoint)
+    use time_integr_mod, only : Euler_split_step
+    implicit none
+    real(dp), intent(in) :: h
+
+    if (modulo (istep_cumul, 10) == 0) call zonal_mean (zonal, y2)
+    call Euler_split_step (sol, wav_coeff, trend_nudge, h)
+  end subroutine nudge_step
+
+
   subroutine trend_nudge (q, dq)
     ! Trend relaxation to mean buoyancy
     implicit none

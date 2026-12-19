@@ -312,7 +312,7 @@ contains
   end subroutine split_step_start
 
 
-  subroutine split_step_end (q, wav)
+  subroutine split_step_end (q, wav, inverse)
     ! Finish a split step, in increment form (wavelet_mod's split_increment and restrict_increment):
     !   1. delta = q* - q^n at the nodes split_col flags (mask >= ADJZONE and the TRSK-only nodes read before the inverse
     !      transform) and the edges they own, zero elsewhere;
@@ -320,13 +320,16 @@ contains
     !      mean) for velocity, so that each coarse value is the restriction of the finer level, as after an RK stage;
     !   3. q = q^n + delta, then WT_after_step (.., level_start-1): wavelets, compression, inverse transform.
     ! The inverse transform then reproduces every computed value the adaptive grid keeps (mask >= ADJZONE), and rebuilds the
-    ! others from the coarser levels, as after an RK stage. q and wav: the same levels as at split_step_start
+    ! others from the coarser levels, as after an RK stage. q and wav: the same levels as at split_step_start.
+    ! inverse = .false.: the forward transform and the compression only, for a split step the adapt follows at once (the
+    ! remap after the dynamics), as WT_after_step's inverse argument
     implicit none
     type(Float_Field), intent(inout), target :: q(:,:), wav(:,:)
+    logical, optional,  intent(in)            :: inverse
 
     call split_increment (q, q_split)
     call restrict_increment (q, q_split, wav)
-    call WT_after_step (q, wav, level_start-1)
+    call WT_after_step (q, wav, level_start-1, inverse)
   end subroutine split_step_end
 
 

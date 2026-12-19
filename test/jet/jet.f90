@@ -140,8 +140,12 @@ program jet
   cp_zonal = cp_idx
   if (tau_nudge > 1e-16_dp .and. resume_init < 0 .and. cp_idx >= 0) call write_zonal_state (cp_idx)
 
-  ! An evolved checkpoint is saved inside time_step, before the nudging: replay that step's nudging
-  if (tau_nudge > 1e-16_dp .and. resume_init >= 0 .and. istep_cumul > 0) call nudge
+  ! The nudging is a split step of time_step's (nudge_step), set here as it needs the zonal means. A checkpoint written
+  ! before the reordering had its step's nudging pending: the restart took the other split steps, take it now
+  if (tau_nudge > 1e-16_dp) then
+     if (pending_replayed) call nudge_step (dt_taken)
+     split_step_case => nudge_step
+  end if
 
   ! Initialize diagnostic variables
   call init_diagnostics
@@ -159,12 +163,9 @@ program jet
      
      call time_step
 
-     if (tau_nudge > 1e-16_dp) then
-        if (cp_idx /= cp_zonal) then ! time_step saved a checkpoint: save the zonal means it needs with it
-           call write_zonal_state (cp_idx)
-           cp_zonal = cp_idx
-        end if
-        call nudge
+     if (tau_nudge > 1e-16_dp .and. cp_idx /= cp_zonal) then ! time_step saved a checkpoint: save its zonal means with it
+        call write_zonal_state (cp_idx)
+        cp_zonal = cp_idx
      end if
 
      call stop_timing
@@ -178,16 +179,6 @@ program jet
   end if
   call finalize
 
-contains
-
-  subroutine nudge
-    ! Relaxation to the initial zonal flow after a time step. The schedule counts all steps of the run (istep_cumul):
-    ! istep restarts at every checkpoint. After a checkpoint, dt is the next step's size: use the step taken
-    implicit none
-
-    if (modulo (istep_cumul, 10) == 0) call zonal_mean (zonal, y2)
-    call euler_split_step (sol, wav_coeff, trend_nudge, dt_taken) ! a split step (time_integr_mod)
-  end subroutine nudge
 end program jet
 
 

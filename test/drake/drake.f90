@@ -162,14 +162,9 @@ program Drake
   ! !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
   if (etopo_bathy .or. etopo_coast) call read_etopo_data
   call assign_functions
+  ! The relaxation to the mean stratification is a split step of time_step's, after the vertical diffusion
+  if (relax) split_step_case => relax_step
   call initialize (run_id)
-  ! An evolved checkpoint is saved inside time_step, before the driver's
-  ! relaxation: replay it with the size of the step taken (dt_taken, from
-  ! the checkpoint). dt no longer holds it: the restart set it to the next
-  ! step's size, and initialize's viscosity initializer then to dt_init.
-  if (relax .and. resume_init >= 0 .and. istep_cumul > 0) then
-     call euler_split_step (sol, wav_coeff, trend_relax, dt_taken) ! a split step (time_integr_mod)
-  end if
   call print_test_case_parameters
   
   ! !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
@@ -181,7 +176,6 @@ program Drake
   do while (time < time_end)
      call start_timing
      call time_step
-     if (relax) call euler_split_step (sol, wav_coeff, trend_relax, dt_taken) ! a split step; dt_taken: after a cp, dt is next
      call stop_timing
       
      call print_log
