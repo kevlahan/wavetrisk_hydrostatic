@@ -2,7 +2,8 @@
 module remap_mod
   
   use kind_mod,   only : dp
-  use shared_mod, only : ADJZONE, EDGE, N_BDRY, NONE, S_MASS, S_TEMP, S_VELO, RT, DG, UP, &
+  use wavelet_mod, only : split_col ! the split steps' columns
+  use shared_mod, only : TRSK, EDGE, N_BDRY, NONE, S_MASS, S_TEMP, S_VELO, RT, DG, UP, &
        a_vert, b_vert, compressible, grav_accel, p_top, ref_density, remap_type, sigma_z, tke_closure, z_null, zlevels
   
   use arch_mod,        only : abort_run, rank
@@ -128,7 +129,7 @@ contains
     id   = idx (i, j, offs, dims)
     id_i = id + 1
 
-    if (dom%mask_n%elts(id_i) >= ADJZONE) then
+    if (split_col (dom, i, j, offs, dims)) then ! where the dynamics computes trends (a split step)
        id_r(RT+1) = idx (i+1, j,   offs, dims) + 1
        id_r(DG+1) = idx (i+1, j+1, offs, dims) + 1
        id_r(UP+1) = idx (i,   j+1, offs, dims) + 1
@@ -203,7 +204,7 @@ contains
     id   = idx (i, j, offs, dims)
     id_i = id + 1
 
-    if (dom%mask_n%elts(id_i) >= ADJZONE) then
+    if (split_col (dom, i, j, offs, dims)) then ! where the dynamics computes trends (a split step)
        id_r(RT+1) = idx (i+1, j,   offs, dims) + 1
        id_r(DG+1) = idx (i+1, j+1, offs, dims) + 1
        id_r(UP+1) = idx (i,   j+1, offs, dims) + 1

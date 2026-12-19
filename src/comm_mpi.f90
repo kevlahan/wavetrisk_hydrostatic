@@ -62,6 +62,15 @@
 !    next, whose update_bdry (f, NONE) writes those slots before anything reads them (its velocity restriction on a
 !    final stage reads interior child nodes only). Until that exchange they hold their previous values; the RK update
 !    marks the field stale as usual (rule 2). Slots on a send list (the owner's pole slot) and unfed slots are updated.
+!    Euler_split_step (time_integr) is the one other caller: split_step_end runs next, and the exchanges of its
+!    restriction (rule 9) come before anything reads those slots. A fed halo slot keeps q^n, so its increment is zero.
+! 9. Split steps. A step that changes the solution outside the RK stages (Simple physics, vertical diffusion and the
+!    TKE step, the vertical remap, an Euler step with a pointwise trend: drake relaxation, jet nudging, Held-Suarez)
+!    updates each level's columns on their own, between split_step_start and split_step_end (adapt_mod), or
+!    split_scalar_start and split_scalar_end for tke. split_step_end forms the increment (zero where the step did not
+!    compute), restricts it from level_end down (restrict_increment: tags 1001 and 1002 per level for the scalars,
+!    1003 and 1004 for tke; velocity reads interior child edges only), then runs WT_after_step (.., level_start-1).
+!    No split step ends with a bare transform. q^n is kept in adapt_mod's q_split (tke_split), which keeps its own halos.
 
 module comm_mpi_mod
 

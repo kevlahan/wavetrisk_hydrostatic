@@ -4,7 +4,7 @@ module time_integr_mod
   use domain_mod, only : first_step_node
   use shared_mod, only : N_VARIABLE, NONE, POSIT, S_TEMP, eps, level_start, theta2, zlevels, zmax
   
-  use adapt_mod,         only : WT_after_step
+  use adapt_mod,         only : split_step_end, split_step_start, WT_after_step
   use barotropic_2d_mod, only : barotropic_correction, eta_update, flux_divergence, scalar_star, u_star, u_update
   use comm_mpi_mod,      only : Halo_Free_Runs, get_halo_free_runs, update_bdry
   use dyn_arrays,        only : extend, init
@@ -16,7 +16,7 @@ module time_integr_mod
   private
   public :: dt_step, dt_step_split
   public :: init_RK_mem
-  public :: Euler, Euler_split, RK2_split, RK3, RK3_split, RK33_opt, RK34_opt, RK4, RK45_opt, RK4_split
+  public :: Euler, Euler_split, Euler_split_step, RK2_split, RK3, RK3_split, RK33_opt, RK34_opt, RK4, RK45_opt, RK4_split
   public :: q1, q2, q3, q4, dq1
   
   type(Float_Field), allocatable :: q1(:,:), q2(:,:), q3(:,:), q4(:,:), dq1(:,:)
@@ -33,7 +33,9 @@ module time_integr_mod
   
   abstract interface
      
-     subroutine dt_integrator (q, wav, routine, h)
+     ! inverse = .false.: the last transform is forward only (WT_after_step's inverse argument), for a caller that adapts
+     ! the grid next (main_mod's time_step); absent: the full transform
+     subroutine dt_integrator (q, wav, routine, h, inverse)
        use kind_mod,   only : dp
        use domain_mod, only : Float_Field
        use shared_mod, only : N_VARIABLE, zlevels
@@ -44,12 +46,14 @@ module time_integr_mod
        type(Float_Field), intent(inout) :: q(1:N_VARIABLE,1:zlevels)
        type(Float_Field), intent(inout) :: wav(1:N_VARIABLE,1:zlevels)
        procedure (trend_sub)            :: routine
+       logical, optional, intent(in)    :: inverse
      end subroutine dt_integrator
 
-     subroutine dt_integrator_split (h)
+     subroutine dt_integrator_split (h, inverse)
        use kind_mod, only : dp
        implicit none
-       real(dp), intent(in) :: h 
+       real(dp),          intent(in) :: h 
+       logical, optional, intent(in) :: inverse
      end subroutine dt_integrator_split
      
   end interface
@@ -61,7 +65,7 @@ module time_integr_mod
 contains
 
   
-  subroutine Euler (q, wav, routine, h)
+  subroutine Euler (q, wav, routine, h, inverse)
     ! Euler time step
     ! Stable for CFL<1, first order
     
@@ -71,14 +75,32 @@ contains
     type(Float_Field), intent(inout) :: q(1:N_VARIABLE,1:zlevels)
     type(Float_Field), intent(inout) :: wav(1:N_VARIABLE,1:zlevels)
     procedure (trend_sub)            :: routine
+    logical, optional, intent(in)    :: inverse
 
     call routine (q, trend)
     call RK_sub_step (q, trend, h, q)
-    call WT_after_step (q, wav, level_start-1)
+    call WT_after_step (q, wav, level_start-1, inverse)
   end subroutine Euler
-  
 
-  subroutine RK3 (q, wav, routine, h)
+
+  subroutine Euler_split_step (q, wav, routine, h)
+    ! A pointwise forcing (Held-Suarez, drake's relaxation, jet's nudging) as a split step: an Euler step of trend routine,
+    ! whose increments are restricted and transformed (adapt_mod's split_step_end). The trend may be computed at every node
+    ! and edge: only the nodes split_col (wavelet_mod) flags, and the edges they own, are kept
+    implicit none
+    real(dp),          intent(in)    :: h
+    type(Float_Field), intent(inout) :: q(1:N_VARIABLE,1:zlevels)
+    type(Float_Field), intent(inout) :: wav(1:N_VARIABLE,1:zlevels)
+    procedure (trend_sub)            :: routine
+
+    call split_step_start (q)
+    call routine (q, trend)
+    call RK_sub_step (q, trend, h, q)
+    call split_step_end (q, wav)
+  end subroutine Euler_split_step
+
+
+  subroutine RK3 (q, wav, routine, h, inverse)
     ! Optimal third order, three stage strong stability preserving Runge-Kutta method
     ! Stable for hyperbolic equations for CFL<2
     ! Does not require extra solution variables.
@@ -89,6 +111,7 @@ contains
     type(Float_Field), intent(inout) :: q(1:N_VARIABLE,1:zlevels)
     type(Float_Field), intent(inout) :: wav(1:N_VARIABLE,1:zlevels)
     procedure (trend_sub)            :: routine
+    logical, optional, intent(in)    :: inverse
 
     call manage_q1_mem
 
@@ -102,11 +125,11 @@ contains
 
     call routine (q1, trend) 
     call RK_sub_step (q, trend, h, q)
-    call WT_after_step (q, wav, level_start-1)
+    call WT_after_step (q, wav, level_start-1, inverse)
   end subroutine RK3
   
   
-  subroutine RK4 (q, wav, routine, h)
+  subroutine RK4 (q, wav, routine, h, inverse)
     ! Low storage four stage second order accurate Runge-Kutta scheme used in Dubos et al (2015) Geosci. Model Dev., 8, 3131–3150, 2015.
     ! Fourth order accurate for linear equations, stable for CFL <= 2*sqrt(2) ~ 2.83.
     ! Does not require extra solution variables.
@@ -117,6 +140,7 @@ contains
     type(Float_Field), intent(inout) :: q(1:N_VARIABLE,1:zlevels)
     type(Float_Field), intent(inout) :: wav(1:N_VARIABLE,1:zlevels)
     procedure (trend_sub)            :: routine
+    logical, optional, intent(in)    :: inverse
 
     call manage_q1_mem
 
@@ -134,11 +158,11 @@ contains
 
     call routine (q1, trend) 
     call RK_sub_step (q, trend, h, q)
-    call WT_after_step (q, wav, level_start-1)
+    call WT_after_step (q, wav, level_start-1, inverse)
   end subroutine RK4
   
 
-  subroutine RK33_opt (q, wav, routine, h)
+  subroutine RK33_opt (q, wav, routine, h, inverse)
     ! Optimal third order, three stage strong stability preserving Runge-Kutta method
     ! Stable for hyperbolic equations for CFL<2
     ! Spiteri and Ruuth (SIAM J. Numer. Anal., 40(2): 469-491, 2002) Appendix A.1
@@ -149,6 +173,7 @@ contains
     type(Float_Field), intent(inout) :: q(1:N_VARIABLE,1:zlevels)
     type(Float_Field), intent(inout) :: wav(1:N_VARIABLE,1:zlevels)
     procedure (trend_sub)            :: routine
+    logical, optional, intent(in)    :: inverse
 
     call manage_RK_mem
 
@@ -162,11 +187,11 @@ contains
 
     call routine (q2, trend)
     call RK_sub_step2 (q, q2, trend, [ 1.0_dp/3, 2.0_dp/3 ], h * 2.0_dp/3, q)
-    call WT_after_step (q, wav, level_start-1)
+    call WT_after_step (q, wav, level_start-1, inverse)
   end subroutine RK33_opt
   
 
-  subroutine RK34_opt (q, wav, routine, h)
+  subroutine RK34_opt (q, wav, routine, h, inverse)
     ! Optimal third order, four stage strong stability preserving Runge-Kutta method
     ! Stable for hyperbolic equations for CFL<2.65
     ! Spiteri and Ruuth (SIAM J. Numer. Anal., 40(2): 469-491, 2002) Appendix A.1
@@ -177,6 +202,7 @@ contains
     type(Float_Field), intent(inout) :: q(1:N_VARIABLE,1:zlevels)
     type(Float_Field), intent(inout) :: wav(1:N_VARIABLE,1:zlevels)
     procedure (trend_sub)            :: routine
+    logical, optional, intent(in)    :: inverse
 
     call manage_RK_mem
 
@@ -194,11 +220,11 @@ contains
 
     call routine (q3, trend) 
     call RK_sub_step (q3, trend, h/2, q)
-    call WT_after_step (q, wav, level_start-1)
+    call WT_after_step (q, wav, level_start-1, inverse)
   end subroutine RK34_opt
   
 
-  subroutine RK45_opt (q, wav, routine, h)
+  subroutine RK45_opt (q, wav, routine, h, inverse)
     ! Optimal fourth order, five stage strong stability preserving Runge-Kutta method stable with optimal maximum CFL coefficient of 2
     ! Spiteri and Ruuth (SIAM J. Numer. Anal., 40(2): 469-491, 2002) Appendix A.1
     
@@ -208,6 +234,7 @@ contains
     type(Float_Field), intent(inout) :: q(1:N_VARIABLE,1:zlevels)
     type(Float_Field), intent(inout) :: wav(1:N_VARIABLE,1:zlevels)
     procedure (trend_sub)            :: routine
+    logical, optional, intent(in)    :: inverse
 
     real(dp), dimension(5,5) :: alpha, beta
 
@@ -245,7 +272,7 @@ contains
 
     call routine (q4, dq1)
     call RK_sub_step4 (q, q2, q3, q4, trend, dq1, [alpha(1,5), alpha(3:5,5)], h * beta(4:5,5), q)
-    call WT_after_step (q, wav, level_start-1)
+    call WT_after_step (q, wav, level_start-1, inverse)
   end subroutine RK45_opt
   
 
@@ -454,7 +481,7 @@ contains
   end subroutine manage_RK_mem
   
 
-  subroutine RK4_split (h)
+  subroutine RK4_split (h, inverse)
     ! Low storage four stage Runge-Kutta scheme used in Dubos et al (2015) Geosci. Model Dev., 8, 3131–3150, 2015.
     ! Fourth order accurate for linear equations, second order accurate for nonlinear equations.
     ! Stable for CFL <= 2*sqrt(2) ~ 2.83.
@@ -465,6 +492,7 @@ contains
     implicit none
     
     real(dp), intent(in)  :: h
+    logical, optional, intent(in) :: inverse
     
     call manage_q1_mem
 
@@ -477,11 +505,11 @@ contains
     call RK_split (h/3, q1,  q1)
     call RK_split (h/2, q1,  q1)
     call RK_split (h,   q1, sol)
-    call free_surface_update 
+    call free_surface_update (inverse)
   end subroutine RK4_split
   
   
-  subroutine RK3_split (h)
+  subroutine RK3_split (h, inverse)
     ! Low storage three stage Runge-Kutta from Kinnmark and Gray (Math Computers Simul 26 1984, 181-188)
     ! Third order accurate for linear equations, second order accurate for nonlinear equations.
     ! Stable for CFL <= sqrt(3) ~ 1.7321.
@@ -492,6 +520,7 @@ contains
     implicit none
     
     real(dp), intent(in)  :: h
+    logical, optional, intent(in) :: inverse
     
     call manage_q1_mem
 
@@ -503,11 +532,11 @@ contains
     call RK_split (h/3, sol,q1)
     call RK_split (h/2, q1, q1)
     call RK_split (h,   q1, sol)
-    call free_surface_update 
+    call free_surface_update (inverse)
   end subroutine RK3_split
   
 
-  subroutine RK2_split (h)
+  subroutine RK2_split (h, inverse)
     ! Low storage two stage Runge-Kutta from Kinnmark and Gray (Math Computers Simul 26 1984, 181-188)
     ! Second order accurate.
     ! Stable for CFL <= sqrt(3) ~ 1.7321.
@@ -518,6 +547,7 @@ contains
     implicit none
     
     real(dp), intent(in)  :: h
+    logical, optional, intent(in) :: inverse
     
     call manage_q1_mem
 
@@ -528,17 +558,18 @@ contains
 
     call RK_split (h/2, sol, q1)
     call RK_split (h,   q1, sol)
-    call free_surface_update 
+    call free_surface_update (inverse)
   end subroutine RK2_split
   
 
-  subroutine Euler_split (h)
+  subroutine Euler_split (h, inverse)
     ! Euler time step for barotropic mode splitting
     ! Stable for CFL<1, first order
     
     implicit none
     
     real(dp), intent(in) :: h
+    logical, optional, intent(in) :: inverse
 
     call update_bdry (sol(:,1:zlevels+1), NONE, 971)
 
@@ -546,7 +577,7 @@ contains
     if (abs (theta2 - 1.0_dp) > eps(1.0_dp)) call flux_divergence (sol, trend(S_TEMP,zlevels+1))
 
     call RK_split (h, sol, sol)
-    call free_surface_update
+    call free_surface_update (inverse)
   end subroutine Euler_split
   
 
@@ -574,10 +605,14 @@ contains
   end subroutine RK_split
   
 
-  subroutine free_surface_update
-    ! Backwards Euler implicit calculation of new free surface and correction of velocity and scalars
+  subroutine free_surface_update (inverse)
+    ! Backwards Euler implicit calculation of new free surface and correction of velocity and scalars.
+    ! Not a split step: each level computes its own values (F2) and WT_after_step (sol, wav_coeff, level_start-1) keeps the
+    ! coarse ones, which conserves mass to round-off. The increment form of a split step drifted mass. The proper fix is a
+    ! flux form restricted across levels as the dynamics' fluxes are (F3), a later change
     
     implicit none
+    logical, optional, intent(in) :: inverse ! as dt_integrator_split's: the last transform's inverse
 
     ! Backwards Euler step for new free surface, updates sol(S_MASS,zlevels+1)
     call eta_update
@@ -587,7 +622,7 @@ contains
     call u_update
 
     ! Inverse wavelet transform of solution onto adaptive grid
-    call WT_after_step (sol, wav_coeff, level_start-1)
+    call WT_after_step (sol, wav_coeff, level_start-1, inverse)
   end subroutine free_surface_update
 
   

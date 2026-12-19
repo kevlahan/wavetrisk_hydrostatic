@@ -14,20 +14,22 @@ module adapt_mod
 
 
   use domain_mod,  only :  Domain, Float_Field, grid, idx, scalar, sol, velo, &
-       wav_coeff, wc_s, wc_u
+       wav_coeff, wc_s, wc_u, wav_tke
 
   use mask_mod,    only : complete_masks, init_masks_zero, mask_active, mask_adj_finer_scale, mask_adj_same_scale, &
        mask_restrict_same_scale, mask_second_neighbours
 
   use wavelet_mod, only : compute_scalar_wavelets, compute_velo_wavelets, compute_velo_wavelets_penta, zero_penta_corners, &
        inverse_scalar_transform, inverse_velo_transform, inverse_wavelet_transform, restrict_velo, &
-       root_scalar_wavelets, root_velo_wavelets, prepare_root_corner_velo
+       root_scalar_wavelets, root_velo_wavelets, prepare_root_corner_velo, restrict_increment, split_increment, &
+       split_interp_init
 
   implicit none
 
   private
   public :: adapt, compress_wavelets_scalar, fill_up_grid_and_IWT
-  public :: WT_after_scalar, WT_after_step, WT_after_velo 
+  public :: WT_after_scalar, WT_after_step, WT_after_velo
+  public :: split_step_start, split_step_end, split_scalar_start, split_scalar_end
   
   interface compress_wavelets_scalar
      procedure :: compress_wavelets_scalar_0, compress_wavelets_scalar_1
@@ -36,6 +38,16 @@ module adapt_mod
   interface WT_after_scalar
      procedure :: WT_after_scalar_0, WT_after_scalar_1
   end interface WT_after_scalar
+
+  ! The state before a split step (split_step_start), then its increment (split_step_end); tke likewise
+  ! q^n of the current split step (split_step_start) and the TKE closure's tke^n (split_scalar_start). Kept allocated between
+  ! split steps (keep_copy reuses their storage while the grid's sizes do not change)
+  type(Float_Field), allocatable, target :: q_split(:,:), tke_split(:)
+
+  ! The TKE closure's tke at the finer levels is stale: its last split step (split_scalar_end) left the inverse transform
+  ! to the next reader of tke (split_scalar_start) or to the next adapt (main_mod's adapt_grid), whichever comes first.
+  ! Both rebuild tke from the same coarse values and wavelets, so deferring changes no value
+  logical, public :: tke_inv_pending = .false.
 
   
 contains
@@ -228,16 +240,21 @@ contains
   end subroutine compress_vector
 
   
-  subroutine WT_after_step (scaling, wavelet, l_start0)
+  subroutine WT_after_step (scaling, wavelet, l_start0, inverse)
     ! Compute wavelets and interpolate solution onto adaptive grid (including ZERO mask cells)
+    ! inverse = .false.: the forward transform and the compression only. The dynamics' last call takes it, as main_mod's
+    ! adapt_grid follows at once: the adapt reads these wavelets (and its thresholds the values in scaling before the
+    ! inverse transform), then its own inverse transform rebuilds the finer levels from the same coarse values and wavelets
     
     implicit none
     
     type(Float_Field), target,   intent(inout) :: scaling(:,:), wavelet(:,:)
     integer,           optional, intent(in)    :: l_start0
+    logical,           optional, intent(in)    :: inverse
 
     integer :: d, k, l, l_start, v
     logical :: root_details
+
 
     call zero_float (wavelet)
 
@@ -302,10 +319,170 @@ contains
        end do
     end do
     call compress_wavelets (wavelet)
+    if (present (inverse)) then
+       if (.not. inverse) return
+    end if
     call inverse_wavelet_transform (wavelet, scaling)
   end subroutine WT_after_step
 
+
   
+  subroutine split_step_start (q)
+    ! Start a split step: every change of the solution outside the RK stages (Simple physics and its soil, ocean vertical
+    ! diffusion and the TKE step, the vertical remap, a pointwise Euler forcing). Keeps q^n and sets the column flags
+    ! (wavelet_mod's split_col). The step itself then changes q, at least at every flagged node and the edges it owns;
+    ! split_step_end finishes it
+    implicit none
+    type(Float_Field), intent(in) :: q(:,:)
+
+    call split_interp_init ! split_col's flags on the current masks
+    call keep_copy_2 (q_split, q)
+  end subroutine split_step_start
+
+
+  subroutine split_step_end (q, wav)
+    ! Finish a split step, in increment form (wavelet_mod's split_increment and restrict_increment):
+    !   1. delta = q* - q^n at the nodes split_col flags (mask >= ADJZONE and the TRSK-only nodes read before the inverse
+    !      transform) and the edges they own, zero elsewhere;
+    !   2. delta restricted from level_end down to level_start-1: R_p (subsample and lift) for every node field, R_u (half-edge
+    !      mean) for velocity, so that each coarse value is the restriction of the finer level, as after an RK stage;
+    !   3. q = q^n + delta, then WT_after_step (.., level_start-1): wavelets, compression, inverse transform.
+    ! The inverse transform then reproduces every computed value the adaptive grid keeps (mask >= ADJZONE), and rebuilds the
+    ! others from the coarser levels, as after an RK stage. q and wav: the same levels as at split_step_start
+    implicit none
+    type(Float_Field), intent(inout), target :: q(:,:), wav(:,:)
+
+    call split_increment (q, q_split)
+    call restrict_increment (q, q_split, wav)
+    call WT_after_step (q, wav, level_start-1)
+  end subroutine split_step_end
+
+
+  subroutine keep_copy_2 (dst, src)
+    ! dst = src, in dst's own storage when it has src's shape and sizes (no reallocation), else by intrinsic assignment
+    implicit none
+    type(Float_Field), allocatable, intent(inout) :: dst(:,:)
+    type(Float_Field),              intent(in)    :: src(:,:)
+    integer :: k, v
+
+    if (.not. same_sizes_2 (dst, src)) then
+       dst = src
+       return
+    end if
+    do k = 1, size (src,2)
+       do v = 1, size (src,1)
+          call copy_field (dst(v,k), src(v,k))
+       end do
+    end do
+  end subroutine keep_copy_2
+
+
+  subroutine keep_copy_1 (dst, src)
+    ! keep_copy_2 for a field list (the TKE closure's tke)
+    implicit none
+    type(Float_Field), allocatable, intent(inout) :: dst(:)
+    type(Float_Field),              intent(in)    :: src(:)
+    integer :: k
+    logical :: same
+
+    same = allocated (dst)
+    if (same) same = size (dst) == size (src)
+    if (same) then
+       do k = 1, size (src)
+          same = same_field (dst(k), src(k))
+          if (.not. same) exit
+       end do
+    end if
+    if (.not. same) then
+       dst = src
+       return
+    end if
+    do k = 1, size (src)
+       call copy_field (dst(k), src(k))
+    end do
+  end subroutine keep_copy_1
+
+
+  logical function same_sizes_2 (dst, src)
+    implicit none
+    type(Float_Field), allocatable, intent(in) :: dst(:,:)
+    type(Float_Field),              intent(in) :: src(:,:)
+    integer :: k, v
+
+    same_sizes_2 = allocated (dst)
+    if (.not. same_sizes_2) return
+    same_sizes_2 = all (shape (dst) == shape (src))
+    do k = 1, size (src,2)
+       do v = 1, size (src,1)
+          if (.not. same_sizes_2) return
+          same_sizes_2 = same_field (dst(v,k), src(v,k))
+       end do
+    end do
+  end function same_sizes_2
+
+
+  logical function same_field (a, b)
+    ! a and b have allocated data of the same sizes
+    implicit none
+    type(Float_Field), intent(in) :: a, b
+    integer :: d
+
+    same_field = allocated (a%data) .and. allocated (b%data)
+    if (.not. same_field) return
+    same_field = size (a%data) == size (b%data)
+    do d = 1, size (b%data)
+       if (.not. same_field) return
+       same_field = allocated (a%data(d)%elts) .and. allocated (b%data(d)%elts)
+       if (same_field) same_field = size (a%data(d)%elts) == size (b%data(d)%elts)
+    end do
+  end function same_field
+
+
+  subroutine copy_field (dst, src)
+    ! dst = src for fields of the same sizes (same_field), every component, without reallocation
+    implicit none
+    type(Float_Field), intent(inout) :: dst
+    type(Float_Field), intent(in)    :: src
+    integer :: d
+
+    dst%pos           = src%pos
+    dst%bdry_tag      = src%bdry_tag
+    dst%bdry_uptodate = src%bdry_uptodate
+    dst%bdry_epoch    = src%bdry_epoch
+    do d = 1, size (src%data)
+       dst%data(d)%length  = src%data(d)%length
+       dst%data(d)%elts(:) = src%data(d)%elts(:)
+    end do
+  end subroutine copy_field
+
+
+  subroutine split_scalar_start (q)
+    ! split_step_start for a node field of its own (the TKE closure's tke)
+    implicit none
+    type(Float_Field), intent(inout), target :: q(:)
+
+    if (tke_inv_pending) then ! this split step reads tke at every level, so the deferred inverse transform runs first
+       call inverse_scalar_transform (wav_tke, q)
+       tke_inv_pending = .false.
+    end if
+    call keep_copy_1 (tke_split, q)
+  end subroutine split_scalar_start
+
+
+  subroutine split_scalar_end (q, wav)
+    ! split_step_end for a node field of its own (the TKE closure's tke). Its inverse transform starts at level_start, so its
+    ! wavelets are needed from level_start+1 on: WT_after_scalar's default. The inverse transform waits for the next reader
+    ! of tke (split_scalar_start) or is left to the next adapt (tke_inv_pending)
+    implicit none
+    type(Float_Field), intent(inout), target :: q(:), wav(:)
+
+    call split_increment (q, tke_split)
+    call restrict_increment (q, tke_split, wav)
+    call WT_after_scalar (q, wav, inverse = .false.)
+    tke_inv_pending = .true.
+  end subroutine split_scalar_end
+
+
   subroutine WT_after_scalar_0 (scaling, wavelet, l_start0)
     ! Compute wavelets and interpolate solution onto adaptive grid (including ZERO mask cells)
     
@@ -340,13 +517,14 @@ contains
   end subroutine WT_after_scalar_0
 
   
-  subroutine WT_after_scalar_1 (scaling, wavelet, l_start0)
+  subroutine WT_after_scalar_1 (scaling, wavelet, l_start0, inverse)
     ! Compute wavelets and interpolate solution onto adaptive grid (including ZERO mask cells)
     
     implicit none
 
     type(Float_Field), target,   intent(inout) :: scaling(:), wavelet(:)
     integer,           optional, intent(in)    :: l_start0
+    logical,           optional, intent(in)    :: inverse ! .false.: the forward transform and the compression only
     
     integer :: d, k, l, l_start
 
@@ -372,6 +550,9 @@ contains
        end do
     end do
     call compress_wavelets_scalar (wavelet)
+    if (present (inverse)) then
+       if (.not. inverse) return
+    end if
     call inverse_scalar_transform (wavelet, scaling)
   end subroutine WT_after_scalar_1
 

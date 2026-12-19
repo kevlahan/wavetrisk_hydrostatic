@@ -24,8 +24,9 @@ module vert_diffusion_mod
   
   use kind_mod,   only : dp
   use shared_mod, only : MIN_LEVEL_PATCH ! first patch at MIN_LEVEL
+  use wavelet_mod, only : split_col ! the split steps' columns
   use shared_mod, only : Coord, EDGE, METRE, N_BDRY, N_VARIABLE, a_0, c_p, dt, eps, grav_accel, level_start, level_end, &
-       mode_split,ref_density, tke_closure, NONE, S_MASS, S_TEMP, S_VELO,  zlevels, zmax, z_null      
+       mode_split, ref_density, tke_closure, NONE, S_MASS, S_TEMP, S_VELO, zlevels, zmax, z_null
 
   use arch_mod,        only : rank
   use comm_mpi_mod,    only : update_bdry
@@ -129,7 +130,9 @@ contains
     ! Domain boundaries: make the halos current (the dynamics step leaves them stale)
     call update_bdry (sol, NONE, 982)
 
-    ! Compute eddy diffusivity and eddy viscosity at nodes and layer interfaces at all grid points
+    ! Compute eddy diffusivity and eddy viscosity at nodes and layer interfaces at all grid points. Kv and Kt are kept
+    ! from step to step (the TKE equation reads them), so they are computed everywhere; tke itself changes only where a
+    ! split step computes (split_col: split_step_end keeps the increments of those columns)
     do l = level_end, level_start, -1
        call apply_onescale (turbulent_diffusion, l, z_null, 0, 1)
     end do
@@ -360,6 +363,9 @@ contains
     id = idx (i, j, offs, dims) + 1
     d = dom%id + 1
 
+    ! A split step: computed in the columns split_col flags (split_step_end keeps their increments only)
+    if (.not. split_col (dom, i, j, offs, dims)) return
+
     if (mode_split) then
        eta = sol(S_MASS,zlevels+1)%data(d)%elts(id)
     else
@@ -476,6 +482,9 @@ contains
 
     d = dom%id + 1
     id = idx (i, j, offs, dims)
+
+    ! A split step: computed at the edges of the nodes split_col flags (the edges a node owns, as du_source)
+    if (.not. split_col (dom, i, j, offs, dims)) return
 
     ! Layer thicknesses
     do k = 1, zlevels
