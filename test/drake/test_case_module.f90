@@ -979,6 +979,17 @@ contains
   end subroutine load_case
 
   
+  subroutine relax_step (h)
+    ! The relaxation to the mean stratification as a split step (time_integr_mod's Euler_split_step), with the step's size h:
+    ! main_mod's split_step_case, taken by time_step's split steps after the vertical diffusion
+    use time_integr_mod, only : Euler_split_step
+    implicit none
+    real(dp), intent(in) :: h
+
+    call Euler_split_step (sol, wav_coeff, trend_relax, h)
+  end subroutine relax_step
+
+
   subroutine trend_relax (q, dq)
     ! Trend relaxation to mean buoyancy
     implicit none

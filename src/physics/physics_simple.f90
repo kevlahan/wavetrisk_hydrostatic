@@ -47,11 +47,11 @@ contains
 
     phys_dt = h
 
-    ! The sun is placed at the time of the state the physics receives, time + h (the dynamics has advanced the state;
-    ! time is advanced after the physics). This is the reference driver's convention: DYNAMICO calls the physics of
-    ! iteration it after that iteration's dynamics, with time = it * dt
-    nth_day      = real (floor ((time + h) / DAY), kind=dp)
-    day_fraction = (time + h) / DAY - floor ((time + h) / DAY)
+    ! The sun is placed at the time of the state the physics receives: time. The physics starts the step (time_step's
+    ! split steps), on the state the last step ended with, before the dynamics advances it. This is the reference
+    ! driver's convention (DYNAMICO: the physics of iteration it at time it * dt, on the state of that time)
+    nth_day      = real (floor (time / DAY), kind=dp)
+    day_fraction = time / DAY - floor (time / DAY)
     
     call cal_surf_press (sol(1:N_VARIABLE,1:zlevels))
 
