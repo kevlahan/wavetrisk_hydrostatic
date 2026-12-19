@@ -11,7 +11,7 @@ module barotropic_2d_mod
   use diagnostics_mod, only : cal_div
   use domain_ops_mod,  only : apply_onescale, apply_onescale_to_patch, apply_interscale_to_patch3
   use init_mod,        only : elliptic_solver
-  use multi_level_mod, only : cpt_or_restr_flux
+  use multi_level_mod, only : cpt_or_restr_flux, restrict_edge_field
   use ops_mod,         only : step1
   use utils_mod,       only : equals_float_field, interp, phi_node, porous_density, zero_float_field
 
@@ -66,6 +66,9 @@ contains
 
     ! External pressure gradient
     call grad_eta
+    ! Restricted at kept parent edges, as the velocity trend (multi_level_mod's restrict_velocity_trend), so that the coarse
+    ! u_star is the restriction of the fine one
+    call restrict_edge_field (horiz_flux(S_TEMP))
 
     do d = 1, size(grid)
        ibeg = (1+2*(POSIT(S_VELO)-1))*first_step_node (grid(d)) + 1
