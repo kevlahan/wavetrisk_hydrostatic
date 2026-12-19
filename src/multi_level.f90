@@ -9,7 +9,8 @@ module multi_level_mod
 
   use comm_mpi_mod,    only : update_bdry, update_bdry__start, update_bdry__finish
   use diagnostics_mod, only : cal_div, cal_surf_press, integrate_pressure_up, post_vort
-  use domain_ops_mod,  only : apply_interscale_to_patch, apply_interscale_to_patch3, apply_onescale_to_patch, apply_to_penta_d 
+  use domain_ops_mod,  only : apply_interscale_to_patch, apply_interscale_to_patch3, apply_onescale_to_patch, apply_to_penta_d, &
+       apply_interscale_d
   use init_mod,        only : u_source    
   use ops_mod,         only : du_grad, du_source, post_step1, scalar_trend, step1
   use patch_mod,       only : PATCH_SIZE
@@ -26,6 +27,7 @@ module multi_level_mod
 
   private
   public :: cpt_or_restr_flux, trend_ml, cal_divu_ml, free_layer_scratch
+  public :: restrict_edge_field
 
   ! Per-layer storage for the layer-batched RHS
   type(Float_Field), allocatable, target :: layer_flux(:,:), layer_lap(:,:), layer_lapdivu(:), layer_divu(:)
@@ -116,7 +118,68 @@ contains
        if (k < zlevels) call swap_context (k)
     end do
     ! The shared fields keep the top layer's values, as after the per-layer loop.
+    call restrict_velocity_trend (dq)
   end subroutine layered_trend
+
+
+  subroutine restrict_edge_field (f)
+    ! R_u of an edge field, on every parent edge whose child half-edges are kept, from level_end-1 down (as
+    ! restrict_velocity_trend). barotropic_2d's u_star takes it for the explicit free-surface gradient of the RK stages, so
+    ! that the coarse velocity update is the restriction of the fine one
+    type(Float_Field), target, intent(inout) :: f
+    integer :: d, l
+    do l = level_end-1, level_start, -1
+       do d = 1, size (grid)
+          dvelo => f%data(d)%elts
+          call apply_interscale_d (du_restr, grid(d), l, z_null, 0, 0)
+          nullify (dvelo)
+       end do
+    end do
+    f%bdry_uptodate = .false.
+  end subroutine restrict_edge_field
+
+
+  subroutine restrict_velocity_trend (dq)
+    ! The complete velocity trend (source and gradient terms, theta_e grad(Exner) included) on every parent edge whose child
+    ! half-edges are kept (the gate of u_source_cpt_restr) is replaced by R_u of the fine trend, the mean of its two
+    ! half-edges, from level_end-1 down. The coarse velocity update of each RK stage is then the restriction of the fine
+    ! one, as for the scalars (whose flux divergence is restricted): coarse = restricted fine after every stage
+    type(Float_Field), target, intent(inout) :: dq(1:N_VARIABLE,1:zlevels)
+    integer :: d, k, l
+
+    do k = 1, zlevels
+       do l = level_end-1, level_start, -1
+          do d = 1, size (grid)
+             dvelo => dq(S_VELO,k)%data(d)%elts
+             call apply_interscale_d (du_restr, grid(d), l, z_null, 0, 0)
+             nullify (dvelo)
+          end do
+       end do
+       dq(S_VELO,k)%bdry_uptodate = .false.
+    end do
+  end subroutine restrict_velocity_trend
+
+
+  subroutine du_restr (dom, i_par, j_par, i_chd, j_chd, zlev, offs_par, dims_par, offs_chd, dims_chd)
+    ! R_u of an edge field (dvelo) at parent edge (i_par, j_par): the mean of its two child half-edges, where they are kept
+    type(Domain), intent(inout) :: dom
+    integer,      intent(in)    :: i_par, j_par, i_chd, j_chd, zlev
+    integer,      intent(in)    :: offs_par(N_BDRY+1), offs_chd(N_BDRY+1)
+    integer,      intent(in)    :: dims_par(2,N_BDRY+1), dims_chd(2,N_BDRY+1)
+    integer :: id_par, id_chd, idE_chd, idNE_chd, idN_chd
+
+    id_par   = idx (i_par,   j_par,   offs_par, dims_par)
+    id_chd   = idx (i_chd,   j_chd,   offs_chd, dims_chd)
+    idE_chd  = idx (i_chd+1, j_chd,   offs_chd, dims_chd)
+    idNE_chd = idx (i_chd+1, j_chd+1, offs_chd, dims_chd)
+    idN_chd  = idx (i_chd,   j_chd+1, offs_chd, dims_chd)
+    if (dom%mask_e%elts(EDGE*id_chd+RT+1) >= ADJZONE) &
+         dvelo(EDGE*id_par+RT+1) = 0.5_dp * (dvelo(EDGE*id_chd+RT+1) + dvelo(EDGE*idE_chd+RT+1))
+    if (dom%mask_e%elts(EDGE*id_chd+DG+1) >= ADJZONE) &
+         dvelo(EDGE*id_par+DG+1) = 0.5_dp * (dvelo(EDGE*id_chd+DG+1) + dvelo(EDGE*idNE_chd+DG+1))
+    if (dom%mask_e%elts(EDGE*id_chd+UP+1) >= ADJZONE) &
+         dvelo(EDGE*id_par+UP+1) = 0.5_dp * (dvelo(EDGE*id_chd+UP+1) + dvelo(EDGE*idN_chd+UP+1))
+  end subroutine du_restr
 
   subroutine publish_all_layers (l)
     ! Scalar fluxes and, for the second-order vector Laplacian, rot(vorticity) of all layers in
