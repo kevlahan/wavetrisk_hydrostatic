@@ -79,6 +79,8 @@ Steps are faster, mostly from fewer boundary exchanges and global reductions. Fo
 
 The regrid makes long runs between saves much faster. At 160 tasks on three 64-core Zen 3 nodes, over steps 21-300 (the last 50 steps in brackets): the `climate` benchmark (J5-J7, Simple Physics, restarted from a 2.6 checkpoint) runs 22% (32%) faster per step at tolerance 0.025 and 25% (38%) at 0.05; `drake` J6-J8 with the TKE closure 29% (50%) faster without the potential-temperature floor, and with it 64% (61%) faster than with the floor alone. Against 2.6 the benchmark is 18-20% (29-38%) faster per step, and `drake` with the floor 3.2 times faster.
 
+Two exact fixed-cost changes take another 2-3.6% off a step, with results identical bit for bit: the grid index function `idx` handles a patch's own nodes in a short form the compiler inlines (it was a nine-way branch, never inlined, called 1 to 14 times per node), and the refinement test scans a child's box of parent nodes only for a child that does not yet exist and only when a patch the box reaches holds a mark. At 160 tasks on three Zen 3 nodes the `climate` benchmark at tolerance 0.025 is 2.0-3.0% faster per step and `drake` J6-J8 with the TKE closure 3.5-3.6% faster.
+
 ### Compatibility
 
 - Results differ from earlier 2.6 builds and from 2.5; compare only runs made with the same build.
