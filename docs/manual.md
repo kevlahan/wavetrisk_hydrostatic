@@ -62,6 +62,11 @@ Split steps ([Section 7.13](#markdown-header-713-split-steps)). Results change f
 - With `mode_split`, the velocity update of the free-surface step takes the restricted free-surface gradient, so the coarse velocity is the restriction of the fine one after it too.
 
 `drake`'s dynamic potential-temperature thresholds have a floor ([Section 1.4](#markdown-header-14-drake)): nearly unstratified layers no longer refine the grid on the round-off of their norm. Production `drake` (J6–J8) has 1.2–8 times fewer degrees of freedom with the TKE closure and 11–13 times fewer without, and its results change.
+
+Regrid ([Section 3.2](#markdown-header-32-checkpointing-and-restarting)). Results are unchanged; steps are faster:
+
+- The grid is rebuilt in memory during a run whenever the patches it stores have grown well beyond those the adapt needs, which frees the others. Until now they were freed only when a checkpoint was saved, and a step costs what the busiest task stores.
+- The Domains are distributed over the tasks by the size of their stored data, not by their number of active nodes, at each checkpoint and each regrid.
 ##### WAVETRISK 2.5
 The adaptive checkpoint implementation was significantly revised to improve scalability, robustness, and storage efficiency.
 
@@ -246,7 +251,7 @@ The standard compiler is `gfortran`.
 
 <a id="markdown-header-21-load-balancing"></a>
 ### 2.1 Load balancing   
-WAVETRISK automatically rebalances the computational load statically at each checkpoint using a simple next fit algorithm.   
+WAVETRISK automatically rebalances the computational load statically at each checkpoint and each regrid ([Section 3.2](#markdown-header-32-checkpointing-and-restarting)) using a simple next fit algorithm. A Domain's weight is the size of its stored data (its record in the checkpoint directory), which follows the patches it stores: every loop of a step runs over them, active or not. Before December 2026 the weight was the number of active nodes. The Domains cannot be split, so with few Domains per task the balance stays coarse: with as many tasks as Domains, or more, each task holds one Domain (or none).
 
 <a id="markdown-header-22-optimization"></a>
 ### 2.2 Optimization  
@@ -365,10 +370,14 @@ Version 5 has the layout of version 4. A checkpoint written during a run now hol
 A restart keeps the time counter `itime` saved in the checkpoint unless `time_end` has changed; recomputing it from the time was off by up to several hundred ticks once the counter passed 2<sup>53</sup>. The step number in the step lines is not affected. The adaptive thresholds of layers outside `1:zlevels` (soil layers, a free surface layer) are saved as 0; they are not used. If every Domain load saved in a checkpoint is zero, the restart splits the Domains equally between the tasks, as a fresh start does.
 
 
-When a checkpoint is written during a run, the run is restarted immediately from the saved checkpoint. This allows for parallel load balancing and pruning of the adaptive data structure by deleting inactive patches which both occur only during checkpointing. A run can be restarted from a saved checkpoint.
+When a checkpoint is written during a run, the run is restarted immediately from the saved checkpoint. This allows for parallel load balancing and pruning of the adaptive data structure by deleting inactive patches. A run can be restarted from a saved checkpoint.
 After a save, values at inactive nodes next to pruned patches may differ from those of a run without the save; the solution is unaffected.
 
-Note that patches that do not include significant cells (i.e. cells in the active zone plus the adjacent zone) are deleted from the data structure ONLY when a checkpoint is saved.  Until then these non-significant cells (labelled with mask `ZERO`) are retained.   A checkpoint+restart therefore changes the adaptive data structure.
+Note that patches that do not include significant cells (i.e. cells in the active zone plus the adjacent zone) are deleted from the data structure only when the grid is rebuilt: at a checkpoint or at a regrid (below).  Until then these non-significant cells (labelled with mask `ZERO`) are retained.   A checkpoint+restart therefore changes the adaptive data structure.
+
+**Regrid.** The adapt adds patches as the active region grows or moves, but never removes any, and every loop of a step runs over all stored patches. Between saves the stored grid therefore grows to several times the one the adapt needs (by the end of 300 steps the adaptive J5–J7 `climate` benchmark stores 99% of the uniform J7 grid), and a step costs what the busiest task stores. `main_mod/time_step` therefore rebuilds the grid during a run, at the point of a step where a checkpoint would be saved: `dump_adapt_mpi` serializes the Domains as for a checkpoint but keeps the records in memory, and `restart` reloads them on the new Domain distribution (`checkpoint_mod/load_from_memory`: each task receives its Domains' records from the tasks that held them, by `MPI_Alltoallv`). Nothing is written to disk except a task-local scratch file of the received records, and nothing is compressed or exported. As for a save, the run continues exactly as one that does not regrid: the solution, the grid the adapt chooses and the thresholds are bit for bit those of a run without regrids. Only the inactive patches stored and the Domain distribution differ.
+
+`main_mod/regrid_due` regrids when, since the last regrid, the stored nodes have grown by the factor `regrid_ratio` either over all tasks (the grid grew) or on the busiest task per active node of the grid (the active grid shrank, or moved between tasks), and at the first check of a run before any regrid. It never regrids in the first `regrid_gap` steps after a load (the start of a run, a save or a regrid): this bounds the regrid frequency and avoids the first step after a resume from a checkpoint of version 3 or earlier, whose restart rebuilds the coarsest computed level only to round-off. Both are run parameters in `shared_mod`, which a test case may set: `regrid_ratio = 1.3` and `regrid_gap = 10` by default; `regrid_ratio <= 0` turns the regrid off. Each regrid logs `Regrid at step N: stored nodes before -> after`. A regrid takes 0.1–0.4 s at 160 tasks (a save 10–40 s) and needs, for the time of the reload, memory for up to three copies of the task's serialized Domains.
 
 Even though non-significant patches are deleted, the adaptive grid always ensures the at least the 4 nearest neighbours of significant cells (i.e. cells outside the adjacent zone) are included in each direction. This allows computation of operators that require at most 5 nearest  neighbours. Any such neighbours that are not significant have the mask value `ZERO`. The inverse wavelet transform onto the adaptive grid ensures these `ZERO` cells have correct data (by interpolation). The trend is computed on the `ADJZONE` mask plus the nearest two neighbouring nodes edges, but only cells in the `ADJZONE` are used for grid adaptation.
 

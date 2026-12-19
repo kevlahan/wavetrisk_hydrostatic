@@ -13,7 +13,7 @@ module checkpoint_mod
      min_level, max_level, NORTHWEST, POLE, SOUTHEAST, n_glo_domain, run_id, scalars, threshold, time, vert_diffuse, &
      zmin, zmax, zlevels, NONE, z_null
   
-  use arch_mod,         only : barrier, comm, glo_id, n_process, rank, cp_load, cp_nbytes
+  use arch_mod,         only : barrier, comm, glo_id, n_process, owner, rank, cp_load, cp_nbytes
   use comm_mod,         only : domain_load
   use comm_mpi_mod,     only : update_bdry
   use domain_mod,       only : Domain, Float_Field, grid, idx, is_penta, sol, tke, scalar, wav_coeff, wav_tke, wc_s
@@ -27,7 +27,7 @@ module checkpoint_mod
   implicit none 
 
   private
-  public :: dump_adapt_mpi, load_adapt_mpi, loaded_version, read_checkpoint_directory
+  public :: dump_adapt_mpi, load_adapt_mpi, loaded_version, read_checkpoint_directory, mem_regrid
 
 
   ! Magic number identifying a WAVETRISK checkpoint file.
@@ -56,6 +56,7 @@ module checkpoint_mod
   ! Absolute byte offset of each global domain within the checkpoint file.
   integer(int64), allocatable :: cp_offset(:)
 
+
   ! True if the restart .bin file was temporarily decompressed
   ! from the persistent .bin.zst checkpoint.
   logical :: cp_temporary_bin = .false.
@@ -67,6 +68,14 @@ module checkpoint_mod
   ! in order
   integer(int8), allocatable :: payload(:)
   integer(int64)             :: payload_len = 0_int64
+
+  ! The regrid (main.f90, regrid): dump_adapt_mpi (in_memory) keeps the rank's payload, every rank's payload displacement
+  ! and the Domain owners at the dump; load_adapt_mpi then takes each of its Domains' records from the owner at the dump
+  ! by MPI_Alltoallv (load_from_memory), not from a file. Nothing is written, compressed or exported
+  logical                     :: mem_regrid = .false.
+  integer(int8),  allocatable :: mem_payload(:)
+  integer(int64), allocatable :: mem_disp(:)
+  integer,        allocatable :: mem_owner(:)
 
   interface put
      module procedure put_int, put_int64, put_real, put_reals, put_reals2, put_logicals
@@ -100,7 +109,7 @@ module checkpoint_mod
 contains
 
 
-  subroutine dump_adapt_mpi (id, dt_taken, prepare_load)
+  subroutine dump_adapt_mpi (id, dt_taken, prepare_load, in_memory)
     ! Serialize local domains and stream their buffers to one filesystem writer.
     ! Verify the compressed archive against the directory and the original
     ! rank-local buffers before atomically publishing it on the same filesystem.
@@ -116,6 +125,7 @@ contains
     integer,  intent(in) :: id
     real(dp), intent(in) :: dt_taken ! size of the step taken before the save (0 before the first step)
     logical,  intent(in), optional :: prepare_load
+    logical,  intent(in), optional :: in_memory ! the regrid: keep the records in memory for load_adapt_mpi, no file
 
     integer :: d, k, v
     integer :: fid
@@ -325,6 +335,22 @@ contains
        error stop "dump_adapt_mpi: rank checkpoint buffer too large"
     end if
 
+
+    if (present(in_memory)) then
+       if (in_memory) then ! the regrid: the load takes the records from memory
+          if (allocated(mem_disp)) deallocate(mem_disp)
+          allocate(mem_disp(0:n_process-1))
+          call MPI_Allgather(rank_disp, 1, MPI_INTEGER8, mem_disp, 1, MPI_INTEGER8, comm, ierr)
+          if (ierr /= MPI_SUCCESS) error stop "dump_adapt_mpi: rank_disp allgather failed"
+          mem_owner = owner
+          if (allocated(mem_payload)) deallocate(mem_payload)
+          call move_alloc(payload, mem_payload)
+          loaded_version = CP_VERSION
+          mem_regrid = .true.
+          deallocate(gid_loc, load_loc, off_loc, len_loc)
+          return
+       end if
+    end if
 
     ! ---------------------------------------------------------------
     ! Create shared checkpoint file
@@ -1264,6 +1290,11 @@ contains
     end if
 
 
+    if (mem_regrid) then ! the regrid: the records are in memory
+       call load_from_memory (dt_taken)
+       return
+    end if
+
     ! ---------------------------------------------------------------
     ! Ensure the uncompressed checkpoint exists
     ! ---------------------------------------------------------------
@@ -1376,6 +1407,71 @@ contains
   end subroutine load_adapt_mpi
 
   
+  subroutine load_from_memory (dt_taken)
+    ! The regrid: each rank receives the records of its Domains (new owner map) from their owners
+    ! at the dump, in global Domain order per sender, writes them to a rank-local scratch stream and parses them there,
+    ! as load_adapt_mpi parses the shared file
+    implicit none
+    real(dp), intent(inout) :: dt_taken
+    integer :: gid, q, r, d, fid, ierr
+    integer, allocatable :: scount(:), rcount(:), sdispl(:), rdispl(:)
+    integer(int64) :: off, n
+    integer(int64), allocatable :: domain_pos(:), gpos(:)
+    integer(int8),  allocatable :: sendbuf(:), recvbuf(:)
+
+    allocate (scount(0:n_process-1), rcount(0:n_process-1), sdispl(0:n_process-1), rdispl(0:n_process-1))
+    ! MPI counts are default integers: a rank's records sent and received must each stay below 2 GiB
+    n = 0_int64; off = 0_int64
+    do gid = 0, N_GLO_DOMAIN-1
+       if (mem_owner(gid+1) == rank) n   = n   + cp_nbytes(gid+1)
+       if (owner(gid+1)     == rank) off = off + cp_nbytes(gid+1)
+    end do
+    if (max (n, off) > int (huge (scount), int64)) error stop "load_from_memory: a rank's records exceed 2 GiB"
+    scount = 0; rcount = 0
+    do gid = 0, N_GLO_DOMAIN-1
+       q = mem_owner(gid+1); r = owner(gid+1)
+       if (q == rank) scount(r) = scount(r) + int(cp_nbytes(gid+1))
+       if (r == rank) rcount(q) = rcount(q) + int(cp_nbytes(gid+1))
+    end do
+    sdispl(0) = 0; rdispl(0) = 0
+    do r = 1, n_process-1
+       sdispl(r) = sdispl(r-1) + scount(r-1)
+       rdispl(r) = rdispl(r-1) + rcount(r-1)
+    end do
+    allocate (sendbuf(max(1, sum(scount))), recvbuf(max(1, sum(rcount))), gpos(N_GLO_DOMAIN))
+    ! Sender: per destination, its Domains in global order; receiver: the same order per source
+    scount = 0; rcount = 0
+    do gid = 0, N_GLO_DOMAIN-1
+       q = mem_owner(gid+1); r = owner(gid+1); n = cp_nbytes(gid+1)
+       if (q == rank) then
+          off = cp_offset(gid+1) - CP_DATA_POS - mem_disp(q) ! the record's place in this rank's payload
+          sendbuf(sdispl(r)+scount(r)+1:sdispl(r)+scount(r)+n) = mem_payload(off+1:off+n)
+          scount(r) = scount(r) + int(n)
+       end if
+       if (r == rank) then
+          gpos(gid+1) = int(rdispl(q) + rcount(q), int64) + 1_int64 ! one-based stream position
+          rcount(q) = rcount(q) + int(n)
+       end if
+    end do
+    call MPI_Alltoallv (sendbuf, scount, sdispl, MPI_BYTE, recvbuf, rcount, rdispl, MPI_BYTE, comm, ierr)
+    if (ierr /= MPI_SUCCESS) error stop "load_from_memory: MPI_Alltoallv failed"
+    deallocate (sendbuf, mem_payload, mem_disp, mem_owner)
+
+    open (newunit=fid, status='scratch', form='unformatted', access='stream', action='readwrite')
+    write (fid) recvbuf
+    flush (fid)
+    deallocate (recvbuf)
+    allocate (domain_pos(size(grid)))
+    do d = 1, size(grid)
+       domain_pos(d) = gpos(glo_id(rank+1,d)+1)
+    end do
+    call validate_clocks (fid, domain_pos, dt_taken)
+    call load_domains_stream (fid, domain_pos)
+    close (fid)
+    deallocate (domain_pos, gpos, scount, rcount, sdispl, rdispl)
+    mem_regrid = .false.
+  end subroutine load_from_memory
+
   subroutine validate_clocks(unit,positions,dt_taken)
     integer,intent(in) :: unit
     integer(int64),intent(in) :: positions(:)

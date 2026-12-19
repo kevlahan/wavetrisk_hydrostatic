@@ -61,6 +61,8 @@ This update fixes faults that made results depend on the number of tasks, on sav
 - The adaptive thresholds of layers outside `1:zlevels` (the soil layers of `climate`, the free surface of `drake`) are now saved as 0; they were never used.
 - A restart keeps the saved time counter (`itime`, in ticks of the time step's resolution) unless `time_end` has changed. Recomputing it from the time, as before, was off by up to several hundred ticks once the counter passed 2^53, so long runs then resumed with a slightly different clock. The step number in the step lines does not change.
 - A checkpoint whose saved loads are all zero now restarts with the Domains split equally, as at a fresh start, instead of hanging.
+- Between saves the grid is now rebuilt in memory when the stored patches have grown well beyond those the adaptation needs (the regrid, manual Section 3.2). Like a save, it prunes inactive patches and rebalances the Domains, but writes nothing; results do not change. Until now a run stored every patch the adaptation had ever added, up to the next save.
+- Save, restart and regrid distribute the Domains by the size of their stored data, not by their active nodes and edges: a step's cost follows the patches a task stores.
 - Saving and restarting are faster: each task writes its Domains in one piece, the load reads them straight from the file, and the compression uses `zstd -1` on 4 threads. A restart after a save takes 0.1–0.5 s instead of 0.7–12 s (`climate` J6, 20 tasks). The checkpoint files are the same bytes whatever the number of compression threads.
 
 ### Input and output
@@ -70,10 +72,13 @@ This update fixes faults that made results depend on the number of tasks, on sav
 - A fresh start counts only the model layers when deciding whether the initial refinement can stop. Starts from rest (`drake`, `climate`) still refine to `max_level`.
 - VTK export is much faster (`drake` J7 on 4 tasks: 228 s → 7.2 s).
 - With Simple Physics, error and warning messages of rank 0 go to standard error again; no `fort.0` file appears in the run directory.
+- New run parameters `regrid_ratio` (default 1.3; 0 turns the regrid off) and `regrid_gap` (default 10 steps) in `shared_mod`. Each regrid prints one line, `Regrid at step N: stored nodes X -> Y`.
 
 ### Speed
 
 Steps are faster, mostly from fewer boundary exchanges and global reductions. For example, at 128 tasks fewer exchanges in the masks and wavelet transforms alone make the median `drake` step 18% faster and the `climate` step 4% faster. The exact sums cost about 1% of a `drake` step.
+
+The regrid makes long runs between saves much faster. At 160 tasks on three 64-core Zen 3 nodes, over steps 21-300 (the last 50 steps in brackets): the `climate` benchmark (J5-J7, Simple Physics, restarted from a 2.6 checkpoint) runs 22% (32%) faster per step at tolerance 0.025 and 25% (38%) at 0.05; `drake` J6-J8 with the TKE closure 29% (50%) faster without the potential-temperature floor, and with it 64% (61%) faster than with the floor alone. Against 2.6 the benchmark is 18-20% (29-38%) faster per step, and `drake` with the floor 3.2 times faster.
 
 ### Compatibility
 

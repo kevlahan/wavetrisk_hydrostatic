@@ -113,17 +113,10 @@ contains
              error stop "distribute_grid: wrong size for cp_load"
           end if
 
-          if (ROOT_LEVEL == MIN_LEVEL) then
-             if (.not. allocated(cp_nbytes)) then
-                error stop "distribute_grid: cp_nbytes is not allocated"
-             end if
-             if (size(cp_nbytes) /= N_GLO_DOMAIN) then
-                error stop "distribute_grid: wrong size for cp_nbytes"
-             end if
-             wgt_d = real(cp_nbytes, kind=dp)
-          else
-             wgt_d = real(cp_load, kind=dp) ! integer sums are exact in dp: the same balance as before
-          end if
+          ! A Domain's step work follows the patches it stores, not its active count: weigh it by its stored bytes
+          if (.not. allocated(cp_nbytes)) error stop "distribute_grid: cp_nbytes is not allocated"
+          if (size(cp_nbytes) /= N_GLO_DOMAIN) error stop "distribute_grid: wrong size for cp_nbytes"
+          wgt_d = real(cp_nbytes, kind=dp)
 
           balanced_wgt = &
                sum(wgt_d) / real(n_process, kind=dp)
