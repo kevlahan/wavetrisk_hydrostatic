@@ -375,7 +375,30 @@ contains
   pure function idx (i0, j0, offs, dims) result(id)
     ! Given regular-array coordinates (i0,j0), offset array offs,
     ! and domain dimensions dims, return the corresponding grid index.
+    ! A node of the patch itself (0 <= i0, j0 < PATCH_SIZE) is the common case: PATCH_SIZE is a power of two, so
+    ! ior (i0, j0) has no bit of -PATCH_SIZE set exactly when both lie in 0:PATCH_SIZE-1 (a negative value has the sign
+    ! bit). The function is short so that the compiler can inline it; the eight neighbour cases are in idx_bdry
     implicit none
+
+    integer, intent(in) :: i0, j0
+    integer, intent(in) :: offs(N_BDRY+1)
+    integer, intent(in) :: dims(2,N_BDRY+1)
+
+    integer :: id
+
+    if (iand (ior (i0, j0), -PATCH_SIZE) == 0) then
+       id = offs(1) + PATCH_SIZE*j0 + i0
+    else
+       id = idx_bdry (i0, j0, offs, dims)
+    end if
+  end function idx
+
+
+  pure function idx_bdry (i0, j0, offs, dims) result(id)
+    ! idx for any (i0,j0), the patch's own nodes included. Not inlined: inlined into idx, it would make idx too large to
+    ! be inlined in turn
+    implicit none
+!GCC$ ATTRIBUTES NOINLINE :: idx_bdry
 
     integer, intent(in) :: i0, j0
     integer, intent(in) :: offs(N_BDRY+1)
@@ -440,7 +463,7 @@ contains
           id = offs(1) + PATCH_SIZE*j + i
        end if
     end if
-  end function idx
+  end function idx_bdry
 
   
   pure function idx__fast(i, j, offs) result(id)
