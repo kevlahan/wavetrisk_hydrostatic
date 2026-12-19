@@ -607,9 +607,11 @@ contains
 
   subroutine free_surface_update (inverse)
     ! Backwards Euler implicit calculation of new free surface and correction of velocity and scalars.
-    ! Not a split step: each level computes its own values (F2) and WT_after_step (sol, wav_coeff, level_start-1) keeps the
-    ! coarse ones, which conserves mass to round-off. The increment form of a split step drifted mass. The proper fix is a
-    ! flux form restricted across levels as the dynamics' fluxes are (F3), a later change
+    ! The free surface and the layer correction are not a split step: each level computes its own values (F2) and
+    ! WT_after_step (sol, wav_coeff, level_start-1) keeps the coarse ones, which conserves mass to round-off. The increment
+    ! form of a split step drifted mass. The velocity update takes the restricted free-surface gradient (u_update), so the
+    ! coarse velocity is the restriction of the fine one, as after the RK stages. A free surface consistent across levels
+    ! needs a composite solve (F3b), a later change
     
     implicit none
     logical, optional, intent(in) :: inverse ! as dt_integrator_split's: the last transform's inverse
