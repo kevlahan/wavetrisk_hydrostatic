@@ -4,6 +4,7 @@ module refine_patch_mod
   use shared_mod, only : MIN_LEVEL_PATCH ! first patch at MIN_LEVEL
   
   use shared_mod, only : ADJSPACE, BDRY_THICKNESS, EDGE, N_BDRY, N_CHDRN, IMINUSJPLUS, IPLUSJMINUS, N_CHDRN, NONE, POLE, RESTRCT, &
+       IJMINUS, JMINUS, WEST, EAST, NORTH, NORTHEAST, &
        min_level, NORTHWEST, SOUTHEAST, z_null, S_DIVU, S_ROTU, S_VELO, RT, DG, UP, ORIGIN, TRIAG, ZERO, FALSE, TRUE, sso,  &
       level_start, level_end, max_level, scalars, vert_diffuse, zlevels, zmin, zmax, n_domain
 
@@ -54,19 +55,27 @@ contains
 
     logical :: val
     
-    integer :: c, d, did_refine, old_n_patch, p_chd, p_par
-    logical :: required
+    integer              :: c, d, did_refine, old_n_patch, p_chd, p_par
+    integer, allocatable :: marked(:), bdry_marked(:)
+    logical              :: required
 
 
-    ! Use threshold mask to call refine patch where necessary
+    ! Use threshold mask to call refine patch where necessary. The test reads the masks only for a child that does not
+    ! exist, and only if a patch its box reaches holds a mark (box_marked; the same decision, without the scan)
     did_refine = FALSE
     do d = 1, size(grid)
        old_n_patch = grid(d)%patch%length
+       allocate (marked(old_n_patch), bdry_marked(grid(d)%bdry_patch%length))
+       marked = -1; bdry_marked = -1
        do p_par = MIN_LEVEL_PATCH+1, grid(d)%patch%length
           do c = 1, N_CHDRN
              p_chd = grid(d)%patch%elts(p_par)%children(c)
              
-             required = check_child_required (grid(d), p_par-1, c-1)   ! is child (finer grid) required?
+             required = .false.
+             if (p_chd <= 0) then                                      ! is child (finer grid) required?
+                if (box_marked (grid(d), p_par-1, c-1, marked, bdry_marked)) &
+                     required = check_child_required (grid(d), p_par-1, c-1)
+             end if
              
              if (required .and. p_chd <= 0) then                       ! new patch required that does not yet exist
                 if (grid(d)%patch%elts(p_par)%level == max_level) then ! cannot refine further
@@ -78,6 +87,7 @@ contains
              end if
           end do
        end do
+       deallocate (marked, bdry_marked)
        
        do p_par = 2, old_n_patch
           do c = 1, N_CHDRN
@@ -612,6 +622,89 @@ contains
     val = .false.
   end function check_child_required
   
+
+  function box_marked (dom, p_par, c, marked, bdry_marked) result(val)
+    ! .false. only if check_child_required (dom, p_par, c) is .false.: no patch that the child's box of parent nodes
+    ! reaches holds a node with mask_n >= ADJSPACE or an edge with mask_e >= RESTRCT. The box covers up to nine patches
+    ! (the parent and its neighbours, or their boundary patches). Whether one holds a mark is computed over its whole
+    ! storage, a superset of the box, once per refine (marked, bdry_marked: -1 not yet known, 0 no, 1 yes). A box part
+    ! that reads outside its patch's storage, or a missing neighbour, gives .true., and so the full test. Valid while
+    ! refine's first loop runs: refine_patch1 adds patches but changes no mask or neighbour of an existing patch
+    implicit none
+
+    type(Domain), intent(in)    :: dom
+    integer,      intent(in)    :: c, p_par
+    integer,      intent(inout) :: marked(:), bdry_marked(:)
+    logical                     :: val
+
+    integer :: a, b, i_lo, i_hi, j_lo, j_hi, id_lo, id_hi, n, r, sz
+    integer :: i_rng(2,3), j_rng(2,3)
+    integer :: offs(N_BDRY+1), dims(2,N_BDRY+1)
+    ! region (a, b) of the box: a, b = 1 below 0, 2 in 0:PATCH_SIZE-1, 3 above, for i and j; 0 is the patch itself
+    integer, parameter :: region(3,3) = reshape ([IJMINUS, JMINUS, IPLUSJMINUS, WEST, 0, EAST, IMINUSJPLUS, NORTH, NORTHEAST], &
+         [3, 3])
+
+    val = .true.
+
+    call get_offs_Domain (dom, p_par, offs, dims)
+
+    i_lo = chd_offs(1,c+1) - BDRY_THICKNESS
+    i_hi = chd_offs(1,c+1) + PATCH_SIZE/2 + BDRY_THICKNESS - 1
+    j_lo = chd_offs(2,c+1) - BDRY_THICKNESS
+    j_hi = chd_offs(2,c+1) + PATCH_SIZE/2 + BDRY_THICKNESS - 1
+
+    i_rng(:,1) = [i_lo, min (i_hi, -1)]
+    i_rng(:,2) = [max (i_lo, 0), min (i_hi, PATCH_SIZE-1)]
+    i_rng(:,3) = [max (i_lo, PATCH_SIZE), i_hi]
+    j_rng(:,1) = [j_lo, min (j_hi, -1)]
+    j_rng(:,2) = [max (j_lo, 0), min (j_hi, PATCH_SIZE-1)]
+    j_rng(:,3) = [max (j_lo, PATCH_SIZE), j_hi]
+
+    do b = 1, 3
+       if (j_rng(1,b) > j_rng(2,b)) cycle
+       do a = 1, 3
+          if (i_rng(1,a) > i_rng(2,a)) cycle
+          r = region(a,b)
+          if (r == 0) then
+             sz = PATCH_SIZE**2
+             n  = p_par
+          else
+             n = dom%patch%elts(p_par+1)%neigh(r)
+             if (n == 0) return
+             sz = dims(1,r+1) * dims(2,r+1)
+          end if
+          ! the box part reads nodes id_lo to id_hi at most (idx grows with i and with j in a region)
+          id_lo = idx (i_rng(1,a), j_rng(1,b), offs, dims)
+          id_hi = idx (i_rng(2,a), j_rng(2,b), offs, dims)
+          if (id_lo < offs(r+1) .or. id_hi >= offs(r+1) + sz) return
+          if (r == 0 .or. n > 0) then
+             if (n+1 > size(marked)) return
+             if (marked(n+1) < 0) marked(n+1) = storage_mark (dom, offs(r+1), sz)
+             if (marked(n+1) == 1) return
+          else
+             if (-n+1 > size(bdry_marked)) return
+             if (bdry_marked(-n+1) < 0) bdry_marked(-n+1) = storage_mark (dom, offs(r+1), sz)
+             if (bdry_marked(-n+1) == 1) return
+          end if
+       end do
+    end do
+    val = .false.
+  end function box_marked
+
+
+  integer function storage_mark (dom, start, sz)
+    ! 1 if a node start to start+sz-1 has mask_n >= ADJSPACE or one of its edges has mask_e >= RESTRCT (as in
+    ! check_child_required), else 0
+    implicit none
+
+    type(Domain), intent(in) :: dom
+    integer,      intent(in) :: start, sz
+
+    storage_mark = 0
+    if (any (dom%mask_n%elts(start+1:start+sz) >= ADJSPACE) .or. &
+         any (dom%mask_e%elts(EDGE*start+1:EDGE*(start+sz)) >= RESTRCT)) storage_mark = 1
+  end function storage_mark
+
 
   function side (dom, p, s) result(val)
     
