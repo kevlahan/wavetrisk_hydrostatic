@@ -1011,10 +1011,10 @@ The TKE closure's `tke` is restricted and transformed like `sol`. Its inverse tr
 
 **Tests.** A test harness outside the source (a patch on top of it) checks the method:
 - test A counts the mask classes behind the column rule above;
-- test B applies a synthetic split step (add a constant, or scale by 1 + ε) and checks that it is kept exactly. [Placeholder: the result at nodes outside the grid (mask `ZERO`) is under review.]
+- test B applies a synthetic split step (add a constant, or scale by 1 + ε) and checks that it is kept exactly. It is kept to round-off at every node with mask above `ZERO`. At `ZERO` nodes (outside the grid) the values can differ from the exact ones by up to a quarter of the change; no computation reads them.
 - test C measures how much `WT_after_step` changes computed values after each Runge-Kutta stage and each split step.
 
-After a split step test C is at round-off. After a Runge-Kutta stage or the free-surface update it is at round-off for velocity; μ and Θ change only at transitions, by design.
+After a split step test C is at round-off. After a Runge-Kutta stage or the free-surface update it is at round-off for velocity. μ and Θ change at transitions, by design, and also in a small neighbourhood of the 12 pentagons (up to about 10<sup>-5</sup> of the field).
 
 References: Dubos & Kevlahan 2013 (DK13), Aechtner, Kevlahan & Dubos 2015 (AKD15), Kevlahan & Dubos 2019 (KD19), and M. Aechtner, *Adaptive wavelet modelling of geophysical flows on the sphere*, PhD thesis, McMaster University, 2014.
 
