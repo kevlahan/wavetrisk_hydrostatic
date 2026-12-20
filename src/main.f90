@@ -20,6 +20,7 @@ module main_mod
   use coarse_grid_mod,    only : read_optim_grid, smooth_Xu, update_geom_check_grid, zrotate 
   use comm_mod,           only : get_coord, set_coord
   use comm_mpi_mod,       only : init_comm_mpi_mod
+  use zero_poison_mod,    only : check_computed, check_computed1, poison_zero, poison_zero1
   use diagnostics_mod,    only : rho_dz_i, theta_i, theta2temp
   use domain_ops_mod,     only : apply_interscale, apply_no_bdry,  apply_onescale2
   use geom_mod,           only : number_hex
@@ -382,6 +383,8 @@ contains
        call inverse_wavelet_transform (wav_coeff, sol, jmin_in=level_start-1)
        if (vert_diffuse) call inverse_scalar_transform (wav_tke, tke, jmin_in=level_start-1)
     end if
+    call poison_zero (sol) ! ZERO-node poison build only (zero_poison_mod)
+    if (vert_diffuse) call poison_zero1 (tke)
 
     if (trim(test_case) /= "spherical_harmonics") then
        call initialize_dt_viscosity
@@ -495,6 +498,8 @@ contains
     else
        dt_new = cpt_dt ()
     end if
+    call check_computed (sol, 'sol') ! ZERO-node poison build only (zero_poison_mod)
+    if (tke_closure) call check_computed1 (tke, 'tke')
   end subroutine time_step
 
 
@@ -564,6 +569,8 @@ contains
        call inverse_scalar_transform (wav_tke, tke)
        tke_inv_pending = .false. ! the inverse transform split_scalar_end deferred is this one
     end if
+    call poison_zero (sol) ! ZERO-node poison build only (zero_poison_mod)
+    if (tke_closure) call poison_zero1 (tke)
   end subroutine adapt_grid
 
 
@@ -807,6 +814,7 @@ contains
 
     lev  = dom%level%elts(id_i)
 
+    ! Reduction domain (mask logic): the time step and the active counts read the active nodes only
     if (dom%mask_n%elts(id_i) >= ADJZONE) then
        n_active_nodes(lev) = n_active_nodes(lev) + 1
 
@@ -842,6 +850,7 @@ contains
     end if
 
     do e = 1, EDGE
+       ! Active count (mask logic)
        if (dom%mask_e%elts(ide(e)) >= ADJZONE) n_active_edges(lev) = n_active_edges(lev) + 1
     end do
   contains

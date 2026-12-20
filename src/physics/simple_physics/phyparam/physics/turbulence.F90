@@ -11,7 +11,7 @@ module turbulence
   real    :: Kv_max    = 1e+0         ! maximum turbulent diffusivity
   public ::  dVdZ2_min, LmixMin, p_0, Ri_c, Vdif
 contains
-  subroutine Vdif (ngrid, nlay, mask, pTime, pTimestep, pCapCal, pEmis, pFluxSrf, pZ0, pPlay, pPint, pZlay, pZint, pUmag, &
+  subroutine Vdif (ngrid, nlay, pTime, pTimestep, pCapCal, pEmis, pFluxSrf, pZ0, pPlay, pPint, pZlay, pZint, pUmag, &
        pdU2, pU, pV, pW, pTheta, pTsrf)
     use phys_const, only: g, R, Rcp, Cpp
     !============================================================================================
@@ -36,7 +36,6 @@ contains
     ! Input variables
     integer,                       intent(in) :: ngrid         ! number of columns
     integer,                       intent(in) :: nlay          ! number of vertical layers
-    integer,                       intent(in) :: mask          ! adaptive grid mask value
     real,                          intent(in) :: pTime         ! current time t
     real,                          intent(in) :: pTimestep     ! time step dt
     real, dimension(ngrid),        intent(in) :: pCapCal       ! surface conduction flux
@@ -75,10 +74,10 @@ contains
     end do
 
     ! Surface drag coefficients Cd
-    call Vdif_Cd (ngrid, mask, pZ0, G, pZlay(:,1), pUmag(:,1), pTheta(:,1), pTsrf, zCdv, zCd_theta)
+    call Vdif_Cd (ngrid, pZ0, G, pZlay(:,1), pUmag(:,1), pTheta(:,1), pTsrf, zCdv, zCd_theta)
 
     ! Turbulent diffusion coefficients K
-    call Vdif_K (ngrid, nlay, mask, G, pZlay, pZint, pZ0, pdU2, pTheta, zKv, zKtheta)
+    call Vdif_K (ngrid, nlay, G, pZlay, pZint, pZ0, pdU2, pTheta, zKv, zKtheta)
 
     ! Vertical integration for turbulent diffusion of velocities
     zb(:,1)      = zCdv          * zb0(:,1)       ! boundary condition
@@ -149,12 +148,11 @@ contains
     end do
   end subroutine velo_integration
 
-  subroutine Vdif_Cd (ngrid, mask, pZ0, pG, pZ, pUmag, pTheta, pTs, pCd_v, pCd_theta)
+  subroutine Vdif_Cd (ngrid, pZ0, pG, pZ, pUmag, pTheta, pTs, pCd_v, pCd_theta)
     ! Simplied formulation  from  J-F Louis (1979) (Boundary Layer Meteorology 17, 187-202)
 
     ! Input
     integer,                intent(in) :: ngrid  ! number of columns
-    integer,                intent(in) :: mask   ! adaptive grid mask
     real,                   intent(in) :: pG     ! gravity                                [m/s^2]
     real, dimension(ngrid), intent(in) :: pZ0    ! surface roughness length scale         [m]
     real, dimension(ngrid), intent(in) :: pZ     ! height of the first atmospheric layer  [m]
@@ -199,13 +197,12 @@ contains
     end do
   end subroutine Vdif_Cd
 
-  subroutine Vdif_K (ngrid, nlay, mask, pG, pZlay, pZint, pZ0, pdU2, pTheta, pKv, pKtheta)
+  subroutine Vdif_K (ngrid, nlay, pG, pZlay, pZint, pZ0, pdU2, pTheta, pKv, pKtheta)
     ! Turbulent diffusion coefficients for velocity (pKU) and potential temperature (pKtheta) using mixing length model
     ! (assumes Pr = 1 so that pKtheta = pKU: same diffusion coefficients for velocity and potential temperature)
     implicit none
     integer,                       intent(in)  :: ngrid        ! number of columns
     integer,                       intent(in)  :: nlay         ! number of layers
-    integer,                       intent(in)  :: mask         ! adaptive grid mask
     real,                          intent(in)  :: pG           ! gravitational acceleration
     real, dimension(ngrid),        intent(in)  :: pZ0          ! roughness length
     real, dimension(ngrid,nlay),   intent(in)  :: pZlay        ! height of layers

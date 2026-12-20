@@ -1095,6 +1095,7 @@ contains
     idNE = idx (i+1, j+1, offs, dims)
     idN  = idx (i,   j+1, offs, dims)
 
+    ! Reduction domain (mask logic): the active nodes
     if (dom%mask_n%elts(id+1) >= ADJZONE) then
        h0 = dom%surf_press%elts(id+1)
 
@@ -1140,6 +1141,7 @@ contains
     idNE = idx (i+1, j+1, offs, dims)
     idN  = idx (i,   j+1, offs, dims)
 
+    ! Reduction domain (mask logic): the active nodes
     if (dom%mask_n%elts(id+1) >= ADJZONE) then
        z1 = p(id, zlev+1)
        z2 = p(id, zlev)
@@ -1198,6 +1200,7 @@ contains
 
     d    = dom%id + 1
 
+    ! Reduction domain (mask logic): the active nodes
     if (dom%mask_n%elts(id+1) >= ADJZONE) then
        h0 = topography%data(d)%elts(id+1)
 

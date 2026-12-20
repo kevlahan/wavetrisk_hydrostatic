@@ -7,9 +7,9 @@ module domain_ops_mod
   use kind_mod,    only : dp
 
   use shared_mod, only : N_BDRY, BDRY_THICKNESS, EDGE, level_start, level_end, IMINUS, IPLUS, JMINUS, JPlUS,  N_CHDRN, &
-       NONE, NORTHEAST, NORTHWEST, POLE, SOUTHEAST
+       NONE, NORTHEAST, NORTHWEST, POLE, SOUTHEAST, TRSK
 
-  use domain_mod, only : chd_offs, Domain, get_offs_Domain, get_offs_Domain5, grid
+  use domain_mod, only : chd_offs, Domain, get_offs_Domain, get_offs_Domain5, grid, idx
   use patch_mod,  only : PATCH_SIZE
 
   implicit none
@@ -21,6 +21,19 @@ module domain_ops_mod
   public :: apply_onescale_to_patch5, apply_onescale_to_patch2, apply_interscale, apply_interscale_d, apply_interscale_d2
   public :: apply_interscale_to_patch, apply_interscale_to_patch2, apply_interscale_to_patch22, apply_interscale_to_patch3
   public :: apply_to_pole, apply_to_pole_d, apply_to_pole_patch, apply_to_pole2, apply_to_penta, apply_to_penta_d
+  public :: compute_onescale, compute_onescale_to_patch, compute_owned_onescale_to_patch, computed_node, computed_owner
+  public :: computed_patch
+
+  ! COMPUTED NODES. The dynamics and the split steps compute values only at the nodes and edges of mask >= TRSK; nothing
+  ! computes, writes or reads a value at a node or edge of mask ZERO (those hold the interpolated values of the last
+  ! inverse wavelet transform, which is the only writer there). The apply_* helpers visit every stored node: they serve
+  ! the mask computations, the wavelet transforms, initialisation, regridding, input/output and diagnostics.
+  ! The compute_* helpers visit only the computed nodes, so a kernel needs no mask test of its own:
+  !   compute_onescale_to_patch       kernels whose results lie at the node (i,j): called where mask_n >= TRSK;
+  !   compute_owned_onescale_to_patch kernels whose results include the edges RT, DG, UP that node (i,j) owns (and its
+  !                                   triangles LORT, UPLT): called where the node or one of its edges has mask >= TRSK
+  !                                   (the owner rule: an edge is computed by the call at the node that owns it).
+  ! Both skip a whole patch when none of its own nodes (or edges) is computed and the range has no boundary rows.
 
   
   interface
@@ -381,6 +394,124 @@ contains
   end subroutine apply_onescale_to_patch
 
   
+  logical function computed_node (dom, id)
+    ! Node id (from 0) is computed: mask_n >= TRSK (COMPUTED NODES)
+    implicit none
+    type(Domain), intent(in) :: dom
+    integer,      intent(in) :: id
+
+    computed_node = dom%mask_n%elts(id+1) >= TRSK
+  end function computed_node
+
+
+  logical function computed_owner (dom, id)
+    ! Node id (from 0) or one of the edges it owns is computed (COMPUTED NODES, the owner rule)
+    implicit none
+    type(Domain), intent(in) :: dom
+    integer,      intent(in) :: id
+
+    computed_owner = dom%mask_n%elts(id+1) >= TRSK .or. maxval (dom%mask_e%elts(EDGE*id+1:EDGE*id+EDGE)) >= TRSK
+  end function computed_owner
+
+
+  logical function computed_patch (dom, p, owned)
+    ! Patch p holds a computed node (or, if owned, a node or an edge it owns) among its own PATCH_SIZE**2 nodes
+    implicit none
+    type(Domain), intent(in) :: dom
+    integer,      intent(in) :: p
+    logical,      intent(in) :: owned
+
+    integer :: n0
+
+    n0 = dom%patch%elts(p+1)%elts_start
+    computed_patch = maxval (dom%mask_n%elts(n0+1:n0+PATCH_SIZE**2)) >= TRSK
+    if (owned .and. .not. computed_patch) &
+         computed_patch = maxval (dom%mask_e%elts(EDGE*n0+1:EDGE*(n0+PATCH_SIZE**2))) >= TRSK
+  end function computed_patch
+
+
+  subroutine compute_onescale (routine, l, zlev, st, en)
+    ! As apply_onescale, at the computed nodes only (COMPUTED NODES)
+    implicit none
+
+    procedure(sub4)     :: routine
+    integer, intent(in) :: l, zlev, st, en
+
+    integer :: d, j
+
+    do d = 1, size(grid)
+       do j = 1, grid(d)%lev(l)%length
+          call compute_onescale_to_patch (routine, grid(d), grid(d)%lev(l)%elts(j), zlev, st, en)
+       end do
+    end do
+  end subroutine compute_onescale
+
+
+  subroutine compute_onescale_to_patch (routine, dom, p, zlev, st, en)
+    ! As apply_onescale_to_patch, at the computed nodes only: routine computes values at node (i,j) (COMPUTED NODES)
+    implicit none
+
+    procedure(sub4)             :: routine
+    type(Domain), intent(inout) :: dom
+    integer,      intent(in)    :: p, zlev, st, en
+
+    call visit_computed (routine, dom, p, zlev, st, en, .false.)
+  end subroutine compute_onescale_to_patch
+
+
+  subroutine compute_owned_onescale_to_patch (routine, dom, p, zlev, st, en)
+    ! As apply_onescale_to_patch, where node (i,j) or one of the edges it owns is computed: routine computes values at
+    ! the edges node (i,j) owns (COMPUTED NODES, the owner rule)
+    implicit none
+
+    procedure(sub4)             :: routine
+    type(Domain), intent(inout) :: dom
+    integer,      intent(in)    :: p, zlev, st, en
+
+    call visit_computed (routine, dom, p, zlev, st, en, .true.)
+  end subroutine compute_owned_onescale_to_patch
+
+
+  subroutine visit_computed (routine, dom, p, zlev, st, en, owned)
+    implicit none
+
+    procedure(sub4)             :: routine
+    type(Domain), intent(inout) :: dom
+    integer,      intent(in)    :: p, zlev, st, en
+    logical,      intent(in)    :: owned
+
+    integer :: i, id, j
+    integer :: offs(N_BDRY+1)
+    integer :: dims(2,N_BDRY+1)
+    integer :: bdry(JPLUS:IMINUS)
+    logical :: inner_bdry(JPLUS:IMINUS)
+
+    call get_offs_Domain (dom, p, offs, dims, inner_bdry)
+
+    bdry = [en, en, st, st]
+
+    where (inner_bdry)
+       bdry = 0
+    end where
+
+    if (all (bdry == 0)) then
+       if (.not. computed_patch (dom, p, owned)) return
+    end if
+
+    do j = bdry(JMINUS)+1, PATCH_SIZE+bdry(JPLUS)
+       do i = bdry(IMINUS)+1, PATCH_SIZE+bdry(IPLUS)
+          id = idx (i-1, j-1, offs, dims)
+          if (owned) then
+             if (.not. computed_owner (dom, id)) cycle
+          else
+             if (.not. computed_node (dom, id)) cycle
+          end if
+          call routine (dom, i-1, j-1, zlev, offs, dims)
+       end do
+    end do
+  end subroutine visit_computed
+
+
   subroutine apply_onescale_d (routine, dom, l, zlev, st, en)
     implicit none
 

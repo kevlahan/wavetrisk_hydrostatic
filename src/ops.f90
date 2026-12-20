@@ -9,7 +9,7 @@ module ops_mod
        kappa, p_0, p_top, ref_density, radius, RT, DG, UP, S_TEMP, TRIAG, LORT, UPLT, TRSK, mode_split, scalars, z_null
 
   use diagnostics_mod, only : cal_surf_press, cal_vort, div, gradi_e, integrate_pressure_up
-  use domain_ops_mod,  only : apply, apply_onescale_to_patch
+  use domain_ops_mod,  only : apply, apply_onescale_to_patch, computed_owner, computed_patch
   use patch_mod,       only : LAST, PATCH_SIZE
   use utils_mod,       only : interp, phi_node, porous_density
   use init_mod,        only : physics_scalar_flux, physics_velo_source, surf_geopot
@@ -29,6 +29,12 @@ contains
   subroutine step1 (dq, q, dom, p, zlev, itype)
     ! itype = 0 is standard computation of all quantities
     ! itype = 1 computes only scalar flux of pointer scalar
+    !
+    ! Computes at the computed nodes only (domain_ops_mod, COMPUTED NODES): comput runs at node id where the node or one
+    ! of the edges it owns has mask >= TRSK (the owner rule: the values at its edges and triangles); at a node on the south
+    ! or west Domain boundary also where one of the edges comp_SW writes across that boundary does (comput, then comp_SW,
+    ! which reads the values comput sets). A patch with no computed node or edge is skipped unless it lies on a Domain
+    ! boundary (whose rows step1 computes beyond the patch).
     
     implicit none
     
@@ -58,25 +64,26 @@ contains
     W_bdry = (dom%patch%elts(p+1)%neigh(WEST)  < 0)
     if (W_bdry) W_bdry = (dom%bdry_patch%elts(-dom%patch%elts(p+1)%neigh(WEST)+1)%side > 0)
 
+    if (.not. (S_bdry .or. W_bdry .or. domain_bdry (NORTH) .or. domain_bdry (EAST))) then
+       if (.not. computed_patch (dom, p, .true.)) return
+    end if
+
     id = offs(0)
 
     n = PATCH_SIZE       ; ne = n+1
     w = offs(WEST)       ; e =  +1
     sw = offs(SOUTHWEST) ; s = offs(SOUTH)
 
-    call comput
-    if (W_bdry .or. S_bdry) call comp_SW
+    call comput (W_bdry .or. S_bdry)
 
     w = -1; sw = s+w
     do id = offs(0)+1, offs(0)+LAST-1
-       call comput
-       if (S_bdry) call comp_SW
+       call comput (S_bdry)
     end do
 
     e = offs(EAST); ne = dims(1,EAST) + e
     id = offs(0)+LAST
-    call comput
-    if (S_bdry) call comp_SW
+    call comput (S_bdry)
 
     s = -PATCH_SIZE
     do j = 2, PATCH_SIZE-1
@@ -84,8 +91,7 @@ contains
        e = +1; ne = n+e
        w = offs(WEST) + (dims(1,WEST)-PATCH_SIZE)*(j-1) ! Correct for dimension smaller than patch if boundary
        sw = w-dims(1,WEST)
-       call comput
-       if (W_bdry) call comp_SW
+       call comput (W_bdry)
 
        w = -1; sw = s+w; ne = n+e
        do id = offs(0)+PATCH_SIZE*(j-1)+1, offs(0)+PATCH_SIZE*(j-1)+LAST-1
@@ -102,8 +108,7 @@ contains
     w = offs(WEST) + (dims(1,WEST)-PATCH_SIZE)*LAST
     sw = w-dims(1,WEST)
     e = +1; ne = n+e
-    call comput
-    if (W_bdry) call comp_SW
+    call comput (W_bdry)
 
     w = -1; sw = s+w
     do id = offs(0)+PATCH_SIZE*LAST+1, offs(0)+PATCH_SIZE*PATCH_SIZE-2
@@ -124,8 +129,7 @@ contains
           e = 1
           n = dims(1,NORTH)
           ne = n+e
-          call comput
-          if (W_bdry) call comp_SW
+          call comput (W_bdry)
 
           w = -1
           sw = -offs(NORTH) + w
@@ -159,8 +163,7 @@ contains
        n  = dims(1,EAST)
        e  = 1
        ne = n+e
-       call comput
-       if (S_bdry) call comp_SW
+       call comput (S_bdry)
 
        s = -dims(1,EAST)
        do j = 1, LAST-1
@@ -179,11 +182,22 @@ contains
     end if
     
   contains
+
+    logical function domain_bdry (side)
+      ! The neighbour of patch p on this side is a Domain boundary
+      integer, intent(in) :: side
+
+      domain_bdry = dom%patch%elts(p+1)%neigh(side) < 0
+      if (domain_bdry) domain_bdry = dom%bdry_patch%elts(-dom%patch%elts(p+1)%neigh(side)+1)%side > 0
+    end function domain_bdry
     
-    subroutine comput 
-      ! Computes physical quantities during upward integration
+    subroutine comput (with_SW)
+      ! Computes physical quantities during upward integration; then, if with_SW (a node on the south or west Domain
+      ! boundary), comp_SW, which reads the values comput sets (pv_W_LORT, pv_S_UPLT, the dual velocities)
       
       implicit none
+
+      logical, intent(in), optional :: with_SW
       
       integer  :: idE, idN, idNE, idS, idSW, idW
       integer  :: d, id_i, idE_i, idN_i, idNE_i, idS_i, idW_i, k
@@ -192,6 +206,7 @@ contains
       real(dp) :: u_prim_UP_E, u_prim_RT_N
       real(dp) :: csq(0:EDGE) , phi(0:EDGE) 
       real(dp) :: pv_mass(4)
+      logical  :: do_SW
 
       d = dom%id + 1
 
@@ -201,6 +216,14 @@ contains
       idW  = id+W
       idNE = id+NE
       idSW = id+SW
+
+      ! Not a computed node (COMPUTED NODES, the owner rule): neither node id nor an edge it owns, nor, with comp_SW, an
+      ! edge comp_SW writes across the Domain boundary
+      do_SW = .false.
+      if (present (with_SW)) do_SW = with_SW
+      if (do_SW) do_SW = max (dom%mask_e%elts(EDGE*idW+RT+1), dom%mask_e%elts(EDGE*idSW+DG+1), &
+           dom%mask_e%elts(EDGE*idS+UP+1)) >= TRSK .or. computed_owner (dom, id)
+      if (.not. (do_SW .or. computed_owner (dom, id))) return
 
       id_i   = id+1
       idE_i  = idE+1
@@ -391,6 +414,7 @@ contains
             horiz_flux(v)%data(d)%elts(EDGE*id+UP+1) = u_dual_UP * interp (rho_dz(0,v), rho_dz(NORTH,    v)) + physics_flux(UP+1)
          end do
       end if
+      if (do_SW) call comp_SW
     end subroutine comput
  
     subroutine comp_SW
@@ -784,11 +808,7 @@ contains
 
     id_i = idx (i, j, offs, dims) + 1
 
-    if (dom%mask_n%elts(id_i) >= TRSK) then
-       dscalar(id_i) = - div (h_flux, dom, i, j, offs, dims)
-    else
-       dscalar(id_i) = 0.0_dp
-    end if
+    dscalar(id_i) = - div (h_flux, dom, i, j, offs, dims)
   end subroutine scalar_trend
 
   
@@ -810,18 +830,14 @@ contains
     id   =  idx (i, j, offs, dims)
     id_e = id_edge (id)
     
-    if (dom%mask_n%elts(id+1) >= TRSK) then
-       ! Calculate Q_perp
-       Qperp_e = Qperp (dom, i, j, z_null, offs, dims)
+    ! Calculate Q_perp
+    Qperp_e = Qperp (dom, i, j, z_null, offs, dims)
 
-       ! Calculate physics
-       physics = physics_velo_source (dom, i, j, zlev, offs, dims)
+    ! Calculate physics
+    physics = physics_velo_source (dom, i, j, zlev, offs, dims)
 
-       ! Trend
-       dvelo(id_e) = - Qperp_e + physics * dom%len%elts(id_e)
-    else
-       dvelo(id_e) = 0.0_dp
-    end if
+    ! Trend
+    dvelo(id_e) = - Qperp_e + physics * dom%len%elts(id_e)
   end subroutine du_source
 
   
@@ -843,35 +859,31 @@ contains
     id   = idx (i, j, offs, dims)
     id_e = id_edge (id)
     
-    if (dom%mask_n%elts(id+1) >= TRSK) then
-       idE  = idx (i+1, j,   offs, dims) 
-       idN  = idx (i,   j+1, offs, dims)
-       idNE = idx (i+1, j+1, offs, dims)
+    idE  = idx (i+1, j,   offs, dims) 
+    idN  = idx (i,   j+1, offs, dims)
+    idNE = idx (i+1, j+1, offs, dims)
 
-       rho_dz(0:NORTHEAST)       = mean_m([id,idN,idE,id,id,idNE]+1) + mass([id,idN,idE,id,id,idNE]+1)
-       rho_dz_theta(0:NORTHEAST) = mean_t([id,idN,idE,id,id,idNE]+1) + temp([id,idN,idE,id,id,idNE]+1)
+    rho_dz(0:NORTHEAST)       = mean_m([id,idN,idE,id,id,idNE]+1) + mass([id,idN,idE,id,id,idNE]+1)
+    rho_dz_theta(0:NORTHEAST) = mean_t([id,idN,idE,id,id,idNE]+1) + temp([id,idN,idE,id,id,idNE]+1)
 
-       ! See DYNAMICO between (23)-(25), geopotential still known from step1_up
-       ! the theta multiplying the Exner gradient is the edge-averaged non-mass-weighted potential temperature
-       theta(0)         = rho_dz_theta(0)         / rho_dz(0)
-       theta(EAST)      = rho_dz_theta(EAST)      / rho_dz(EAST)
-       theta(NORTHEAST) = rho_dz_theta(NORTHEAST) / rho_dz(NORTHEAST)
-       theta(NORTH)     = rho_dz_theta(NORTH)     / rho_dz(NORTH)
+    ! See DYNAMICO between (23)-(25), geopotential still known from step1_up
+    ! the theta multiplying the Exner gradient is the edge-averaged non-mass-weighted potential temperature
+    theta(0)         = rho_dz_theta(0)         / rho_dz(0)
+    theta(EAST)      = rho_dz_theta(EAST)      / rho_dz(EAST)
+    theta(NORTHEAST) = rho_dz_theta(NORTHEAST) / rho_dz(NORTHEAST)
+    theta(NORTH)     = rho_dz_theta(NORTH)     / rho_dz(NORTH)
 
-       ! Interpolate potential temperature to edges
-       theta_e(RT+1) = interp (theta(0), theta(EAST))      
-       theta_e(DG+1) = interp (theta(0), theta(NORTHEAST)) 
-       theta_e(UP+1) = interp (theta(0), theta(NORTH))     
+    ! Interpolate potential temperature to edges
+    theta_e(RT+1) = interp (theta(0), theta(EAST))      
+    theta_e(DG+1) = interp (theta(0), theta(NORTHEAST)) 
+    theta_e(UP+1) = interp (theta(0), theta(NORTH))     
 
-       ! Calculate gradients
-       gradB = gradi_e (bernoulli, dom, i, j, offs, dims)
-       gradE = gradi_e (exner,     dom, i, j, offs, dims)
+    ! Calculate gradients
+    gradB = gradi_e (bernoulli, dom, i, j, offs, dims)
+    gradE = gradi_e (exner,     dom, i, j, offs, dims)
 
-       ! Trend
-       dvelo(id_e) = dvelo(id_e) / dom%len%elts(id_e) - gradB - theta_e * gradE
-    else
-       dvelo(id_e) = 0.0_dp
-    end if
+    ! Trend
+    dvelo(id_e) = dvelo(id_e) / dom%len%elts(id_e) - gradB - theta_e * gradE
   end subroutine du_grad
 
   

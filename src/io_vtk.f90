@@ -779,6 +779,7 @@ contains
     d  = dom%id + 1
     id = idx (i, j, offs, dims)
 
+    ! Output (mask logic): the active hexagons only
     if (dom%mask_n%elts(id+1) >= ADJZONE) then
        ncell_loc = ncell_loc + 1
 

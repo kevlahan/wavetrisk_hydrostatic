@@ -6,9 +6,9 @@ module diagnostics_mod
   use shared_mod, only : ADJZONE, EDGE, MATH_PI, N_BDRY, N_VARIABLE, RT, DG, UP, S_MASS, S_TEMP, S_VELO, TRIAG, LORT, UPLT, &
        IJMINUS, IJPLUS, IMINUSJPLUS, IPLUSJMINUS, &
        c_p, compressible, grav_accel, H_rho, kappa, mode_split, omega, p_0, pressure_save, R_d, radius, ref_density, zlevels, &
-       eps, p_top, z_null
+       eps, p_top, z_null, BDRY_THICKNESS, TRSK, level_end, level_start
 
-  use domain_ops_mod, only : apply, apply_onescale_to_patch
+  use domain_ops_mod, only : apply, apply_onescale_to_patch, compute_onescale, compute_onescale_to_patch
   use init_mod,       only : surf_geopot
   use integrate_mod,  only : integrate_hex
   use patch_mod,      only : PATCH_SIZE
@@ -52,6 +52,7 @@ contains
 
     id = idx (i, j, offs, dims)
 
+    ! Integration domain (mask logic): the integrand is zero outside the active nodes
     if (dom%mask_n%elts(id+1) >= ADJZONE) then
        idE  = idx (i+1, j,   offs, dims)
        idNE = idx (i+1, j+1, offs, dims)
@@ -318,25 +319,31 @@ contains
 
     type(Float_Field), intent(inout), target :: q(N_VARIABLE,1:zlevels)
 
-    integer :: d, k, p
+    integer :: d, k, l, n, p
 
-    call apply (set_surf_geopot, z_null)
+    ! At the computed nodes only (domain_ops_mod, COMPUTED NODES): the dynamics reads surface pressure and geopotential
+    ! there (integrate_pressure_up, step1)
+    do l = level_start, level_end
+       call compute_onescale (set_surf_geopot, l, z_null, -BDRY_THICKNESS, BDRY_THICKNESS)
+    end do
 
     do d = 1, size(grid)
-       grid(d)%surf_press%elts = 0.0_dp
+       n = min (grid(d)%mask_n%length, size (grid(d)%surf_press%elts), size (grid(d)%press_lower%elts))
+       where (grid(d)%mask_n%elts(1:n) >= TRSK) grid(d)%surf_press%elts(1:n) = 0.0_dp
        do k = 1, zlevels
           mass   =>        q(S_MASS,k)%data(d)%elts
           temp   =>        q(S_TEMP,k)%data(d)%elts
           mean_m => sol_mean(S_MASS,k)%data(d)%elts
           mean_t => sol_mean(S_TEMP,k)%data(d)%elts
           do p = 3, grid(d)%patch%length
-             call apply_onescale_to_patch (column_mass, grid(d), p-1, k, 0, 1)
+             call compute_onescale_to_patch (column_mass, grid(d), p-1, k, 0, 1)
           end do
           nullify (mass, mean_m, mean_t, temp)
        end do
-       grid(d)%surf_press%elts  = grav_accel * grid(d)%surf_press%elts + p_top
-
-       grid(d)%press_lower%elts = grid(d)%surf_press%elts
+       where (grid(d)%mask_n%elts(1:n) >= TRSK)
+          grid(d)%surf_press%elts(1:n)  = grav_accel * grid(d)%surf_press%elts(1:n) + p_top
+          grid(d)%press_lower%elts(1:n) = grid(d)%surf_press%elts(1:n)
+       end where
     end do
   end subroutine cal_surf_press
 
@@ -878,6 +885,7 @@ contains
 
     id = idx (i, j, offs, dims)
 
+    ! Integration domain (mask logic): the integrand is zero outside the active nodes
     if (dom%mask_n%elts(id+1) >= ADJZONE) then
        idW  = idx (i-1, j,   offs, dims)
        idSW = idx (i-1, j-1, offs, dims)
@@ -927,6 +935,7 @@ contains
 
     id = idx (i, j, offs, dims)
 
+    ! Integration domain (mask logic): the integrand is zero outside the active nodes
     if (dom%mask_n%elts(id+1) >= ADJZONE) then
        idW  = idx (i-1, j,   offs, dims)
        idSW = idx (i-1, j-1, offs, dims)
@@ -1034,6 +1043,7 @@ contains
 
     id = idx (i, j, offs, dims)
 
+    ! Integration domain (mask logic): the integrand is zero outside the active nodes
     if (dom%mask_n%elts(id+1) >= ADJZONE) then
        idW  = idx (i-1, j,   offs, dims)
        idSW = idx (i-1, j-1, offs, dims)
@@ -1104,6 +1114,7 @@ contains
 
     d = dom%id + 1
 
+    ! Integration domain (mask logic): the integrand is zero outside the active nodes
     if (dom%mask_n%elts(id_i) >= ADJZONE) then
        ! Approximate Coriolis term
        f = dom%coriolis%elts(TRIAG*id+LORT+1)/dom%triarea%elts(TRIAG*id+LORT+1)
