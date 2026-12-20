@@ -167,9 +167,10 @@ contains
        ! Apply initial conditions 
        call count_active
 
-       ! A start from rest (drake, climate) refines to max_level: the velocity norms are zero, so with dynamic thresholds
-       ! (tol times the norm) the velocity threshold is zero, and the test abs (wavelet) >= threshold (here and in the
-       ! masks) keeps every edge active. Intended: the first step runs on the full grid, and its adapt then coarsens it
+       ! A start from rest (drake) refines to max_level: the velocity norms are zero, so with dynamic thresholds (tol
+       ! times the norm) the velocity threshold is zero, and the test abs (wavelet) >= threshold (here and in the masks)
+       ! keeps every edge active. Intended: the first step runs on the full grid, and its adapt then coarsens it.
+       ! climate floors its velocity thresholds (u_floor), so its initial grid follows the mass and Theta thresholds
        do while (level_end < max_level)
           if (rank == 0) write (6,'(a,i2,a,i2)') 'Initial refinement Level ', level_end, ' -> ', level_end+1
 

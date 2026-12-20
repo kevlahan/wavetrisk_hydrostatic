@@ -34,7 +34,7 @@ module test_case_mod
 
   private
   public :: assign_functions, dz, initialize_seed, print_log, print_test_case_parameters, read_test_case_parameters
-  public :: T_0, topo_test, total_cpu_time, u_0
+  public :: T_0, topo_test, total_cpu_time, u_0, u_floor
 
   ! Standard variables
   integer  :: domains_per_task, resume_init
@@ -42,6 +42,10 @@ module test_case_mod
 
   ! Test case variables
   real(dp) :: dz, T_0, u_0
+
+  ! Floor of the layer velocity norms in the dynamic thresholds (set_thresholds_case; 0 switches it off). From rest the
+  ! norms start at zero, and tol times them would refine nearly the whole grid in the first steps
+  real(dp) :: u_floor
 
   ! CAM-SE values for 120 km resolution (approximately J6)
   integer,  parameter :: level_CAM = 6
@@ -573,6 +577,8 @@ contains
        write (6,'(a,f4.2)')   "min_mass_remap          = ", min_mass_remap 
        write (6,'(a,l1)')     "default_thresholds      = ", default_thresholds
        write (6,'(a,es8.2)')  "tolerance               = ", tol
+       if (.not. default_thresholds) &
+            write (6,'(a,es8.2)')  "u_floor        [m/s]    = ", u_floor
        write (6,'(a,i1)')     "optimize_grid           = ", optimize_grid
        write (6,'(a,l1)')     "adapt_dt                = ", adapt_dt
        write (6,'(a,es8.2)')  "dt_init                 = ", dt_init
@@ -724,6 +730,10 @@ contains
     if (.not. default_thresholds) then
        call cal_lnorm ("2")
        threshold = tol * lnorm
+       ! A layer's velocity threshold is tol times its rms velocity, held to at least tol times u_floor. The floor acts
+       ! only while a layer's rms velocity is below u_floor: during the spin-up from rest, and never in a developed
+       ! circulation, whose thresholds are then tol times the norm exactly
+       threshold(S_VELO,1:zlevels) = tol * max (lnorm(S_VELO,1:zlevels), u_floor)
     end if
   end subroutine set_thresholds_case
   
