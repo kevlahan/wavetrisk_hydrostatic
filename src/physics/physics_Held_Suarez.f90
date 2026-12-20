@@ -9,15 +9,17 @@ module physics_Held_Suarez_mod
 
   use kind_mod, only : dp
   use shared_mod, only : DAY, EDGE, KELVIN, METRE, N_BDRY, N_VARIABLE, NONE, S_MASS, S_TEMP, S_VELO, &
-       kappa, p_0, p_top, sso,  zmin, zmax, zlevels, z_null
+       grav_accel, kappa, p_0, p_top, sso, zlevels, z_null
 
   use comm_mpi_mod,    only : update_bdry
-  use diagnostics_mod, only : cal_surf_press, integrate_pressure_up
+  use diagnostics_mod, only : integrate_pressure_up
   use domain_mod,      only : DOMAIN, Float_Field, grid, dmass, dtemp, dvelo, exner, exner_fun, mass, temp, velo, mean_m, mean_t, &
        sol, sol_mean, id_edge, idx
   use domain_ops_mod,  only : compute_onescale_to_patch, compute_owned_onescale_to_patch
   use geom_mod,        only : cart2sph
+  use init_mod,        only : surf_geopot
   use sso_mod,         only : sso_drag
+  use wavelet_mod,     only : split_col ! the split step's columns (Euler_split_step keeps only their increments)
   
   implicit none
 
@@ -40,20 +42,32 @@ module physics_Held_Suarez_mod
   real(dp) :: sigma_t        = 0.2_dp                               ! value of sigma at the tropopauses
 contains
   subroutine trend_physics_Held_Suarez (q, dq)
-    ! Trend for Held-Suarez physics
+    ! Trend for Held-Suarez physics, a split step (Euler_split_step): computed only in the columns split_col flags (nodes
+    ! with mask >= ADJZONE and the TRSK-only nodes a kept wavelet reads) and at the edges they own, the only increments
+    ! the split step keeps. No value is read at any other node (ZERO nodes in particular). Elsewhere dq keeps its last value:
+    ! the update applies it at the other computed nodes (domain_ops_mod, COMPUTED NODES), and split_step_end discards it
     implicit none
-    type(Float_Field), intent(inout), target  ::  q(N_VARIABLE,zmin:zmax) ! includes soil layers
-    type(Float_Field), intent(inout), target  :: dq(N_VARIABLE,1:zlevels) 
+    type(Float_Field), intent(inout), target  ::  q(1:N_VARIABLE,1:zlevels)
+    type(Float_Field), intent(inout), target  :: dq(1:N_VARIABLE,1:zlevels)
 
     integer :: d, k, p
 
     call update_bdry (q, NONE, 941)
 
-    ! The trend is computed at the computed nodes and edges only (domain_ops_mod, COMPUTED NODES); the update reads it there
-    ! only (time_integr_mod's Euler_split_step)
-
-    ! Current surface pressure
-    call cal_surf_press (q(1:N_VARIABLE,1:zlevels))
+    ! Current surface pressure (as cal_surf_press, in the split step's columns only)
+    do d = 1, size(grid)
+       grid(d)%surf_press%elts = 0.0_dp
+       do k = 1, zlevels
+          mass   =>        q(S_MASS,k)%data(d)%elts
+          mean_m => sol_mean(S_MASS,k)%data(d)%elts
+          do p = 3, grid(d)%patch%length
+             call compute_onescale_to_patch (column_mass_split, grid(d), p-1, k, 0, 1)
+          end do
+          nullify (mass, mean_m)
+       end do
+       grid(d)%surf_press%elts  = grav_accel * grid(d)%surf_press%elts + p_top
+       grid(d)%press_lower%elts = grid(d)%surf_press%elts
+    end do
 
     do d = 1, size(grid)
        do k = 1, zlevels
@@ -71,7 +85,7 @@ contains
           exner  =>       exner_fun(k)%data(d)%elts
           
           do p = 3, grid(d)%patch%length
-             call compute_onescale_to_patch       (integrate_pressure_up, grid(d), p-1, k, 0, 1)
+             call compute_onescale_to_patch       (pressure_up_split,     grid(d), p-1, k, 0, 1)
              call compute_onescale_to_patch       (trend_scalars,         grid(d), p-1, k, 0, 1)
              call compute_owned_onescale_to_patch (trend_velo,            grid(d), p-1, k, 0, 0)
           end do
@@ -89,6 +103,34 @@ contains
     dq%bdry_uptodate = .false.
   end subroutine trend_physics_Held_Suarez
 
+  subroutine column_mass_split (dom, i, j, zlev, offs, dims)
+    ! Sum up the column mass (as diagnostics_mod's column_mass, compressible), in the split step's columns only; the first
+    ! layer also sets the surface geopotential the upward integration starts from (as cal_surf_press's set_surf_geopot)
+    implicit none
+    type(Domain), intent(inout) :: dom
+    integer,      intent(in)    :: i, j, zlev
+    integer,      intent(in)    :: offs(N_BDRY+1)
+    integer,      intent(in)    :: dims(2,N_BDRY+1)
+
+    integer :: id
+
+    if (.not. split_col (dom, i, j, offs, dims)) return
+    id = idx (i, j, offs, dims) + 1
+    if (zlev == 1) dom%geopot%elts(id) = surf_geopot (dom%id+1, id)
+    dom%surf_press%elts(id) = dom%surf_press%elts(id) + (mean_m(id) + mass(id))
+  end subroutine column_mass_split
+
+  subroutine pressure_up_split (dom, i, j, zlev, offs, dims)
+    ! integrate_pressure_up in the split step's columns only
+    implicit none
+    type(Domain), intent(inout) :: dom
+    integer,      intent(in)    :: i, j, zlev
+    integer,      intent(in)    :: offs(N_BDRY+1)
+    integer,      intent(in)    :: dims(2,N_BDRY+1)
+
+    if (split_col (dom, i, j, offs, dims)) call integrate_pressure_up (dom, i, j, zlev, offs, dims)
+  end subroutine pressure_up_split
+
   subroutine trend_scalars (dom, i, j, zlev, offs, dims)
     ! Trend for physics step (relaxation to equilibrium temperature)
     
@@ -102,6 +144,7 @@ contains
     integer  :: id
     real(dp) :: k_T, lat, lon, rho_dz, rho_dz_dtheta, theta_equil
 
+    if (.not. split_col (dom, i, j, offs, dims)) return
     id = idx (i, j, offs, dims) + 1
 
     rho_dz        = mean_m(id) + mass(id)
@@ -128,6 +171,7 @@ contains
     integer, dimension(1:EDGE) :: id_e
     real(dp)                   :: k_v, sigma, sigma_c
 
+    if (.not. split_col (dom, i, j, offs, dims)) return
     id   = idx (i, j, offs, dims)
     id_i = id + 1
     id_e = id_edge (id)
