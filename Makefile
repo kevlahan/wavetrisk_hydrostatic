@@ -57,6 +57,13 @@ ifeq ($(PHYSICS),true)
 CPPFLAGS += -DPHYSICS
 endif
 
+# ZERO-node poison build (src/zero_poison.f90): NaN at the nodes and edges of mask ZERO after every wavelet transform,
+# NaN checks at the computed nodes at the end of each step. A check only: make ZERO_POISON=true
+ZERO_POISON ?= false
+ifeq ($(ZERO_POISON),true)
+CPPFLAGS += -DZERO_POISON
+endif
+
 # =========================
 # Build flags
 # =========================
@@ -277,6 +284,8 @@ SRC = kind.f90 \
       init.f90 \
       comm.f90 \
       comm_mpi.f90 \
+      computed_runs.f90 \
+      zero_poison.f90 \
       utils.f90 \
       integrate.f90 \
       diagnostics.f90 \

@@ -1451,6 +1451,7 @@ contains
 
     integer :: n0, n1
 
+    ! Load (mask logic): the nodes and edges above ADJZONE
     load = count( &
          abs(dom%mask_n%elts(2:dom%node%length)) > ADJZONE) &
          + count( &

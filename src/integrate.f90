@@ -411,6 +411,7 @@ contains
     id_UPLT = idx_hex_UPLT (i_chd, j_chd, offs_chd, dims_chd)
 
     mask_LORT = minval (dom%mask_n%elts(id_LORT+1))
+    ! Mask logic: the save keeps the children of active (ADJZONE) hexagons, not a computation guard
     if (mask_LORT >= ADJZONE) then
        save_tri(LORT)%data(d)%elts([id_chd, idE_chd, idNE_chd]+1) = .true.
        save_tri(UPLT)%data(d)%elts(idE_chd+1)                     = .true.

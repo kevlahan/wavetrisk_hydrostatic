@@ -31,7 +31,7 @@ module vert_diffusion_mod
   use arch_mod,        only : rank
   use comm_mpi_mod,    only : update_bdry
   use diagnostics_mod, only : free_surface, kinetic_energy
-  use domain_ops_mod,  only : apply_onescale, apply_onescale_to_patch
+  use domain_ops_mod,  only : compute_onescale, compute_onescale_to_patch, compute_owned_onescale_to_patch
   use init_mod,        only : bottom_buoy_flux, bottom_friction, tau_mag, top_buoy_flux, wind_flux
   use utils_mod,       only : dz_e, dz_i, interp, interp_e, phi_edge, porous_density
 
@@ -130,19 +130,21 @@ contains
     ! Domain boundaries: make the halos current (the dynamics step leaves them stale)
     call update_bdry (sol, NONE, 982)
 
-    ! Compute eddy diffusivity and eddy viscosity at nodes and layer interfaces at all grid points. Kv and Kt are kept
-    ! from step to step (the TKE equation reads them), so they are computed everywhere; tke itself changes only where a
-    ! split step computes (split_col: split_step_end keeps the increments of those columns)
+    ! Compute eddy diffusivity and eddy viscosity at nodes and layer interfaces at the computed nodes (mask >= TRSK,
+    ! domain_ops_mod COMPUTED NODES). Kv and Kt are recomputed at every call from tke and the state (init_diffuse), so no
+    ! value is carried from step to step; the vertical diffusion below reads them in the columns split_col flags and at
+    ! the far ends of the edges those columns own. tke itself changes only where a split step computes (split_col:
+    ! split_scalar_end keeps the increments of those columns)
     do l = level_end, level_start, -1
-       call apply_onescale (turbulent_diffusion, l, z_null, 0, 1)
+       call compute_onescale (turbulent_diffusion, l, z_null, 0, 1)
     end do
 
     if (tke_closure) tke%bdry_uptodate = .false.
 
     ! Apply vertical diffusion to each vertical column
     do l = level_end, level_start, -1
-       call apply_onescale (backwards_euler_temp, l, z_null, 0, 1)
-       call apply_onescale (backwards_euler_velo, l, z_null, 0, 0)
+       call compute_onescale (backwards_euler_temp, l, z_null, 0, 1)
+       call compute_onescale (backwards_euler_velo, l, z_null, 0, 0)
     end do
     sol%bdry_uptodate = .false.
   end subroutine vertical_diffusion
@@ -734,8 +736,8 @@ contains
           dtemp  => dq(S_TEMP,k)%data(d)%elts
           dvelo  => dq(S_VELO,k)%data(d)%elts
           do p = MIN_LEVEL_PATCH+1, grid(d)%patch%length
-             call apply_onescale_to_patch (trend_scalars_vert_diffuse, grid(d), p-1, k, 0, 1)
-             call apply_onescale_to_patch (trend_velo_vert_diffuse,    grid(d), p-1, k, 0, 0)
+             call compute_onescale_to_patch       (trend_scalars_vert_diffuse, grid(d), p-1, k, 0, 1)
+             call compute_owned_onescale_to_patch (trend_velo_vert_diffuse,    grid(d), p-1, k, 0, 0)
           end do
           nullify (dmass, dtemp, dvelo, mass, mean_m, mean_t, temp, velo)
        end do

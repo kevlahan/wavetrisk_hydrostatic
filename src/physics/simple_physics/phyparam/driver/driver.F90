@@ -17,7 +17,7 @@ program simple_physics
   integer, parameter :: nday = 30 ! n-day simulation
   integer, parameter :: step_per_day = 24 ! 1h time step
 
-  integer, parameter :: ngrid=1000, llm=30, mask = 8
+  integer, parameter :: ngrid=1000, llm=30
 
   real, parameter :: &
        unjours = 86400.0,   & ! solar day in seconds
@@ -267,7 +267,7 @@ contains
        DO istep = 0, step_per_day-1
           pdU2(:,1)     = 0.0
           pdU2(:,2:llm) = (pU(:,2:llm) - pU(:,1:llm-1))**2 + (pV(:,2:llm) - pV(:,1:llm-1))**2
-          call phyparam (ngrid, llm, mask, firstcall,lastcall, 1.0*iday, timestep * istep/unjours, timestep, &
+          call phyparam (ngrid, llm, firstcall,lastcall, 1.0*iday, timestep * istep/unjours, timestep, &
                pPint, pPlay, pPhi, pPhi_surf, pUmag, pdU2, &
                pU, pV, pW, pTheta)
 

@@ -12,6 +12,7 @@ module adapt_mod
   use dyn_arrays,       only : Int_Array
   use refine_patch_mod, only : fill_up_level, kept_storage, max_level_exceeded, post_refine, refine
   use utils_mod,        only : zero_float
+  use zero_poison_mod,  only : poison_zero, poison_zero1
 
 
   use domain_mod,  only :  Domain, Float_Field, grid, idx, scalar, sol, velo, &
@@ -222,6 +223,7 @@ contains
 
     id_i = idx (i, j, offs, dims) + 1
     
+    ! Wavelet compression (mask logic): the wavelets of inactive nodes are zero
     if (dom%mask_n%elts(id_i) < ADJZONE) wc_s(id_i) = 0.0_dp
   end subroutine compress_scalar
 
@@ -240,6 +242,7 @@ contains
     id = idx (i, j, offs, dims)
     
     do e = 1, EDGE
+       ! Wavelet compression (mask logic): the wavelets of inactive edges are zero
        if (dom%mask_e%elts(EDGE*id+e) < ADJZONE) wc_u(EDGE*id+e) = 0.0_dp
     end do
   end subroutine compress_vector
@@ -325,9 +328,13 @@ contains
     end do
     call compress_wavelets (wavelet)
     if (present (inverse)) then
-       if (.not. inverse) return
+       if (.not. inverse) then
+          call poison_zero (scaling) ! ZERO-node poison build only (zero_poison_mod)
+          return
+       end if
     end if
     call inverse_wavelet_transform (wavelet, scaling)
+    call poison_zero (scaling)
   end subroutine WT_after_step
 
 
@@ -487,6 +494,7 @@ contains
     call split_increment (q, tke_split)
     call restrict_increment (q, tke_split, wav)
     call WT_after_scalar (q, wav, inverse = .false.)
+    call poison_zero1 (q) ! ZERO-node poison build only (zero_poison_mod)
     tke_inv_pending = .true.
   end subroutine split_scalar_end
 

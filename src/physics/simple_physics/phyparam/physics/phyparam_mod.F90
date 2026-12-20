@@ -13,7 +13,7 @@ module phyparam_mod
   logical :: firstcall_alloc = .true.
   public :: phyparam, alloc, precompute, zDay_last, icount
 contains
-  subroutine phyparam (ngrid, nlayer, mask, firstcall, lastcall, rJourvrai, gmTime, pTimestep, pPlay, pPint, &
+  subroutine phyparam (ngrid, nlayer, firstcall, lastcall, rJourvrai, gmTime, pTimestep, pPlay, pPint, &
        pPhi, pPhi_surf, pUmag, pdU2, pU, pV, pW, pTheta) bind (c, name='phyparam_phyparam')
 
     use,          intrinsic :: iso_c_binding
@@ -44,7 +44,6 @@ contains
     ! Input variables
     integer, value,                  intent(in)    :: ngrid      ! number of columns
     integer, value,                  intent(in)    :: nlayer     ! number of vertical layers
-    integer, value,                  intent(in)    :: mask       ! adaptive grid mask value
     real,    value,                  intent(in)    :: rJourvrai  ! number of days, counted from northern spring equinox
     real,    value,                  intent(in)    :: gmTime     ! fraction of  day (ranges from 0 to 1)
     real,    value,                  intent(in)    :: pTimestep  ! timestep [s]
@@ -165,7 +164,7 @@ contains
     if (calldifv) then
        zFluxId = FluxRad + FluxGrd
 
-       call Vdif (ngrid, nlayer, mask, zDay, pTimestep, CapCal, Emissiv, zFluxId, Z0, pPlay, pPint, zZlay, zZint, pUmag, &
+       call Vdif (ngrid, nlayer, zDay, pTimestep, CapCal, Emissiv, zFluxId, Z0, pPlay, pPint, zZlay, zZint, pUmag, &
             pdU2, pU, pV, pW, pTheta, Tsurf)
     else ! no vertical turbulent diffusion
        if (callrad) then

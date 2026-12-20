@@ -1,15 +1,17 @@
 module time_integr_mod
 
   use kind_mod,   only : dp
-  use domain_mod, only : first_step_node
-  use shared_mod, only : N_VARIABLE, NONE, POSIT, S_TEMP, eps, level_start, theta2, zlevels, zmax
+  use shared_mod, only : N_VARIABLE, NONE, POSIT, S_MASS, S_TEMP, S_VELO, eps, level_start, theta2, zlevels, &
+       zmax
   
   use adapt_mod,         only : split_step_end, split_step_start, WT_after_step
   use barotropic_2d_mod, only : barotropic_correction, eta_update, flux_divergence, scalar_star, u_star, u_update
-  use comm_mpi_mod,      only : Halo_Free_Runs, get_halo_free_runs, update_bdry
+  use comm_mpi_mod,      only : update_bdry
+  use computed_runs_mod, only : Slot_Runs, computed_runs, set_computed_runs
   use dyn_arrays,        only : extend, init
   use domain_mod,        only : Float_Field, init_Field, grid, sol, trend, wav_coeff
   use multi_level_mod,   only : trend_ml
+  use zero_poison_mod,   only : poison_trend
 
   implicit none
 
@@ -85,8 +87,9 @@ contains
 
   subroutine Euler_split_step (q, wav, routine, h)
     ! A pointwise forcing (Held-Suarez, drake's relaxation, jet's nudging) as a split step: an Euler step of trend routine,
-    ! whose increments are restricted and transformed (adapt_mod's split_step_end). The trend may be computed at every node
-    ! and edge: only the nodes split_col (wavelet_mod) flags, and the edges they own, are kept
+    ! whose increments are restricted and transformed (adapt_mod's split_step_end). The trend is computed at the computed
+    ! nodes and edges (domain_ops_mod, COMPUTED NODES), where the update applies it; of the increments only those of the
+    ! nodes split_col (wavelet_mod) flags, and of the edges they own, are kept
     implicit none
     real(dp),          intent(in)    :: h
     type(Float_Field), intent(inout) :: q(1:N_VARIABLE,1:zlevels)
@@ -94,6 +97,7 @@ contains
     procedure (trend_sub)            :: routine
 
     call split_step_start (q)
+    call poison_trend (trend) ! ZERO-node poison build only (zero_poison_mod): NaN in the trend where it is not computed
     call routine (q, trend)
     call RK_sub_step (q, trend, h, q)
     call split_step_end (q, wav)
@@ -285,18 +289,18 @@ contains
     type(Float_Field), intent(in)    :: trends(1:N_VARIABLE,1:zlevels)
     type(Float_Field), intent(inout) :: dest(1:N_VARIABLE,1:zlevels)
     
-    integer :: d, i1, i2, ibeg, iend, k, r, v
-    type(Halo_Free_Runs), pointer :: runs
+    integer :: d, i1, i2, k, r, v
+    type(Slot_Runs), pointer :: runs
 
-    ! The fed halo slots are left out: the update_bdry (f, NONE) at the start of WT_after_step, which every caller
-    ! runs next, writes them before anything reads them (HALO RULES 8 in comm_mpi)
-    do v = 1, N_VARIABLE
-       do d = 1, size(grid)
-          ibeg = (1+2*(POSIT(v)-1)) * first_step_node (grid(d)) + 1
-          iend = dest(v,1)%data(d)%length
-          runs => get_halo_free_runs (d, POSIT(v), ibeg, iend)
+    ! Only the computed slots are updated (COMPUTED NODES). The fed halo slots are left out: the update_bdry (f, NONE) at
+    ! the start of WT_after_step, which every caller runs next, writes them before anything reads them (HALO RULES 8 in
+    ! comm_mpi)
+    do d = 1, size(grid)
+       call set_computed_runs (d, dest(S_VELO,1)%data(d)%length, dest(S_MASS,1)%data(d)%length)
+       do v = 1, N_VARIABLE
+          runs => computed_runs(POSIT(v))
           do k = 1, zlevels
-             do r = 1, size(runs%first)
+             do r = 1, runs%n
                 i1 = runs%first(r); i2 = runs%last(r)
                 dest(v,k)%data(d)%elts(i1:i2) = sols(v,k)%data(d)%elts(i1:i2) + h * trends(v,k)%data(d)%elts(i1:i2)
              end do
@@ -316,26 +320,26 @@ contains
     type(Float_Field), intent(in)    :: trends(1:N_VARIABLE,1:zlevels)
     type(Float_Field), intent(inout) :: dest(1:N_VARIABLE,1:zlevels)
 
-    integer :: d, i1, i2, ibeg, iend, k, r, v
-    type(Halo_Free_Runs), pointer :: runs
+    integer :: d, i1, i2, k, r, v
+    type(Slot_Runs), pointer :: runs
 
-    ! The fed halo slots are left out: the update_bdry (f, NONE) at the start of WT_after_step, which every caller
-    ! runs next, writes them before anything reads them (HALO RULES 8 in comm_mpi)
-    do v = 1, N_VARIABLE
-       do d = 1, size(grid)
-       ibeg = (1+2*(POSIT(v)-1))*first_step_node (grid(d)) + 1
-       iend = sols(v,1)%data(d)%length
-       runs => get_halo_free_runs (d, POSIT(v), ibeg, iend)
-       do k = 1, zlevels
-             do r = 1, size(runs%first)
+    ! Only the computed slots are updated (COMPUTED NODES). The fed halo slots are left out: the update_bdry (f, NONE) at
+    ! the start of WT_after_step, which every caller runs next, writes them before anything reads them (HALO RULES 8 in
+    ! comm_mpi)
+    do d = 1, size(grid)
+       call set_computed_runs (d, sols(S_VELO,1)%data(d)%length, sols(S_MASS,1)%data(d)%length)
+       do v = 1, N_VARIABLE
+          runs => computed_runs(POSIT(v))
+          do k = 1, zlevels
+             do r = 1, runs%n
                 i1 = runs%first(r); i2 = runs%last(r)
                 dest(v,k)%data(d)%elts(i1:i2) = alpha * sols(v,k)%data(d)%elts(i1:i2) &
                      + h * trends(v,k)%data(d)%elts(i1:i2)
              end do
           end do
        end do
-       dest%bdry_uptodate = .False.
     end do
+    dest%bdry_uptodate = .false.
   end subroutine RK_sub_step1
   
 
@@ -350,18 +354,18 @@ contains
     type(Float_Field), intent(in)    :: trends(1:N_VARIABLE,1:zlevels)
     type(Float_Field), intent(inout) :: dest(1:N_VARIABLE,1:zlevels)
     
-    integer :: d, i1, i2, ibeg, iend, k, r, v
-    type(Halo_Free_Runs), pointer :: runs
+    integer :: d, i1, i2, k, r, v
+    type(Slot_Runs), pointer :: runs
 
-    ! The fed halo slots are left out: the update_bdry (f, NONE) at the start of WT_after_step, which every caller
-    ! runs next, writes them before anything reads them (HALO RULES 8 in comm_mpi)
-    do v = 1, N_VARIABLE
-       do d = 1, size(grid)
-          ibeg = (1+2*(POSIT(v)-1))*first_step_node (grid(d)) + 1
-          iend = dest(v,1)%data(d)%length
-          runs => get_halo_free_runs (d, POSIT(v), ibeg, iend)
+    ! Only the computed slots are updated (COMPUTED NODES). The fed halo slots are left out: the update_bdry (f, NONE) at
+    ! the start of WT_after_step, which every caller runs next, writes them before anything reads them (HALO RULES 8 in
+    ! comm_mpi)
+    do d = 1, size(grid)
+       call set_computed_runs (d, dest(S_VELO,1)%data(d)%length, dest(S_MASS,1)%data(d)%length)
+       do v = 1, N_VARIABLE
+          runs => computed_runs(POSIT(v))
           do k = 1, zlevels
-             do r = 1, size(runs%first)
+             do r = 1, runs%n
                 i1 = runs%first(r); i2 = runs%last(r)
                 dest(v,k)%data(d)%elts(i1:i2) = alpha(1) * sol1(v,k)%data(d)%elts(i1:i2) &
                                                   + alpha(2) * sol2(v,k)%data(d)%elts(i1:i2) &
@@ -369,8 +373,8 @@ contains
              end do
           end do
        end do
-       dest%bdry_uptodate = .false.
     end do
+    dest%bdry_uptodate = .false.
   end subroutine RK_sub_step2
   
 
@@ -388,18 +392,18 @@ contains
     type(Float_Field), intent(in)    :: trend2(1:N_VARIABLE,1:zlevels)
     type(Float_Field), intent(inout) :: dest(1:N_VARIABLE,1:zlevels)
 
-    integer :: d, i1, i2, ibeg, iend, k, r, v
-    type(Halo_Free_Runs), pointer :: runs
+    integer :: d, i1, i2, k, r, v
+    type(Slot_Runs), pointer :: runs
 
-    ! The fed halo slots are left out: the update_bdry (f, NONE) at the start of WT_after_step, which every caller
-    ! runs next, writes them before anything reads them (HALO RULES 8 in comm_mpi)
-    do v = 1, N_VARIABLE
-       do d = 1, size(grid)
-          ibeg = (1+2*(POSIT(v)-1))*first_step_node (grid(d)) + 1
-          iend = dest(v,1)%data(d)%length
-          runs => get_halo_free_runs (d, POSIT(v), ibeg, iend)
+    ! Only the computed slots are updated (COMPUTED NODES). The fed halo slots are left out: the update_bdry (f, NONE) at
+    ! the start of WT_after_step, which every caller runs next, writes them before anything reads them (HALO RULES 8 in
+    ! comm_mpi)
+    do d = 1, size(grid)
+       call set_computed_runs (d, dest(S_VELO,1)%data(d)%length, dest(S_MASS,1)%data(d)%length)
+       do v = 1, N_VARIABLE
+          runs => computed_runs(POSIT(v))
           do k = 1, zlevels
-             do r = 1, size(runs%first)
+             do r = 1, runs%n
                 i1 = runs%first(r); i2 = runs%last(r)
                 dest(v,k)%data(d)%elts(i1:i2) = &
                        alpha(1) * sol1(v,k)%data(d)%elts(i1:i2) + alpha(2) * sol2(v,k)%data(d)%elts(i1:i2) &
@@ -408,10 +412,12 @@ contains
              end do
           end do
        end do
-       dest%bdry_uptodate = .false.
     end do
+    dest%bdry_uptodate = .false.
   end subroutine RK_sub_step4
   
+
+
 
   subroutine init_RK_mem
     

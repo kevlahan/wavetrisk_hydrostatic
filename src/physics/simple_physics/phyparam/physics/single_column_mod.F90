@@ -19,7 +19,7 @@ module single_column_mod
   integer :: extra_levels = 1   ! default value (surface layer only)
   public :: initialize_extra_levels, get_extra_levels, physics_call_single_col, change_latitude_longitude
 contains
-  subroutine physics_call_single_col (ngrid, nlayer, mask, firstcall, lastcall, rJourvrai, &
+  subroutine physics_call_single_col (ngrid, nlayer, firstcall, lastcall, rJourvrai, &
        gmTime, pTimestep, pPlay, pPint, pPhi, pPhi_surf, pUmag, pdU2, pU, pV, pW, pTheta, Tsurf_soil)
     !----------------------------------------------------------------
     !
@@ -41,7 +41,6 @@ contains
     ! Input:
     integer, value,                      intent(in)    :: ngrid      ! number of columns
     integer, value,                      intent(in)    :: nlayer     ! number of vertical layers in atmosphere
-    integer, value,                      intent(in)    :: mask       ! adaptive grid mask value
     real,    value,                      intent(in)    :: rJourvrai  ! number of days counted from the north. spring equinox
     real,    value,                      intent(in)    :: gmTime     ! fraction of the day (ranges from 0 to 1)
     real,    value,                      intent(in)    :: pTimestep  ! timestep [s]
@@ -68,7 +67,7 @@ contains
     end if
 
     ! Call simple physics for this column
-    call phyparam (ngrid, nlayer, mask, firstcall, lastcall, rJourvrai, gmTime, pTimestep, &
+    call phyparam (ngrid, nlayer, firstcall, lastcall, rJourvrai, gmTime, pTimestep, &
          pPlay, pPint, pPhi, pPhi_surf, pUmag, pdU2, pU, pV, pW, pTheta)
 
     ! Update with physics surface temperature and soil column temperatures (from soil_mod)

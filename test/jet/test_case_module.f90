@@ -1300,6 +1300,7 @@ contains
     
     d    = dom%id + 1
     
+    ! Reduction domain (mask logic): the active nodes
     if (dom%mask_n%elts(id+1) >= ADJZONE) then
        dz0  = (sol(S_MASS,zlev)%data(d)%elts(id+1) + sol_mean(S_MASS,zlev)%data(d)%elts(id+1)) &
             / porous_density (d, id+1, zlev)

@@ -789,6 +789,7 @@ contains
 
     d    = dom%id + 1
 
+    ! Reduction domain (mask logic): the active nodes
     if (dom%mask_n%elts(id+1) >= ADJZONE) then
        r_loc = abs (sol_mean(S_MASS,zlev)%data(d)%elts(id+1) - sol_mean(S_MASS,zlev)%data(d)%elts(idE+1)) / &
             (sol_mean(S_MASS,zlev)%data(d)%elts(id+1) + sol_mean(S_MASS,zlev)%data(d)%elts(idE+1))

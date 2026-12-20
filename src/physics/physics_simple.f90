@@ -14,7 +14,7 @@ module physics_simple_mod
   use kind_mod,   only : dp
   use wavelet_mod, only : split_col ! the split steps' columns
   use shared_mod, only : DAY, EDGE, N_BDRY, N_VARIABLE, zlevels, S_MASS, S_TEMP, S_VELO, RT, DG, UP, &
-       Nsoil, dt, grav_accel, kappa, p_0, p_top, time, zlevels, zmin, z_null, NONE
+       Nsoil, dt, grav_accel, kappa, p_0, p_top, time, zlevels, zmin, z_null, NONE, TRSK
 
   use diagnostics_mod,    only : cal_surf_press, kinetic_energy, integrate_pressure_up
   use domain_mod,         only : Domain, Float_Field, exner, exner_fun, mass, temp, mean_m, mean_t, grid, sol, sol_mean, &
@@ -43,7 +43,7 @@ contains
     implicit none
     real(dp) :: h ! time step
 
-    integer :: d, k
+    integer :: d, k, n
 
     phys_dt = h
 
@@ -60,9 +60,12 @@ contains
     call update_bdry (sol(S_VELO,1:zlevels), NONE, 978)
     velo_new = sol(S_VELO,1:zlevels)
     call apply_no_bdry2 (physics_call, z_null)
+    ! The new velocities, at the computed edges (mask >= TRSK, domain_ops_mod COMPUTED NODES); velo_new holds sol's values
+    ! at every edge physics_call does not write
     do k = 1, zlevels
        do d = 1, size(grid)
-          sol(S_VELO,k)%data(d)%elts = velo_new(k)%data(d)%elts
+          n = min (grid(d)%mask_e%length, size (velo_new(k)%data(d)%elts))
+          where (grid(d)%mask_e%elts(1:n) >= TRSK) sol(S_VELO,k)%data(d)%elts(1:n) = velo_new(k)%data(d)%elts(1:n)
        end do
     end do
 
@@ -134,7 +137,7 @@ contains
     integer,      intent(in)    :: offs(N_BDRY+1)
     integer,      intent(in)    :: dims(2,N_BDRY+1)
 
-    integer :: d, id, id_i, k, mask
+    integer :: d, id, id_i, k
 
     ! Variables needed for simple physics
     real(dp), dimension(1:zlevels) :: phys_Play               ! pressure at layer centres
@@ -177,11 +180,8 @@ contains
     ! Inputs as passed, for the increments
     U0 = phys_U ; V0 = phys_V ; W0 = phys_W ; Theta0 = phys_Theta
 
-    ! Mask for adaptive grid
-    mask = grid(d)%mask_n%elts(id_i)
-
     ! Backwards Euler step on current column
-    call physics_call_single_col (1, zlevels, mask, &
+    call physics_call_single_col (1, zlevels, &
          physics_firstcall_flag, lastcall_flag, nth_day, day_fraction, phys_dt, &
          phys_Play, phys_Pint, phys_Phi, phys_Phisurf, phys_Umag, phys_dU2, &
          phys_U, phys_V, phys_W, phys_Theta, Tsoil) ! updated values

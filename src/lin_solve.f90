@@ -418,6 +418,7 @@ contains
     d = dom%id + 1
     id = idx (i, j, offs, dims) + 1
 
+    ! Solve domain (mask logic): the Jacobi update at the active nodes
     if (dom%mask_n%elts(id) >= ADJZONE) &
          u_cur%data(d)%elts(id) = u_cur%data(d)%elts(id) &
          + jac_wgt_cur * (f_cur%data(d)%elts(id) - Au_cur%data(d)%elts(id)) / diag_cur%data(d)%elts(id)
@@ -539,6 +540,7 @@ contains
 
     id = idx (i, j, offs, dims) + 1
 
+    ! Norm over the solve domain (mask logic)
     if (dom%mask_n%elts(id) >= ADJZONE) call xsum_add (xsum, scalar(id)**2)
   end subroutine cal_l2
 
@@ -656,6 +658,7 @@ contains
 
     id = idx (i, j, offs, dims) + 1
 
+    ! Norm over the solve domain (mask logic)
     if (dom%mask_n%elts(id) >= ADJZONE) call xsum_add (xsum2(:,1), scalar(id)**2)
     call xsum_add (xsum2(:,2), scalar1(id) * scalar2(id))
   end subroutine cal_l2_dot
@@ -755,6 +758,7 @@ contains
     d = dom%id + 1
     id = idx (i, j, offs, dims) + 1
 
+    ! Residual on the solve domain (mask logic)
     if (dom%mask_n%elts(id) >= ADJZONE) res_cur%data(d)%elts(id) = f_cur%data(d)%elts(id) - Au_cur%data(d)%elts(id)
   end subroutine cal_res
 

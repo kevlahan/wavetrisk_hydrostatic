@@ -3,17 +3,17 @@ module barotropic_2d_mod
   ! Files needed to solve barotropic free surface
   
   use kind_mod,   only : dp
-  use domain_mod, only : first_step_node
   use shared_mod, only : AT_NODE, EDGE, N_BDRY, N_CHDRN, N_VARIABLE, NONE, POSIT, RESTRCT, S_MASS, S_TEMP, S_VELO, RT, DG, UP, &
        dt, grav_accel, level_start, level_end, ref_density, scalars, theta1, theta2, z_null, zlevels, zmax
 
   use comm_mpi_mod,    only : update_bdry
+  use computed_runs_mod, only : Slot_Runs, computed_runs, set_computed_runs
   use diagnostics_mod, only : cal_div
-  use domain_ops_mod,  only : apply_onescale, apply_onescale_to_patch, apply_interscale_to_patch3
+  use domain_ops_mod,  only : apply_interscale_to_patch3, compute_onescale, compute_onescale_to_patch
   use init_mod,        only : elliptic_solver
   use multi_level_mod, only : cpt_or_restr_flux, restrict_edge_field
   use ops_mod,         only : step1
-  use utils_mod,       only : equals_float_field, interp, phi_node, porous_density, zero_float_field
+  use utils_mod,       only : equals_float_field, interp, phi_node, porous_density
 
   use domain_mod, only : Domain, exner_fun, Float_Field, grid, dscalar, h_flux, horiz_flux, idx, laplacian_scalar, &
        mass, mean_m, temp, mean_t, scalar, scalar_2d, sol, sol_mean, topography, trend
@@ -38,14 +38,19 @@ contains
     real(dp),                  intent(in)    :: dt
     type(Float_Field), target, intent(inout) :: q(1:N_VARIABLE,1:zlevels)
 
-    integer :: d, ibeg, iend, k, v
+    integer :: d, i1, i2, k, r, v
+    type(Slot_Runs), pointer :: runs
 
+    ! At the computed nodes, without the fed halo slots (computed_runs_mod): WT_after_step follows
     do d = 1, size(grid)
-       ibeg = (1+2*(POSIT(S_MASS)-1))*first_step_node (grid(d)) + 1
-       iend = sol(S_MASS,1)%data(d)%length
+       call set_computed_runs (d, sol(S_VELO,1)%data(d)%length, sol(S_MASS,1)%data(d)%length)
+       runs => computed_runs(POSIT(S_MASS))
        do k = 1, zlevels
           do v = scalars(1), scalars(2)
-             q(v,k)%data(d)%elts(ibeg:iend) = sol(v,k)%data(d)%elts(ibeg:iend) + dt * trend(v,k)%data(d)%elts(ibeg:iend)
+             do r = 1, runs%n
+                i1 = runs%first(r); i2 = runs%last(r)
+                q(v,k)%data(d)%elts(i1:i2) = sol(v,k)%data(d)%elts(i1:i2) + dt * trend(v,k)%data(d)%elts(i1:i2)
+             end do
           end do
        end do
     end do
@@ -62,7 +67,8 @@ contains
     real(dp),          intent(in)            :: dt
     type(Float_Field), target, intent(inout) :: q(1:N_VARIABLE,1:zlevels)
 
-    integer :: d, ibeg, iend, k
+    integer :: d, i1, i2, k, r
+    type(Slot_Runs), pointer :: runs
 
     ! External pressure gradient
     call grad_eta
@@ -70,12 +76,16 @@ contains
     ! u_star is the restriction of the fine one
     call restrict_edge_field (horiz_flux(S_TEMP))
 
+    ! At the computed edges, without the fed halo slots (computed_runs_mod): WT_after_step follows
     do d = 1, size(grid)
-       ibeg = (1+2*(POSIT(S_VELO)-1))*first_step_node (grid(d)) + 1
-       iend = sol(S_VELO,1)%data(d)%length
+       call set_computed_runs (d, sol(S_VELO,1)%data(d)%length, sol(S_MASS,1)%data(d)%length)
+       runs => computed_runs(POSIT(S_VELO))
        do k = 1, zlevels
-          q(S_VELO,k)%data(d)%elts(ibeg:iend) = sol(S_VELO,k)%data(d)%elts(ibeg:iend) &
-               + dt * (trend(S_VELO,k)%data(d)%elts(ibeg:iend) + theta1 * horiz_flux(S_TEMP)%data(d)%elts(ibeg:iend))
+          do r = 1, runs%n
+             i1 = runs%first(r); i2 = runs%last(r)
+             q(S_VELO,k)%data(d)%elts(i1:i2) = sol(S_VELO,k)%data(d)%elts(i1:i2) &
+                  + dt * (trend(S_VELO,k)%data(d)%elts(i1:i2) + theta1 * horiz_flux(S_TEMP)%data(d)%elts(i1:i2))
+          end do
        end do
     end do
     q(S_VELO,1:zlevels)%bdry_uptodate = .false.
@@ -110,7 +120,7 @@ contains
              mean_m => sol_mean(S_MASS,k)%data(d)%elts
              mean_t => sol_mean(S_TEMP,k)%data(d)%elts
              do j = 1, grid(d)%lev(l)%length
-                call apply_onescale_to_patch (cal_barotropic_correction, grid(d), grid(d)%lev(l)%elts(j), k, 0, 1)
+                call compute_onescale_to_patch (cal_barotropic_correction, grid(d), grid(d)%lev(l)%elts(j), k, 0, 1)
              end do
              nullify (mass, temp, mean_m, mean_t)
           end do
@@ -179,19 +189,24 @@ contains
     
     implicit none
     
-    integer :: d, ibeg, iend, k
+    integer :: d, i1, i2, k, r
+    type(Slot_Runs), pointer :: runs
     
     ! External pressure gradient, restricted at kept parent edges (R_u, as in u_star): the coarse velocity update is then
     ! the restriction of the fine one, so that the transform after the step keeps the velocity the fine levels computed
     call grad_eta
     call restrict_edge_field (horiz_flux(S_TEMP))
     
+    ! At the computed edges, without the fed halo slots (computed_runs_mod): WT_after_step follows (free_surface_update)
     do d = 1, size(grid)
-       ibeg = (1+2*(POSIT(S_VELO)-1))*first_step_node (grid(d)) + 1
-       iend = sol(S_VELO,1)%data(d)%length
+       call set_computed_runs (d, sol(S_VELO,1)%data(d)%length, sol(S_MASS,1)%data(d)%length)
+       runs => computed_runs(POSIT(S_VELO))
        do k = 1, zlevels
-          sol(S_VELO,k)%data(d)%elts(ibeg:iend) = sol(S_VELO,k)%data(d)%elts(ibeg:iend) &
-               - theta1 * dt * horiz_flux(S_TEMP)%data(d)%elts(ibeg:iend)
+          do r = 1, runs%n
+             i1 = runs%first(r); i2 = runs%last(r)
+             sol(S_VELO,k)%data(d)%elts(i1:i2) = sol(S_VELO,k)%data(d)%elts(i1:i2) &
+                  - theta1 * dt * horiz_flux(S_TEMP)%data(d)%elts(i1:i2)
+          end do
        end do
     end do
     sol(S_VELO,1:zlevels)%bdry_uptodate = .false.
@@ -214,7 +229,7 @@ contains
     
     ! RHS of elliptic equation, -eta^*
     do l = level_end, level_start, -1
-       call apply_onescale (cal_rhs_elliptic, l, z_null, 0, 1)
+       call compute_onescale (cal_rhs_elliptic, l, z_null, 0, 1)
     end do
     sol(S_TEMP,zlevels+1)%bdry_uptodate = .false.
   end subroutine rhs_elliptic
@@ -254,7 +269,7 @@ contains
 
     call update_bdry (q, l, 933)
 
-    val = q ! every node of level l is set below (complete_elliptic_lo, no mask); no other level of the result is read
+    val = q ! every computed node of level l is set below (complete_elliptic_lo); no other level or node of the result is read
 
     ! Calculate external pressure gradient flux
     do d = 1, size(grid)
@@ -274,7 +289,7 @@ contains
        dscalar => Laplacian_scalar(S_MASS)%data(d)%elts
        h_flux  =>       horiz_flux(S_MASS)%data(d)%elts
        do j = 1, grid(d)%lev(l)%length
-          call apply_onescale_to_patch (cal_div, grid(d), grid(d)%lev(l)%elts(j), z_null, 0, 1)
+          call compute_onescale_to_patch (cal_div, grid(d), grid(d)%lev(l)%elts(j), z_null, 0, 1)
        end do
        nullify (dscalar, h_flux)
     end do
@@ -284,7 +299,7 @@ contains
     lo_q => q; call point_to (lo_val, val)
     do d = 1, size(grid)
        do j = 1, grid(d)%lev(l)%length
-          call apply_onescale_to_patch (complete_elliptic_lo, grid(d), grid(d)%lev(l)%elts(j), z_null, 0, 1)
+          call compute_onescale_to_patch (complete_elliptic_lo, grid(d), grid(d)%lev(l)%elts(j), z_null, 0, 1)
        end do
     end do
     nullify (lo_q, lo_val)
@@ -322,12 +337,12 @@ contains
     
     integer :: d, j
 
-    val = q; call zero_float_field (val, AT_NODE)
+    val = q ! the diagonal is set at the computed nodes below; the Jacobi iteration reads it where mask >= ADJZONE only
 
     call point_to (lo_val, val)
     do d = 1, size(grid)
        do j = 1, grid(d)%lev(l)%length
-          call apply_onescale_to_patch (cal_elliptic_lo_diag, grid(d), grid(d)%lev(l)%elts(j), z_null, 0, 1)
+          call compute_onescale_to_patch (cal_elliptic_lo_diag, grid(d), grid(d)%lev(l)%elts(j), z_null, 0, 1)
        end do
     end do
     nullify (lo_val)
@@ -434,7 +449,7 @@ contains
           dscalar => div_flux%data(d)%elts
           h_flux  => horiz_flux(S_MASS)%data(d)%elts
           do j = 1, grid(d)%lev(l)%length
-             call apply_onescale_to_patch (cal_div, grid(d), grid(d)%lev(l)%elts(j), z_null, 0, 1)
+             call compute_onescale_to_patch (cal_div, grid(d), grid(d)%lev(l)%elts(j), z_null, 0, 1)
           end do
           nullify (dscalar, h_flux)
        end do
@@ -458,12 +473,11 @@ contains
     do d = 1, size(grid)
        scalar_2d => q_2d%data(d)%elts
        
-       q_2d%data(d)%elts = 0.0_dp
        do k = 1, zlevels
           mass   =>               q(k)%data(d)%elts
           mean_m => sol_mean(S_MASS,k)%data(d)%elts
           do j = 1, grid(d)%lev(l)%length
-             call apply_onescale_to_patch (cal_height, grid(d), grid(d)%lev(l)%elts(j), k, 0, 1)
+             call compute_onescale_to_patch (cal_height, grid(d), grid(d)%lev(l)%elts(j), k, 0, 1)
           end do
           nullify (mass, mean_m)
        end do
@@ -493,7 +507,11 @@ contains
     
     dz = rho_dz / porous_density (d, id, zlev)
     
-    scalar_2d(id) = scalar_2d(id) + dz
+    if (zlev == 1) then ! the first layer starts the sum
+       scalar_2d(id) = dz
+    else
+       scalar_2d(id) = scalar_2d(id) + dz
+    end if
   end subroutine cal_height
   
 
@@ -538,6 +556,7 @@ contains
     id_chd = idx (i_chd, j_chd, offs_chd, dims_chd) + 1
     id_par = idx (i_par, j_par, offs_par, dims_par) + 1
 
+    ! Restriction (mask logic): copy the child value to the parents the restriction sets (RESTRCT)
     if (dom%mask_n%elts(id_par) >= RESTRCT) scalar(id_par) = scalar(id_chd)
   end subroutine eta_cpt_restr
 

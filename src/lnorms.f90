@@ -192,6 +192,7 @@ contains
     d  = dom%id + 1
     id = idx(i, j, offs, dims)
 
+    ! Norm over the active nodes (mask logic)
     if (dom%mask_n%elts(id+1) >= ADJZONE) then
        do v = scalars(1), scalars(2)
           lnorm(v,zlev) = max ( &
@@ -215,6 +216,7 @@ contains
     d  = dom%id + 1
     id = idx(i, j, offs, dims)
 
+    ! Norm over the active nodes (mask logic)
     if (dom%mask_n%elts(id+1) >= ADJZONE) then
        do v = scalars(1), scalars(2)
           lnorm(v,zlev) = min ( &
@@ -238,6 +240,7 @@ contains
 
     id = idx(i, j, offs, dims)
 
+    ! Norm over the active nodes (mask logic)
     if (dom%mask_n%elts(id+1) >= ADJZONE) &
          lnorm(S_VELO,zlev) = max (lnorm(S_VELO,zlev), u_mag (dom, i, j, zlev, offs, dims))
   end subroutine linf_velo
@@ -256,6 +259,7 @@ contains
 
     id = idx(i, j, offs, dims)
 
+    ! Norm over the active nodes (mask logic)
     if (dom%mask_n%elts(id+1) >= ADJZONE) &
          lnorm(S_VELO,zlev) = min (lnorm(S_VELO,zlev), u_mag (dom, i, j, zlev, offs, dims))
   end subroutine lmin_velo

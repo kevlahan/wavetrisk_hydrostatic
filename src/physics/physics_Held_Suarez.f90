@@ -16,10 +16,9 @@ module physics_Held_Suarez_mod
   use diagnostics_mod, only : cal_surf_press, integrate_pressure_up
   use domain_mod,      only : DOMAIN, Float_Field, grid, dmass, dtemp, dvelo, exner, exner_fun, mass, temp, velo, mean_m, mean_t, &
        sol, sol_mean, id_edge, idx
-  use domain_ops_mod,  only : apply_onescale_to_patch
+  use domain_ops_mod,  only : compute_onescale_to_patch, compute_owned_onescale_to_patch
   use geom_mod,        only : cart2sph
   use sso_mod,         only : sso_drag
-  use utils_mod,       only : zero_float
   
   implicit none
 
@@ -51,7 +50,8 @@ contains
 
     call update_bdry (q, NONE, 941)
 
-    call zero_float (dq)
+    ! The trend is computed at the computed nodes and edges only (domain_ops_mod, COMPUTED NODES); the update reads it there
+    ! only (time_integr_mod's Euler_split_step)
 
     ! Current surface pressure
     call cal_surf_press (q(1:N_VARIABLE,1:zlevels))
@@ -72,16 +72,16 @@ contains
           exner  =>       exner_fun(k)%data(d)%elts
           
           do p = MIN_LEVEL_PATCH+1, grid(d)%patch%length
-             call apply_onescale_to_patch (integrate_pressure_up, grid(d), p-1, k, 0, 1)
-             call apply_onescale_to_patch (trend_scalars,         grid(d), p-1, k, 0, 1)
-             call apply_onescale_to_patch (trend_velo,            grid(d), p-1, k, 0, 0)
+             call compute_onescale_to_patch       (integrate_pressure_up, grid(d), p-1, k, 0, 1)
+             call compute_onescale_to_patch       (trend_scalars,         grid(d), p-1, k, 0, 1)
+             call compute_owned_onescale_to_patch (trend_velo,            grid(d), p-1, k, 0, 0)
           end do
           nullify (dmass, dtemp, exner, mass, mean_m, mean_t, temp, velo)
 
           ! Add SSO drag
           if (sso) then
              do p = MIN_LEVEL_PATCH+1, grid(d)%patch%length
-                call apply_onescale_to_patch (trend_velo_sso, grid(d), p-1, z_null, 0, 0)
+                call compute_owned_onescale_to_patch (trend_velo_sso, grid(d), p-1, z_null, 0, 0)
              end do
           end if
           nullify (dvelo)

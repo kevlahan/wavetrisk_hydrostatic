@@ -10,12 +10,13 @@ module multi_level_mod
 
   use comm_mpi_mod,    only : update_bdry, update_bdry__start, update_bdry__finish
   use diagnostics_mod, only : cal_div, cal_surf_press, integrate_pressure_up, post_vort
-  use domain_ops_mod,  only : apply_interscale_to_patch, apply_interscale_to_patch3, apply_onescale_to_patch, apply_to_penta_d, &
-       apply_interscale_d
+  use domain_ops_mod,  only : apply_interscale_to_patch, apply_interscale_to_patch3, apply_to_penta_d, apply_interscale_d, &
+       compute_onescale_to_patch, compute_owned_onescale_to_patch, computed_owner
   use init_mod,        only : u_source    
   use ops_mod,         only : du_grad, du_source, post_step1, scalar_trend, step1
   use patch_mod,       only : PATCH_SIZE
-  use utils_mod,       only : zero_float
+  use zero_poison_mod, only : poison_trend
+  use computed_runs_mod, only : zero_unfed_halo
   
   use dyn_arrays, only : Float_Array
   use domain_mod, only : Domain, Float_Field, grid, bernoulli, exner, exner_fun, ke, qe, mean_m, mean_t, sol, sol_mean, &
@@ -62,8 +63,10 @@ contains
 
     call update_bdry (q, NONE, 967)
 
-    ! Initialize trends
-    call zero_float (dq)
+    ! The trends are computed at the computed nodes and edges only (domain_ops_mod, COMPUTED NODES): no zero is written
+    ! elsewhere, and nothing reads the trend there (the Runge-Kutta updates of time_integr_mod skip those slots)
+    call poison_trend (dq) ! ZERO-node poison build only (zero_poison_mod): NaN in the trend where it is not computed
+    call zero_unfed_halo (dq) ! the unfed halo slots that the flux restriction reads hold zero (computed_runs_mod)
 
     ! Compute surface pressure on all grids
     call cal_surf_press (q(1:N_VARIABLE,1:zlevels))
@@ -174,6 +177,7 @@ contains
     idE_chd  = idx (i_chd+1, j_chd,   offs_chd, dims_chd)
     idNE_chd = idx (i_chd+1, j_chd+1, offs_chd, dims_chd)
     idN_chd  = idx (i_chd,   j_chd+1, offs_chd, dims_chd)
+    ! Restriction (mask logic): kept child half-edges (ADJZONE) are restricted onto the parent edge
     if (dom%mask_e%elts(EDGE*id_chd+RT+1) >= ADJZONE) &
          dvelo(EDGE*id_par+RT+1) = 0.5_dp * (dvelo(EDGE*id_chd+RT+1) + dvelo(EDGE*idE_chd+RT+1))
     if (dom%mask_e%elts(EDGE*id_chd+DG+1) >= ADJZONE) &
@@ -288,7 +292,7 @@ contains
        
        ! Compute horizontal fluxes, potential vorticity (qe), Bernoulli, Exner (incompressible case) etc
        do j = 1, grid(d)%lev(l)%length
-          call apply_onescale_to_patch (integrate_pressure_up, grid(d), grid(d)%lev(l)%elts(j), k, 0, 1)
+          call compute_onescale_to_patch (integrate_pressure_up, grid(d), grid(d)%lev(l)%elts(j), k, 0, 1)
           call step1 (dq, q, grid(d), grid(d)%lev(l)%elts(j), k, 0)
        end do
        call apply_to_penta_d (post_step1, grid(d), l, z_null)
@@ -432,7 +436,7 @@ contains
                 dscalar => layer_divu(k)%data(d)%elts
                 h_flux  => layer_flux(S_MASS,k)%data(d)%elts
                 do j = 1, grid(d)%lev(l)%length
-                   call apply_onescale_to_patch (cal_div, grid(d), grid(d)%lev(l)%elts(j), z_null, 0, 1)
+                   call compute_onescale_to_patch (cal_div, grid(d), grid(d)%lev(l)%elts(j), z_null, 0, 1)
                 end do
                 nullify (dscalar, h_flux)
              end do
@@ -476,7 +480,7 @@ contains
                    dscalar => layer_lap(v,k)%data(d)%elts
                    h_flux  => layer_flux(v,k)%data(d)%elts
                    do j = 1, grid(d)%lev(l)%length
-                      call apply_onescale_to_patch (cal_div, grid(d), grid(d)%lev(l)%elts(j), z_null, 0, 1)
+                      call compute_onescale_to_patch (cal_div, grid(d), grid(d)%lev(l)%elts(j), z_null, 0, 1)
                    end do
                    nullify (dscalar, h_flux)
                 end do
@@ -513,7 +517,7 @@ contains
                 dscalar => layer_lapdivu(k)%data(d)%elts
                 h_flux  => layer_flux(S_MASS,k)%data(d)%elts
                 do j = 1, grid(d)%lev(l)%length
-                   call apply_onescale_to_patch (cal_div, grid(d), grid(d)%lev(l)%elts(j), z_null, 0, 1)
+                   call compute_onescale_to_patch (cal_div, grid(d), grid(d)%lev(l)%elts(j), z_null, 0, 1)
                 end do
                 nullify (dscalar, h_flux)
              end do
@@ -540,7 +544,7 @@ contains
           dscalar => dq(v,k)%data(d)%elts
           h_flux  => horiz_flux(v)%data(d)%elts
           do j = 1, grid(d)%lev(l)%length
-             call apply_onescale_to_patch (scalar_trend, grid(d), grid(d)%lev(l)%elts(j), k, 0, 1)
+             call compute_onescale_to_patch (scalar_trend, grid(d), grid(d)%lev(l)%elts(j), k, 0, 1)
           end do
           nullify (dscalar, h_flux)
        end do
@@ -581,7 +585,7 @@ contains
           call once_velocity_sweep (grid(d), k, l)
        else
           do j = 1, grid(d)%lev(level_end)%length
-             call apply_onescale_to_patch (u_source, grid(d), grid(d)%lev(level_end)%elts(j), k, 0, 0)
+             call compute_owned_onescale_to_patch (u_source, grid(d), grid(d)%lev(level_end)%elts(j), k, 0, 0)
           end do
        end if
 
@@ -612,7 +616,7 @@ contains
        exner     => exner_fun(k)%data(d)%elts
        bernoulli => grid(d)%bernoulli%elts
        do p = MIN_LEVEL_PATCH+1, grid(d)%patch%length
-          call apply_onescale_to_patch (du_grad, grid(d), p-1, k, 0, 0)
+          call compute_owned_onescale_to_patch (du_grad, grid(d), p-1, k, 0, 0)
        end do
        nullify (mass, temp, mean_m, mean_t, dvelo, exner, bernoulli)
     end do
@@ -632,7 +636,7 @@ contains
        vort      => grid(d)%vort%elts
        Laplacian => Laplacian_vector(S_ROTU)%data(d)%elts
        do j = 1, grid(d)%lev(l)%length
-          call apply_onescale_to_patch (cal_Laplacian_rotu, grid(d), grid(d)%lev(l)%elts(j), z_null, 0, 0)
+          call compute_owned_onescale_to_patch (cal_Laplacian_rotu, grid(d), grid(d)%lev(l)%elts(j), z_null, 0, 0)
        end do
        nullify (vort, Laplacian)
     end do
@@ -729,6 +733,7 @@ contains
     id_chd = idx (i_chd, j_chd, offs_chd, dims_chd)
     id_par = idx (i_par, j_par, offs_par, dims_par)
 
+    ! Restriction (mask logic): copy the child value to the parents the restriction sets (RESTRCT)
     if (dom%mask_n%elts(id_par+1) >= RESTRCT) scalar(id_par+1) = scalar(id_chd+1)
   end subroutine scalar_cpt_restr
 
@@ -743,7 +748,7 @@ contains
     do j = 1, dom%lev(l)%length
        p_par = dom%lev(l)%elts(j)
        if (any(dom%patch%elts(p_par+1)%children == 0)) &
-            call apply_onescale_to_patch (u_source, dom, p_par, zlev, 0, 0)
+            call compute_owned_onescale_to_patch (u_source, dom, p_par, zlev, 0, 0)
        call apply_interscale_to_patch (u_source_cpt_restr, dom, p_par, zlev, 0, 0)
     end do
   end subroutine once_velocity_sweep
@@ -768,9 +773,12 @@ contains
     idNE_chd = idx (i_chd+1, j_chd+1, offs_chd, dims_chd)
     idN_chd  = idx (i_chd,   j_chd+1, offs_chd, dims_chd)
 
-    if (minval(dom%mask_e%elts(EDGE*id_chd+RT+1:EDGE*id_chd+UP+1)) < ADJZONE) &
+    ! Computed at the parent (if it is a computed node: domain_ops_mod, COMPUTED NODES) where a child half-edge is not kept,
+    ! restricted below where it is
+    if (minval(dom%mask_e%elts(EDGE*id_chd+RT+1:EDGE*id_chd+UP+1)) < ADJZONE .and. computed_owner (dom, id_par)) &
          call u_source (dom, i_par, j_par, zlev, offs_par, dims_par)
 
+    ! Restriction (mask logic): kept child half-edges (ADJZONE) are restricted onto the parent edge
     if (dom%mask_e%elts(EDGE*id_chd+RT+1) >= ADJZONE) &
          dvelo(EDGE*id_par+RT+1) = dvelo(EDGE*id_chd+RT+1) + dvelo(EDGE*idE_chd+RT+1)
 
@@ -827,6 +835,7 @@ contains
              do j = 0, PATCH_SIZE/2-1
                 do i = 0, PATCH_SIZE/2-1
                    parent = EDGE*idx(i+chd_offs(1,c), j+chd_offs(2,c), offs_par, dims_par)+1
+                   ! Restriction plan (mask logic): the parent edges the restriction sets (RESTRCT)
                    active = dom%mask_e%elts(parent+RT:parent+UP) >= RESTRCT
                    if (.not.any(active)) cycle
                    n = n+1
@@ -1019,7 +1028,7 @@ contains
           dscalar => divu_f%data(d)%elts
           h_flux  => horiz_flux(S_MASS)%data(d)%elts
           do j = 1, grid(d)%lev(l)%length
-             call apply_onescale_to_patch (cal_div, grid(d), grid(d)%lev(l)%elts(j), z_null, 0, 1)
+             call compute_onescale_to_patch (cal_div, grid(d), grid(d)%lev(l)%elts(j), z_null, 0, 1)
           end do
           nullify (dscalar, h_flux)
        end do
