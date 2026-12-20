@@ -25,7 +25,7 @@ module main_mod
   use geom_mod,           only : number_hex
   use init_mod,           only : z_coords
   use integrate_mod,      only : integrate_hex, integrate_tri
-  use checkpoint_mod,     only : dump_adapt_mpi, load_adapt_mpi, loaded_version, read_checkpoint_directory, remap_pending
+  use checkpoint_mod,     only : dump_adapt_mpi, load_adapt_mpi, loaded_version, read_checkpoint_directory
   use io_vtk_mod,         only : write_and_export
   use lin_solve_mod,      only : Full_Multigrid, Scheduled_Relaxation_Jacobi
   use lnorms_mod,         only : lnorm
@@ -66,12 +66,11 @@ module main_mod
 
   private
   public :: cpt_min_mass, initialize, restart, time_step
-  public :: dt_taken, pending_replayed, split_step_case
-  protected :: dt_taken, pending_replayed
+  public :: dt_taken, split_step_case
+  protected :: dt_taken
 
   ! A driver's own split step (drake's relaxation, jet's nudging): split_steps takes it last, with the step's size h.
-  ! Null unless the driver sets it. Set before initialize, it is also part of the split steps a restart from a checkpoint
-  ! written before the reordering takes (pending_replayed)
+  ! Null unless the driver sets it
   abstract interface
      subroutine split_step_sub (h)
        import :: dp
@@ -80,17 +79,13 @@ module main_mod
   end interface
   procedure (split_step_sub), pointer :: split_step_case => null ()
 
-  ! Whether the last restart took the pending split steps of a checkpoint written before the reordering (version 5 with
-  ! remap_pending): a driver whose split step is set only after initialize (jet) takes its own then
-  logical :: pending_replayed = .false.
-
   integer, dimension(:), allocatable :: n_active_edges, n_active_nodes, node_level_start, edge_level_start
   real(dp)                           :: dt_new, initial_total_mass, time_mult
   real(dp)                           :: dt_loc, min_mass_loc
 
   ! Size of the step time_step took last (0 before the first step). print_log reports it, not dt: a checkpoint's restart
-  ! sets dt to the next step's size. Checkpoints save it (version 5), so a restart leaves it unchanged and a fresh restart
-  ! from a save at a step gets it
+  ! sets dt to the next step's size. A restart leaves it unchanged (checkpoints do not hold it: a new process resuming
+  ! takes a step before it logs)
   real(dp)                           :: dt_taken = 0.0_dp
 
   ! The regrid (regrid_due): all ranks' stored nodes and the busiest rank's stored nodes per active node right after the
@@ -204,7 +199,7 @@ contains
     call initialize_thresholds
 
 #ifdef PHYSICS
-    ! (unless a resume's restart already did, before the step it took: see restart)
+    ! (once per process)
     if (physics_model .and. physics_type == "Simple" .and. .not. physics_initialized) call init_physics
 #endif
   end subroutine initialize
@@ -341,7 +336,7 @@ contains
        write (6,'(a,i4,a,es10.4,/)') 'Saving checkpoint ', cp_idx, ' at time [day] = ', time / DAY
     end if
 
-    call dump_adapt_mpi (cp_idx, dt_taken, prepare_load=.true.) ! restart loads it next
+    call dump_adapt_mpi (cp_idx, prepare_load=.true.) ! restart loads it next
     call restart
 
   end subroutine write_checkpoint
@@ -371,39 +366,21 @@ contains
     call barrier
 
     call init_structures          ! initialize coarsest grid and distribute load
-    call load_adapt_mpi (cp_idx, dt_taken) ! load checkpoint data (and the size of the step taken before the save)
+    call load_adapt_mpi (cp_idx) ! load checkpoint data
     load_step = istep_cumul ! the checkpoint's step (regrid_due counts the steps since)
     if (NCAR_topo) call load_topo ! load topography data
 
     ! Compute masks based on active wavelets in saved data
     call adapt (set_thresholds, .false.)  
-    ! A version-5 checkpoint holds the live MIN_LEVEL values: the inverse transform starts there. Version 1 holds only
-    ! their restriction onto the root, from which MIN_LEVEL is rebuilt as before
-    if (loaded_version == 5) then
+    ! A version 6 checkpoint holds the live MIN_LEVEL values: the inverse transform starts there. Version 1 holds only
+    ! their restriction onto the root, from which MIN_LEVEL is rebuilt as before. A checkpoint is the state at the end of
+    ! a step (time_step): nothing is pending
+    if (loaded_version == 6) then
        call inverse_wavelet_transform (wav_coeff, sol, jmin_in=level_start)
        if (vert_diffuse) call inverse_scalar_transform (wav_tke, tke, jmin_in=level_start)
     else
        call inverse_wavelet_transform (wav_coeff, sol, jmin_in=level_start-1)
        if (vert_diffuse) call inverse_scalar_transform (wav_tke, tke, jmin_in=level_start-1)
-    end if
-
-    ! A checkpoint is the state at the end of a step (time_step): nothing is pending. A version-5 checkpoint written before
-    ! the reordering (remap_pending) holds the state after its step's dynamics and adapt, before that step's split steps
-    ! and remap: take them now, with the size of the step taken (dt_taken), which completes the step in the order it was
-    ! saved in; the run then goes on in the current order. The physics receives the state at its own time (time), as in
-    ! time_step. A version 1 checkpoint has nothing pending
-    pending_replayed = remap_pending
-    if (remap_pending) then
-#ifdef PHYSICS
-       ! A new process resuming takes them here, before initialize gets to init_physics: initialize the Simple physics
-       ! first (its parameters read, its work arrays allocated, its saved state kept: physics_checkpoint_restart), as
-       ! for any step it takes. Nothing else the split steps and the remap use is set after the restart
-       if (physics_model .and. trim (physics_type) == "Simple" .and. .not. physics_initialized) call init_physics
-#endif
-       dt = dt_taken
-       call split_steps (dt_taken)
-       call remap_step (adapt_follows = .false.)
-       remap_pending = .false.
     end if
 
     if (trim(test_case) /= "spherical_harmonics") then
@@ -422,9 +399,6 @@ contains
 
        dt_new = cpt_dt ()
        dt = dt_new
-
-       ! Version 1 does not hold the size of the step taken before the save: use the next step's, as before
-       if (loaded_version == 1) dt_taken = dt_new
 
        if (rank == 0 .and. .not. quiet) then
           write (6,'(/,A,es12.6,3(A,es8.2),A,I2,A,I9,/)') &
@@ -489,7 +463,7 @@ contains
     ! !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
     !    Vertical remap when due, at the end of the dynamics
     ! !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
-    call remap_step (adapt_follows = .true.)
+    call remap_step
     if (log_total_mass) call cal_total_mass (.false.) ! change in total mass
 
     ! !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
@@ -563,7 +537,7 @@ contains
     step     = istep_cumul
 
     istep_run = istep
-    call dump_adapt_mpi (cp_idx, dt_taken, in_memory=.true.)
+    call dump_adapt_mpi (cp_idx, in_memory=.true.)
     call restart (from_memory=.true.) ! sets dt_new
     ! The restart counts the steps from 0 again (init_basic), as a save's does, and runs with istep = 0 (update_case then
     ! sets its fields on the whole grid). A run without the regrid goes on counting: time_step's save test (no save at
@@ -637,24 +611,23 @@ contains
     if (associated (split_step_case)) call split_step_case (h)
   end subroutine split_steps
 
-  subroutine remap_step (adapt_follows)
+  subroutine remap_step
     ! Vertical remapping when due (remap = .true.): minimum relative mass below min_mass_remap, or every iremap_max steps.
     ! A split step: the remap moves the nodes where the dynamics computes trends (mask >= TRSK, remap.f90); the increments
     ! of the nodes split_col flags are restricted, then transformed (split_step_end), which rebuilds the other nodes from
     ! them, so that no trend reads values still on the old vertical grid. The TKE closure's tke likewise (remap_tke moves
-    ! it at the same nodes). adapt_follows: the remap follows the dynamics, whose last transform was forward only, and
-    ! precedes the adapt. The inverse transform then runs first (the remap reads every level), and the remap's own
-    ! transform is forward only, as the dynamics' (the adapt's inverse transform rebuilds the finer levels)
+    ! it at the same nodes). The remap follows the dynamics, whose last transform was forward only, and precedes the
+    ! adapt. The inverse transform then runs first (the remap reads every level), and the remap's own transform is forward
+    ! only, as the dynamics' (the adapt's inverse transform rebuilds the finer levels)
     implicit none
-    logical, intent(in) :: adapt_follows
 
     if (remap_due ()) then ! without remap, never (was every iremap_max)
        if (rank == 0 .and. log_min_mass) write (6,'(a)') 'Remapping vertical coordinates ...'
-       if (adapt_follows) call inverse_wavelet_transform (wav_coeff, sol)
+       call inverse_wavelet_transform (wav_coeff, sol)
        call split_step_start (sol(:,1:zlevels))
        if (tke_closure) call split_scalar_start (tke)
        call remap_vertical_coordinates
-       call split_step_end (sol(:,1:zlevels), wav_coeff(:,1:zlevels), inverse = .not. adapt_follows)
+       call split_step_end (sol(:,1:zlevels), wav_coeff(:,1:zlevels), inverse = .false.)
        if (tke_closure) call split_scalar_end (tke, wav_tke)
        iremap = 1
     else

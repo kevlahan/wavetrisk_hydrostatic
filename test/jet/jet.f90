@@ -140,12 +140,8 @@ program jet
   cp_zonal = cp_idx
   if (tau_nudge > 1e-16_dp .and. resume_init < 0 .and. cp_idx >= 0) call write_zonal_state (cp_idx)
 
-  ! The nudging is a split step of time_step's (nudge_step), set here as it needs the zonal means. A checkpoint written
-  ! before the reordering had its step's nudging pending: the restart took the other split steps, take it now
-  if (tau_nudge > 1e-16_dp) then
-     if (pending_replayed) call nudge_step (dt_taken)
-     split_step_case => nudge_step
-  end if
+  ! The nudging is a split step of time_step's (nudge_step), set here as it needs the zonal means
+  if (tau_nudge > 1e-16_dp) split_step_case => nudge_step
 
   ! Initialize diagnostic variables
   call init_diagnostics
