@@ -2,10 +2,12 @@ module comm_mod
   use kind_mod,   only : dp
 
   use shared_mod, only : ADJZONE, AT_EDGE, AT_NODE, Coord, EDGE, N_GLO_DOMAIN, NODE, NONE, &
-       EAST, NORTH, NORTHEAST, NORTHWEST, SOUTH, SOUTHEAST, SOUTHWEST, WEST, POLE, RT, DG, UP, N_BDRY, BDRY_THICKNESS
+       EAST, NORTH, NORTHEAST, NORTHWEST, SOUTH, SOUTHEAST, SOUTHWEST, WEST, POLE, RT, DG, UP, N_BDRY, BDRY_THICKNESS, &
+       IJMINUS, IMINUSJPLUS, JMINUS
 
   use arch_mod,   only : glo_id, loc_id, owner, rank
-  use domain_mod, only : get_offs_domain, grid, Domain, Float_Field, idx, idx__fast, nidx, is_penta
+  use domain_mod, only : get_offs_domain, grid, Domain, Float_Field, idx, idx__fast, nidx, is_penta, &
+       find_neigh_patch_Domain, sides_dims
   use dyn_arrays, only : append, extend
   use patch_mod,  only : LAST, LAST_BDRY, PATCH_SIZE
 
@@ -21,6 +23,14 @@ module comm_mod
   public :: halo_edge_fed, halo_slot_fed, set_halo_fed
 
   
+  ! update_comm: STRIP_FED times the strip state is added to c in a record (feed_absent_strip): STRIP_NONE nothing fed
+  ! yet, STRIP_PART some slots left out for lack of storage (fed again at the next call), STRIP_FULL the whole strip
+  integer, parameter  :: STRIP_FED = 8, STRIP_NONE = 0, STRIP_PART = 1, STRIP_FULL = 2
+
+  ! HALO RULES 11 (feed_absent_strip, update_comm). absent_strip: the patch whose strip gets entries does not exist, so
+  ! a slot in a neighbour region that holds no storage yet is left out, and strip_short is set. skip_fed: a slot that
+  ! is already fed is left out (part of the strip was fed before). All are false outside those calls.
+  logical :: absent_strip = .false., skip_fed = .false., strip_short = .false.
   integer, parameter  :: shift_arr(4,4) = reshape ([ 0, 1, 1, 1, 1, 1, 0, 1, 1, 0, 0, 0, 0, 0, 1, 0 ], [ 4, 4 ])
   
   real(dp) :: sync_val
@@ -284,6 +294,11 @@ contains
     if (i < 0 .or. i >= PATCH_SIZE) return
     if (j < 0 .or. j >= PATCH_SIZE) return
 
+    if (id < 0) return ! absent_strip: the slot has no storage yet (create_comm_strip_e)
+    if (skip_fed) then
+       if (fed_before (dom, e, id)) return
+    end if
+
     if (e == NODE) then
        call create_pack_st (dom, AT_NODE, src, i, j, pa, e, id*orient)
     else
@@ -295,24 +310,14 @@ contains
 
   
   subroutine create_comm_e (dom, p, s, e)
+    ! Receive entries for component e of the boundary patch on side s of patch p (create_comm_strip_e)
     implicit none
 
     type(Domain), intent(inout) :: dom
     integer,      intent(in)    :: p, s, e
 
-    integer :: b, e_pack
-    integer :: i, i_pack, i_recv
-    integer :: j, j_pack, j_recv
-    integer :: ngb_pa
-    integer :: orient, rot
-    integer :: s_adj, shift
-    integer :: src
-    integer :: t_last, t_next, typ
-
     integer :: offs(N_BDRY+1)
     integer :: dims(2,N_BDRY+1)
-
-    logical :: last_rotated, next_rotated
 
     call get_offs_Domain(dom, p, offs, dims)
 
@@ -322,7 +327,31 @@ contains
        error stop "create_comm_e: side is not a boundary patch"
     end if
 
-    b   = -dom%patch%elts(p+1)%neigh(s)
+    call create_comm_strip_e (dom, offs, dims, -dom%patch%elts(p+1)%neigh(s), s, e)
+  end subroutine create_comm_e
+
+
+  subroutine create_comm_strip_e (dom, offs, dims, b, s, e)
+    ! Receive entries for component e (NODE, or the edges RT, DG, UP) of boundary patch b, which lies on side s of a
+    ! patch whose index offsets are offs, dims (get_offs_Domain). Only offs(s+1), dims(:,s+1) are read, so the patch
+    ! itself need not exist (feed_absent_strip).
+    implicit none
+
+    type(Domain), intent(inout) :: dom
+    integer,      intent(in)    :: offs(N_BDRY+1), dims(2,N_BDRY+1)
+    integer,      intent(in)    :: b, s, e
+
+    integer :: e_pack
+    integer :: i, i_pack, i_recv
+    integer :: j, j_pack, j_recv
+    integer :: ngb_pa
+    integer :: orient, rot
+    integer :: s_adj, shift
+    integer :: src
+    integer :: t_last, t_next, typ
+
+    logical :: last_rotated, next_rotated
+
     typ = dom%bdry_patch%elts(b+1)%side
 
     if (typ < 1) return
@@ -386,7 +415,7 @@ contains
 
              call create_pack_st2( &
                   dom, src, i_pack, j_pack, ngb_pa, e, &
-                  idx(i_recv, j_recv, offs, dims), e_pack, orient)
+                  slot_id (i_recv, j_recv), e_pack, orient)
           end do
        end do
 
@@ -399,7 +428,7 @@ contains
 
              call create_pack_st2( &
                   dom, src, i_pack, j_pack, ngb_pa, e, &
-                  idx(i_recv, j_recv, offs, dims), e_pack, orient)
+                  slot_id (i_recv, j_recv), e_pack, orient)
           end do
        end do
 
@@ -412,7 +441,7 @@ contains
 
              call create_pack_st2( &
                   dom, src, i_pack, j_pack, ngb_pa, e, &
-                  idx(i_recv, j_recv, offs, dims), e_pack, orient)
+                  slot_id (i_recv, j_recv), e_pack, orient)
           end do
        end do
 
@@ -425,7 +454,7 @@ contains
 
              call create_pack_st2( &
                   dom, src, i_pack, j_pack, ngb_pa, e, &
-                  idx(i_recv, j_recv, offs, dims), e_pack, orient)
+                  slot_id (i_recv, j_recv), e_pack, orient)
           end do
        end do
 
@@ -443,7 +472,7 @@ contains
 
                 call create_pack_st2( &
                      dom, src, i_pack, j_pack, ngb_pa, e, &
-                     idx(i_recv, j_recv, offs, dims), &
+                     slot_id (i_recv, j_recv), &
                      e_pack, orient)
              end do
           end do
@@ -461,7 +490,7 @@ contains
 
                 call create_pack_st2( &
                      dom, src, i_pack, j_pack, ngb_pa, e, &
-                     idx(i_recv, j_recv, offs, dims), &
+                     slot_id (i_recv, j_recv), &
                      e_pack, orient)
              end do
           end do
@@ -476,7 +505,7 @@ contains
 
                 call create_pack_st2( &
                      dom, src, i_pack, j_pack, ngb_pa, e, &
-                     idx(i_recv, j_recv, offs, dims), &
+                     slot_id (i_recv, j_recv), &
                      e_pack, orient)
              end do
           end do
@@ -495,7 +524,7 @@ contains
 
                 call create_pack_st2( &
                      dom, src, i_pack, j_pack, ngb_pa, e, &
-                     idx(i_recv, j_recv, offs, dims), &
+                     slot_id (i_recv, j_recv), &
                      e_pack, orient)
              end do
           end do
@@ -512,7 +541,7 @@ contains
 
                 call create_pack_st2( &
                      dom, src, i_pack, j_pack, ngb_pa, e, &
-                     idx(i_recv, j_recv, offs, dims), &
+                     slot_id (i_recv, j_recv), &
                      e_pack, orient)
              end do
           end do
@@ -527,7 +556,7 @@ contains
 
                 call create_pack_st2( &
                      dom, src, i_pack, j_pack, ngb_pa, e, &
-                     idx(i_recv, j_recv, offs, dims), &
+                     slot_id (i_recv, j_recv), &
                      e_pack, orient)
              end do
           end do
@@ -546,7 +575,7 @@ contains
 
                 call create_pack_st2( &
                      dom, src, i_pack, j_pack, ngb_pa, e, &
-                     idx(i_recv, j_recv, offs, dims), &
+                     slot_id (i_recv, j_recv), &
                      e_pack, orient)
              end do
           end do
@@ -563,7 +592,7 @@ contains
 
                 call create_pack_st2( &
                      dom, src, i_pack, j_pack, ngb_pa, e, &
-                     idx(i_recv, j_recv, offs, dims), &
+                     slot_id (i_recv, j_recv), &
                      e_pack, orient)
              end do
           end do
@@ -580,7 +609,7 @@ contains
 
                 call create_pack_st2( &
                      dom, src, i_pack, j_pack, ngb_pa, e, &
-                     idx(i_recv, j_recv, offs, dims), &
+                     slot_id (i_recv, j_recv), &
                      e_pack, orient)
              end do
           end do
@@ -599,7 +628,7 @@ contains
 
                 call create_pack_st2( &
                      dom, src, i_pack, j_pack, ngb_pa, e, &
-                     idx(i_recv, j_recv, offs, dims), &
+                     slot_id (i_recv, j_recv), &
                      e_pack, orient)
              end do
           end do
@@ -616,7 +645,7 @@ contains
 
                 call create_pack_st2( &
                      dom, src, i_pack, j_pack, ngb_pa, e, &
-                     idx(i_recv, j_recv, offs, dims), &
+                     slot_id (i_recv, j_recv), &
                      e_pack, orient)
              end do
           end do
@@ -631,16 +660,68 @@ contains
 
                 call create_pack_st2( &
                      dom, src, i_pack, j_pack, ngb_pa, e, &
-                     idx(i_recv, j_recv, offs, dims), &
+                     slot_id (i_recv, j_recv), &
                      e_pack, orient)
              end do
           end do
        end if
 
     case default
-       error stop "create_comm_e: invalid side index"
+       error stop "create_comm_strip_e: invalid side index"
     end select
-  end subroutine create_comm_e
+
+  contains
+
+    integer function slot_id (i, j)
+      ! The slot at (i, j) of the patch frame (idx); with absent_strip -1 where that neighbour region has no storage
+      integer, intent(in) :: i, j
+
+      integer :: r
+
+      slot_id = -1
+
+      if (absent_strip) then
+         if (i < 0) then
+            r = merge (IJMINUS, merge (IMINUSJPLUS, WEST, j >= PATCH_SIZE), j < 0)
+         else if (i >= PATCH_SIZE) then
+            r = merge (SOUTHEAST, merge (NORTHEAST, EAST, j >= PATCH_SIZE), j < 0)
+         else
+            r = merge (JMINUS, merge (NORTH, 0, j >= PATCH_SIZE), j < 0)
+         end if
+         if (offs(r+1) < 0) then
+            strip_short = .true.
+            return
+         end if
+      end if
+
+      slot_id = idx (i, j, offs, dims)
+    end function slot_id
+  end subroutine create_comm_strip_e
+
+
+  logical function fed_before (dom, e, id)
+    ! True if slot id (e = NODE: a node, else edge e of node id) of dom was in a receive list when the fed map was last
+    ! built (set_halo_fed). A slot added since is not in the map and is not fed.
+    implicit none
+
+    type(Domain), intent(in) :: dom
+    integer,      intent(in) :: e, id
+
+    integer :: d, k
+
+    fed_before = .false.
+    if (.not. allocated (halo_fed)) return
+
+    d = dom%id + 1
+    if (d > size (halo_fed)) return
+
+    if (e == NODE) then
+       if (id+1 <= size (halo_fed(d)%elts)) fed_before = halo_fed(d)%elts(id+1)
+    else
+       k = EDGE*id + e
+       if (k+1 <= size (halo_fed_e(d)%elts)) fed_before = halo_fed_e(d)%elts(k+1)
+    end if
+  end function fed_before
 
   
   function rot_direction (dom, typ) result(val)
@@ -1182,6 +1263,12 @@ contains
 
   
   subroutine update_comm (dom)
+    ! Installs the connections that other Domains announced (comm_patch_conn): record [ngb_pa, c, p_par, s] says that
+    ! patch ngb_pa of Domain src_glo lies across side s of child c of patch p_par, at the same level. A record whose
+    ! child does not exist yet is kept for a later call. HALO RULES 11: its strip is fed all the same where a neighbour
+    ! of the absent child already holds it (feed_absent_strip); the record then keeps c + STRIP_FED*state, a strip fed
+    ! in part is fed again at each call until it is whole, and when the child appears, create_comm leaves out the slots
+    ! fed meanwhile (skip_fed).
     implicit none
 
     type(Domain), intent(inout) :: dom
@@ -1191,6 +1278,7 @@ contains
     integer :: p_chd, p_par, s
     integer :: src_glo, typ
     integer :: unused_elements
+    integer :: state
 
     do src_glo = 1, N_GLO_DOMAIN
        unused_elements = 0
@@ -1200,6 +1288,9 @@ contains
           c      = dom%recv_pa(src_glo)%elts(ii+1)
           p_par  = dom%recv_pa(src_glo)%elts(ii+2)
           s      = dom%recv_pa(src_glo)%elts(ii+3)
+
+          state = c / STRIP_FED
+          c     = modulo (c, STRIP_FED)
 
           n_par = -dom%patch%elts(p_par+1)%neigh(s+1)
           typ   = dom%bdry_patch%elts(n_par+1)%side
@@ -1213,9 +1304,12 @@ contains
           end if
 
           if (p_chd == 0) then
+             if (state /= STRIP_FULL .and. dom%neigh(typ) /= POLE) &
+                  state = feed_absent_strip (dom, ngb_pa, p_par, c, s, typ, state)
+
              dom%recv_pa(src_glo)%elts( &
                   unused_elements+1:unused_elements+4) = &
-                  [ngb_pa, c, p_par, s]
+                  [ngb_pa, c + STRIP_FED*state, p_par, s]
 
              unused_elements = unused_elements + 4
              cycle
@@ -1238,13 +1332,74 @@ contains
           dom%bdry_patch%elts(n_chd+1)%neigh = ngb_pa
 
           if (.not. is_penta(dom, p_chd, s)) then
+             skip_fed = state /= STRIP_NONE
              call create_comm (dom, p_chd, s+1)
+             skip_fed = .false.
           end if
        end do
 
        dom%recv_pa(src_glo)%length = unused_elements
     end do
   end subroutine update_comm
+
+
+  integer function feed_absent_strip (dom, ngb_pa, p_par, c, s, typ, state0) result(state)
+    ! HALO RULES 11. Child c of p_par does not exist, but patch ngb_pa of the Domain across Domain side typ lies across
+    ! its side s. If a neighbour of the child along that side already holds the child's strip on side s (a corner
+    ! boundary patch laid out as that strip, found as attach_bdry would find it), give the strip its receive entries
+    ! now, as create_comm_e would for the child: which halo slots are fed then depends on what the owner holds, not on
+    ! which patches of this Domain exist. Across a rotated side the strip also reaches the child's corner regions: those
+    ! held by a neighbour are fed too, the others hold no storage yet and are left out (absent_strip): the strip is
+    ! then STRIP_PART and is fed again at the next call, leaving out what is fed already (skip_fed). Returns the new
+    ! state (state0 if nothing holds the strip); the child, if it appears, takes the same boundary patches
+    ! (find_neigh_patch_Domain).
+    implicit none
+
+    type(Domain), intent(inout) :: dom
+    integer,      intent(in)    :: ngb_pa, p_par, c, s, typ, state0
+
+    integer :: b, e, n, k
+    integer :: offs(N_BDRY+1)
+    integer :: dims(2,N_BDRY+1)
+
+    state = state0
+
+    if (s > 3)          return ! a Domain corner: not a strip
+    if (dom%penta(typ)) return ! as update_comm: is_penta for the child
+
+    n = find_neigh_patch_Domain (dom, p_par, c, s)
+    if (n >= 0) return         ! no neighbour holds the strip: nothing to feed
+    b = -n
+    if (dom%bdry_patch%elts(b+1)%side /= typ) return
+
+    ! The child's index frame, as get_offs_Domain would give it once the child exists. The child's own slots are
+    ! never addressed (offs(1) is not read).
+    offs = -1
+    dims = 0
+    do k = 1, N_BDRY
+       n = find_neigh_patch_Domain (dom, p_par, c, k-1)
+       if (n > 0) then
+          offs(k+1)   = dom%patch%elts(n+1)%elts_start
+          dims(:,k+1) = PATCH_SIZE
+       else if (n < 0) then
+          offs(k+1)   = dom%bdry_patch%elts(-n+1)%elts_start
+          dims(:,k+1) = sides_dims(:,abs (dom%bdry_patch%elts(-n+1)%side)+1)
+       end if
+    end do
+
+    dom%bdry_patch%elts(b+1)%neigh = ngb_pa
+
+    absent_strip = .true.
+    skip_fed     = state0 /= STRIP_NONE
+    strip_short  = .false.
+    do e = 0, EDGE
+       call create_comm_strip_e (dom, offs, dims, b, s+1, e)
+    end do
+    state = merge (STRIP_PART, STRIP_FULL, strip_short)
+    absent_strip = .false.
+    skip_fed     = .false.
+    strip_short  = .false.
+  end function feed_absent_strip
 
   
   subroutine comm_patch_conn
