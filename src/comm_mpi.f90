@@ -29,7 +29,7 @@
 !    lists (domain_pairs) here, and in wavelet_mod the slot lists of fill_unowned_even and the global count of
 !    inverse_wavelet_transform's diagnostic.
 ! 6. Unfed slots. A halo slot is unfed when it is in no receive list (halo_slot_fed, halo_edge_fed in comm_mod are
-!    false), so no exchange writes it. There are three kinds: (a) slots with no patch at their level in any Domain;
+!    false), so no exchange writes it. There are three kinds: (a) slots with no patch at their level in any Domain (rule 11);
 !    (b) the degenerate corner slots of a pentagon, which duplicate a node or stand for one that does not exist;
 !    (c) the pole slot of the Domain that owns the pole (rule 7), which that Domain computes and sends.
 !    A routine may read a slot of kind (a) or (b) only if something sets it first:
@@ -78,6 +78,17 @@
 !    every node whose stencil reaches its nodes), the marks are sent to the owner instead: merge_halo_marks sends the
 !    mark of each fed halo slot along the receive lists, in reverse, and the owner keeps the largest. The
 !    flux-restriction support does so (mask_mod mask_restriction_support). The poles have their own merge (rule 7).
+! 11. Which slots are fed. Across a Domain side, a halo slot is fed exactly when the Domain across that side has a
+!    patch there at that level (the cousin), whichever patches of this Domain exist, so the fed set depends on the
+!    current grid only, not on how it was built (never-save, restart, regrid). The strip of halo slots across side s
+!    of patch p is the boundary patch on side s of p, and gets its receive entries in update_comm (comm_mod) once the
+!    cousin is announced. The same strip can be held without p: a neighbour of p along the Domain side keeps the slots
+!    beyond its corner in a boundary patch laid out as p's strip (find_neigh_bdry_patch_Domain), which p takes over
+!    when it is created. Such a strip is fed as soon as the cousin is announced, whether p exists or not
+!    (feed_absent_strip), including the slots the strip reaches in the corner regions of p on a rotated side (a
+!    region that holds no storage yet is fed at a later call, once a neighbour holds it); when p appears,
+!    create_comm adds only the slots not fed already (skip_fed). Not covered: Domain corners (sides 5 to 8) and
+!    the poles, which have their own entries, and the pentagon slots of rule 6 (b).
 
 module comm_mpi_mod
 
