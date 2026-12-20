@@ -25,8 +25,9 @@
 ! 5. Grid changes. When patches are added the receive lists and plans are rebuilt (comm_communication_mpi).
 !    That advances halo_epoch, so no exchange made before the change counts, for any field; nobody marks fields.
 !    halo_epoch advances on every rank together. What depends only on the grid and its receive lists may be kept
-!    until it changes (other modules read it, only this module changes it): get_halo_free_runs here, and in
-!    wavelet_mod the slot lists of fill_unowned_even and the global count of inverse_wavelet_transform's diagnostic.
+!    until it changes (other modules read it, only this module changes it): get_halo_free_runs and the Domain pair
+!    lists (domain_pairs) here, and in wavelet_mod the slot lists of fill_unowned_even and the global count of
+!    inverse_wavelet_transform's diagnostic.
 ! 6. Unfed slots. A halo slot is unfed when it is in no receive list (halo_slot_fed, halo_edge_fed in comm_mod are
 !    false), so no exchange writes it. There are three kinds: (a) slots with no patch at their level in any Domain;
 !    (b) the degenerate corner slots of a pentagon, which duplicate a node or stand for one that does not exist;
@@ -214,6 +215,25 @@ module comm_mpi_mod
   type(Boundary_Plan), pointer :: boundary_plans => null()
   type(Halo_Free_Runs), allocatable, target :: halo_free(:,:)
 
+  ! The Domain pairs that exchange anything: a pair (Domain of this rank, Domain of rank r) is listed if one of its
+  ! lists (node or edge) is not empty. send_*: pack lists, in the order rank r, local Domain, Domain of r; recv_*:
+  ! unpk lists, in the order rank r, Domain of r, local Domain. Entry k: loc = local Domain, glo = global id + 1 of
+  ! the other Domain, idx = its index on rank r (glo_id(r,idx) = glo-1); rank r's entries are first(r)..first(r+1)-1.
+  ! Every rank is listed, this one included (same-rank pairs). A loop over the listed pairs visits the non-empty lists
+  ! in the order of the loop over all pairs it replaces, and an unlisted pair has only empty lists, so the loops give
+  ! the same results; their cost is the number of neighbouring pairs, not of all pairs (Domains on this rank x all
+  ! Domains). Built at the first use after a change of the communication structure (halo_epoch, rule 5) or of the
+  ! Domain distribution (n_domain, glo_id); the lists only grow between two changes, both ways together, so a list
+  ! that is empty at the build stays empty until the next change. WT_PAIRS_CHECK=1 (test) rebuilds them at every use
+  ! and stops if the kept lists differ.
+  type :: Pair_Lists
+     integer :: epoch = -1, n_grid = -1
+     integer, allocatable :: n_dom(:), glo_ids(:,:), send_first(:), recv_first(:)
+     type(Int_Array) :: send_loc, send_glo, send_idx, recv_loc, recv_glo, recv_idx
+  end type Pair_Lists
+  type(Pair_Lists), target :: domain_pairs
+  integer :: pairs_check = -1 ! WT_PAIRS_CHECK: -1 not read yet, 0 off, 1 on
+
   ! Counts the changes of the communication structure (new patches, so new halo slots and new plans).
   ! A field's halos are current only if its last full exchange was made in the present epoch.
   integer, protected :: halo_epoch = 1
@@ -240,7 +260,103 @@ contains
        deallocate(old)
     end do
     if (allocated(halo_free)) deallocate(halo_free)
+    domain_pairs%epoch = -1
   end subroutine invalidate_boundary_plans
+
+  subroutine ensure_domain_pairs
+    ! Makes domain_pairs current (see Pair_Lists)
+    type(Pair_Lists) :: fresh
+    character(len=8)   :: val
+    integer            :: st
+
+    if (pairs_check < 0) then
+       call get_environment_variable ('WT_PAIRS_CHECK', val, status = st)
+       pairs_check = 0
+       if (st == 0) then
+          if (trim (val) == '1') pairs_check = 1
+       end if
+    end if
+    if (pairs_current ()) then
+       if (pairs_check == 1) then
+          call build_domain_pairs (fresh)
+          if (.not. same_pairs (fresh, domain_pairs)) error stop 'domain_pairs: kept lists differ from a rebuild'
+       end if
+       return
+    end if
+    call build_domain_pairs (domain_pairs)
+  contains
+    logical function pairs_current ()
+      pairs_current = .false.
+      if (domain_pairs%epoch /= halo_epoch .or. domain_pairs%n_grid /= size(grid)) return
+      if (.not. allocated(domain_pairs%n_dom) .or. .not. allocated(domain_pairs%glo_ids)) return
+      if (size(domain_pairs%n_dom) /= size(n_domain)) return
+      if (any (domain_pairs%n_dom /= n_domain)) return
+      if (any (shape (domain_pairs%glo_ids) /= shape (glo_id))) return
+      if (any (domain_pairs%glo_ids /= glo_id)) return
+      pairs_current = .true.
+    end function pairs_current
+
+    logical function same_pairs (a, b)
+      type(Pair_Lists), intent(in) :: a, b
+
+      same_pairs = all (a%send_first == b%send_first) .and. all (a%recv_first == b%recv_first) &
+           .and. same_list (a%send_loc, b%send_loc) .and. same_list (a%send_glo, b%send_glo) &
+           .and. same_list (a%send_idx, b%send_idx) .and. same_list (a%recv_loc, b%recv_loc) &
+           .and. same_list (a%recv_glo, b%recv_glo) .and. same_list (a%recv_idx, b%recv_idx)
+    end function same_pairs
+
+    logical function same_list (a, b)
+      type(Int_Array), intent(in) :: a, b
+
+      same_list = a%length == b%length
+      if (same_list) same_list = all (a%elts(1:a%length) == b%elts(1:b%length))
+    end function same_list
+  end subroutine ensure_domain_pairs
+
+  subroutine build_domain_pairs (pairs)
+    ! The Domain pairs with a non-empty list, in the orders Pair_Lists gives
+    type(Pair_Lists), intent(inout) :: pairs
+
+    integer :: d, di, glo, r
+
+    pairs%epoch  = halo_epoch
+    pairs%n_grid = size(grid)
+    pairs%n_dom  = n_domain
+    pairs%glo_ids = glo_id
+    if (allocated(pairs%send_first)) deallocate(pairs%send_first)
+    if (allocated(pairs%recv_first)) deallocate(pairs%recv_first)
+    allocate (pairs%send_first(n_process+1), pairs%recv_first(n_process+1))
+    call init (pairs%send_loc, 0); call init (pairs%send_glo, 0); call init (pairs%send_idx, 0)
+    call init (pairs%recv_loc, 0); call init (pairs%recv_glo, 0); call init (pairs%recv_idx, 0)
+
+    do r = 1, n_process
+       pairs%send_first(r) = pairs%send_loc%length + 1
+       do d = 1, size(grid)
+          do di = 1, n_domain(r)
+             glo = glo_id(r,di) + 1
+             if (grid(d)%pack(AT_NODE,glo)%length == 0 .and. grid(d)%pack(AT_EDGE,glo)%length == 0) cycle
+             call append (pairs%send_loc, d)
+             call append (pairs%send_glo, glo)
+             call append (pairs%send_idx, di)
+          end do
+       end do
+    end do
+    pairs%send_first(n_process+1) = pairs%send_loc%length + 1
+
+    do r = 1, n_process
+       pairs%recv_first(r) = pairs%recv_loc%length + 1
+       do di = 1, n_domain(r)
+          glo = glo_id(r,di) + 1
+          do d = 1, size(grid)
+             if (grid(d)%unpk(AT_NODE,glo)%length == 0 .and. grid(d)%unpk(AT_EDGE,glo)%length == 0) cycle
+             call append (pairs%recv_loc, d)
+             call append (pairs%recv_glo, glo)
+             call append (pairs%recv_idx, di)
+          end do
+       end do
+    end do
+    pairs%recv_first(n_process+1) = pairs%recv_loc%length + 1
+  end subroutine build_domain_pairs
 
   function get_halo_free_runs (d, pos, ibeg, iend) result (runs)
     ! Runs of Domain d and position pos from ibeg to iend that update_bdry (f, NONE) does not write (HALO RULES 8)
@@ -264,16 +380,18 @@ contains
     integer,              intent(in)    :: d, pos, ibeg, iend, lo, hi
     type(Halo_Free_Runs), intent(inout) :: runs
 
-    integer :: i, id, level, n, src, width
+    integer :: i, id, k, level, n, src, width
     logical, allocatable :: keep(:)
     integer, allocatable :: first(:), last(:)
 
+    call ensure_domain_pairs
     width = merge (EDGE, 1, pos == AT_EDGE)
     allocate (keep(ibeg:iend), first(iend-ibeg+1), last(iend-ibeg+1))
     keep = .true.
     ! Receive destinations at levels lo..hi: the exchange writes them
-    do src = 1, size(grid(d)%unpk,2)
-       if (.not. allocated(grid(d)%unpk(pos,src)%elts)) cycle
+    do k = 1, domain_pairs%recv_loc%length ! the Domains that feed d (any rank)
+       if (domain_pairs%recv_loc%elts(k) /= d) cycle
+       src = domain_pairs%recv_glo%elts(k)
        do i = 1, grid(d)%unpk(pos,src)%length
           id = abs (grid(d)%unpk(pos,src)%elts(i)) + 1
           if (id < ibeg .or. id > iend) cycle
@@ -283,8 +401,9 @@ contains
        end do
     end do
     ! A slot that an exchange reads (a send list: MPI packing or same-rank copy source) keeps its update
-    do src = 1, size(grid(d)%pack,2)
-       if (.not. allocated(grid(d)%pack(pos,src)%elts)) cycle
+    do k = 1, domain_pairs%send_loc%length ! the Domains that d feeds (any rank)
+       if (domain_pairs%send_loc%elts(k) /= d) cycle
+       src = domain_pairs%send_glo%elts(k)
        do i = 1, grid(d)%pack(pos,src)%length
           id = grid(d)%pack(pos,src)%elts(i) + 1
           if (id >= ibeg .and. id <= iend) keep(id) = .true.
@@ -335,21 +454,28 @@ contains
     integer, allocatable, intent(out) :: counts(:,:), peers(:)
 
     type(Boundary_Group), allocatable :: work(:)
-    integer :: peer, source, dest, remote, local, sources, destinations, kind, used
+    integer :: peer, k, remote, local, kind, used
     integer :: all_peers(n_process)
 
-    allocate(work(size(grid)*sum(n_domain)))
+    ! The Domain pairs of the loops source x dest (outgoing: local x remote; incoming: remote x local) that have a
+    ! non-empty list, in that order (domain_pairs)
+    call ensure_domain_pairs
+    allocate(work(max(1, merge(domain_pairs%send_loc%length, domain_pairs%recv_loc%length, outgoing))))
     allocate(counts(AT_NODE:AT_EDGE,n_process))
     counts = 0
     used = 0
     do peer = 1, n_process
        if (peer == rank+1) cycle
-       sources = merge(size(grid), n_domain(peer), outgoing)
-       destinations = merge(n_domain(peer), size(grid), outgoing)
-       do source = 1, sources
-          do dest = 1, destinations
-             local = merge(source, dest, outgoing)
-             remote = glo_id(peer,merge(dest, source, outgoing))+1
+       associate (first => merge(domain_pairs%send_first(peer), domain_pairs%recv_first(peer), outgoing), &
+                  after => merge(domain_pairs%send_first(peer+1), domain_pairs%recv_first(peer+1), outgoing))
+       do k = first, after-1
+             if (outgoing) then
+                local  = domain_pairs%send_loc%elts(k)
+                remote = domain_pairs%send_glo%elts(k)
+             else
+                local  = domain_pairs%recv_loc%elts(k)
+                remote = domain_pairs%recv_glo%elts(k)
+             end if
              do kind = AT_NODE, AT_EDGE
                 if (outgoing) then
                    call filter_boundary_slots(grid(local)%pack(kind,remote), grid(local)%level, kind, &
@@ -364,8 +490,8 @@ contains
              work(used)%peer = peer
              work(used)%domain = local
              counts(:,peer) = counts(:,peer) + work(used)%slots%length
-          end do
        end do
+       end associate
     end do
     groups = work(:used)
     all_peers = [(peer, peer=1,n_process)]
@@ -398,15 +524,18 @@ contains
     type(Local_Copy), allocatable, intent(out) :: copies(:)
 
     type(Local_Copy), allocatable :: work(:)
-    integer :: dest, dest_glo, i, kind, level, n, src, src_glo, used, width
+    integer :: dest, dest_glo, i, k, kind, level, n, src, src_glo, used, width
     integer, allocatable :: from(:), to(:)
 
-    allocate(work(size(grid)**2))
+    ! The same-rank pairs src x dest with a non-empty pack list, in that order (domain_pairs)
+    call ensure_domain_pairs
+    allocate(work(max(1, domain_pairs%send_first(rank+2) - domain_pairs%send_first(rank+1))))
     used = 0
-    do src = 1, size(grid)
-       src_glo = glo_id(rank+1, src)
-       do dest = 1, size(grid)
-          dest_glo = glo_id(rank+1, dest)
+    do k = domain_pairs%send_first(rank+1), domain_pairs%send_first(rank+2) - 1
+       src  = domain_pairs%send_loc%elts(k)
+       dest = domain_pairs%send_idx%elts(k)
+       src_glo  = glo_id(rank+1, src)
+       dest_glo = glo_id(rank+1, dest)
           do kind = AT_NODE, AT_EDGE
              width = merge(EDGE, 1, kind == AT_EDGE)
              associate(pk => grid(src)%pack(kind,dest_glo+1), up => grid(dest)%unpk(kind,src_glo+1))
@@ -430,7 +559,6 @@ contains
           used = used+1
           work(used)%src  = src
           work(used)%dest = dest
-       end do
     end do
     copies = work(:used)
   end subroutine compile_local_copies
@@ -1300,13 +1428,14 @@ contains
     integer, intent(in), optional :: l_last
 
     integer :: d_dest, d_src, dest, src
-    integer :: i, id, kk, l_hi
+    integer :: i, id, k, kk, l_hi
     integer :: r_dest, r_src
     integer :: ierr
 
     l_hi = l
     if (present (l_last)) l_hi = l_last
 
+    call ensure_domain_pairs ! the loops over Domain pairs visit the pairs with a non-empty list (domain_pairs)
     send_buf_i%length = 0
 
     ! Pack data for remote processes.
@@ -1314,9 +1443,9 @@ contains
        send_offsets(r_dest) = send_buf_i%length
 
        if (r_dest /= rank+1) then
-          do d_src = 1, n_domain(rank+1)
-             do d_dest = 1, n_domain(r_dest)
-                dest = glo_id(r_dest,d_dest) + 1
+          do k = domain_pairs%send_first(r_dest), domain_pairs%send_first(r_dest+1) - 1 ! local x Domains of r_dest
+                d_src = domain_pairs%send_loc%elts(k)
+                dest  = domain_pairs%send_glo%elts(k)
 
                 do i = 1, grid(d_src)%pack(AT_NODE,dest)%length
                    id = grid(d_src)%pack(AT_NODE,dest)%elts(i)
@@ -1335,7 +1464,6 @@ contains
                       call append (send_buf_i, grid(d_src)%mask_e%elts(abs(id)+1))
                    end if
                 end do
-             end do
           end do
        end if
 
@@ -1349,10 +1477,9 @@ contains
        recv_offsets(r_src) = recv_buf_i%length
 
        if (r_src /= rank+1) then
-          do d_src = 1, n_domain(r_src)
-             src = glo_id(r_src,d_src) + 1
-
-             do d_dest = 1, n_domain(rank+1)
+          do k = domain_pairs%recv_first(r_src), domain_pairs%recv_first(r_src+1) - 1 ! Domains of r_src x local
+                src    = domain_pairs%recv_glo%elts(k)
+                d_dest = domain_pairs%recv_loc%elts(k)
                 do i = 1, grid(d_dest)%unpk(AT_NODE,src)%length
                    id = abs(grid(d_dest)%unpk(AT_NODE,src)%elts(i))
 
@@ -1368,7 +1495,6 @@ contains
                       recv_buf_i%length = recv_buf_i%length + 1
                    end if
                 end do
-             end do
           end do
        end if
 
@@ -1410,10 +1536,9 @@ contains
     do r_src = 1, n_process
        if (r_src == rank+1) cycle
 
-       do d_src = 1, n_domain(r_src)
-          src = glo_id(r_src,d_src) + 1
-
-          do d_dest = 1, n_domain(rank+1)
+       do k = domain_pairs%recv_first(r_src), domain_pairs%recv_first(r_src+1) - 1 ! Domains of r_src x local
+             src    = domain_pairs%recv_glo%elts(k)
+             d_dest = domain_pairs%recv_loc%elts(k)
              do i = 1, grid(d_dest)%unpk(AT_NODE,src)%length
                 id = grid(d_dest)%unpk(AT_NODE,src)%elts(i)
 
@@ -1446,7 +1571,6 @@ contains
                    grid(d_dest)%mask_e%elts(abs(id)+1) = recv_buf_i%elts(kk)
                 end if
              end do
-          end do
        end do
     end do
 
