@@ -79,7 +79,7 @@ module shared_mod
   integer, parameter :: ADJSPACE          = 14  ! adjacent nodes in position (space) only 
   integer, parameter :: RESTRCT           = 12  ! nodes whose flux can be obtained by restriction from fine level
   integer, parameter :: ADJZONE           = 8   ! adjacent zone nodes in either position (space) or scale
-  integer, parameter :: TRSK              = 2   ! nodes needed for TRISK operators
+  integer, parameter :: TRSK              = 2   ! nodes needed for TRISK operators and the flux restriction
   
   integer, parameter :: INSIDE            = 0
   integer, parameter :: OUTER1            = 1
