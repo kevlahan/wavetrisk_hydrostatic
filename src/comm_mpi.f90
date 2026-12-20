@@ -1280,11 +1280,15 @@ contains
     ! slot unpk(:,own)%elts(i) of Domain hold is the copy of the interior slot pack(:,hold)%elts(i) of Domain own.
     ! Between Domains on other ranks in one collective, on this rank in place. Sent slots are halo slots and received
     ! ones interior slots, so no slot is both (rule 2) and the result does not depend on the order of the Domains.
-    ! Only the owners' marks change; a halo slot keeps its own.
+    ! Only the owners' marks change; a halo slot keeps its own. Without mark_e, nodes only.
     implicit none
-    type(Int_Array), intent(inout) :: mark_n(:), mark_e(:)
+    type(Int_Array), intent(inout)           :: mark_n(:)
+    type(Int_Array), intent(inout), optional :: mark_e(:)
 
     integer :: d_hold, d_own, hold, i, ierr, kk, own, r_hold, r_own
+    logical :: edges
+
+    edges = present (mark_e)
 
     send_buf_i%length = 0
     do r_own = 1, n_process
@@ -1296,9 +1300,11 @@ contains
                 do i = 1, grid(d_hold)%unpk(AT_NODE,own)%length
                    call append (send_buf_i, mark_n(d_hold)%elts(abs (grid(d_hold)%unpk(AT_NODE,own)%elts(i))+1))
                 end do
-                do i = 1, grid(d_hold)%unpk(AT_EDGE,own)%length
-                   call append (send_buf_i, mark_e(d_hold)%elts(abs (grid(d_hold)%unpk(AT_EDGE,own)%elts(i))+1))
-                end do
+                if (edges) then
+                   do i = 1, grid(d_hold)%unpk(AT_EDGE,own)%length
+                      call append (send_buf_i, mark_e(d_hold)%elts(abs (grid(d_hold)%unpk(AT_EDGE,own)%elts(i))+1))
+                   end do
+                end if
              end do
           end do
        end if
@@ -1312,8 +1318,8 @@ contains
           do d_hold = 1, n_domain(r_hold)
              hold = glo_id(r_hold,d_hold) + 1
              do d_own = 1, n_domain(rank+1)
-                recv_buf_i%length = recv_buf_i%length + grid(d_own)%pack(AT_NODE,hold)%length &
-                     + grid(d_own)%pack(AT_EDGE,hold)%length
+                recv_buf_i%length = recv_buf_i%length + grid(d_own)%pack(AT_NODE,hold)%length
+                if (edges) recv_buf_i%length = recv_buf_i%length + grid(d_own)%pack(AT_EDGE,hold)%length
              end do
           end do
        end if
@@ -1340,6 +1346,7 @@ contains
              call keep_max (mark_n(d_own)%elts(abs (grid(d_own)%pack(AT_NODE,hold)%elts(i))+1), &
                   mark_n(d_hold)%elts(abs (grid(d_hold)%unpk(AT_NODE,own)%elts(i))+1))
           end do
+          if (.not. edges) cycle
           do i = 1, grid(d_own)%pack(AT_EDGE,hold)%length
              call keep_max (mark_e(d_own)%elts(abs (grid(d_own)%pack(AT_EDGE,hold)%elts(i))+1), &
                   mark_e(d_hold)%elts(abs (grid(d_hold)%unpk(AT_EDGE,own)%elts(i))+1))
@@ -1358,6 +1365,7 @@ contains
                 kk = kk + 1
                 call keep_max (mark_n(d_own)%elts(abs (grid(d_own)%pack(AT_NODE,hold)%elts(i))+1), recv_buf_i%elts(kk))
              end do
+             if (.not. edges) cycle
              do i = 1, grid(d_own)%pack(AT_EDGE,hold)%length
                 kk = kk + 1
                 call keep_max (mark_e(d_own)%elts(abs (grid(d_own)%pack(AT_EDGE,hold)%elts(i))+1), recv_buf_i%elts(kk))

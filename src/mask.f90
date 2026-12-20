@@ -19,6 +19,7 @@ module mask_mod
   private
   public :: init_masks_zero, mask_active, mask_adj_child, mask_adj_same_scale, mask_restrict_same_scale, mask_adj_finer_scale
   public :: init_masks, mask_second_neighbours, complete_masks, mask_trsk
+  public :: N_SUPP, RING_NODE, SUPP, hex_dist, stored ! also refine_patch_mod supp_setup
 
   ! mask_restriction_support, per Domain, at every level: the nodes whose scalar trends a flux restriction reads
   ! (support, 1 if flagged), and the nodes and edges to be labelled TRSK (mark_n, mark_e, 1 if marked)
