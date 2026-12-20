@@ -19,7 +19,7 @@ module checkpoint_mod
   use init_mod,         only : dump, load
   use patch_mod,        only : PATCH_SIZE
   use refine_patch_mod, only : check_child_required, check_pole_rings, pole_ring_exists, pole_ring_required, pole_rings_on, &
-       post_refine, refine_patch1, refine_patch2
+       supp_refresh, post_refine, refine_patch1, refine_patch2
   use wavelet_mod,      only : Restrict_scalar
 
   implicit none 
@@ -151,6 +151,9 @@ contains
 
 
     ! The pole rule (HALO RULES, rule 7): decide once, from all five Domains, which corner patches at the poles are saved
+    ! The kept set and its flux-restriction support flags on the current masks, for check_child_required below
+    call supp_refresh
+
     if (allocated (pole_keep)) deallocate (pole_keep)
     allocate (pole_keep(2,min_level-1:max_level))
     pole_keep = pole_ring_required ()

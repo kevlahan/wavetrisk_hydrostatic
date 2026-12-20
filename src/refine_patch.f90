@@ -15,13 +15,14 @@ module refine_patch_mod
   use wavelet_mod,    only : set_RF_wgts, set_WT_wgts
 
   use comm_mpi_mod,   only : comm_masks_mpi, comm_communication_mpi, comm_nodes9_mpi, comm_patch_conn_mpi, &
-       sum_int, sync_max_int
+       merge_halo_marks, sum_int, sync_max_int
 
   use domain_mod, only : add_patch_Domain, chd_offs, get_offs_Domain, grid, Domain, exner_fun, penal_node, penal_edge, idx, &
        id_edge, is_penta, Kt, Kv, sso_param, tke, wav_tke, &
        topography, trend, wav_coeff, horiz_flux, Laplacian_scalar, Laplacian_vector, &
        find_neigh_patch_Domain, add_bdry_patch_Domain
 
+  use mask_mod,       only : N_SUPP, RING_NODE, SUPP, hex_dist, stored
   use domain_ops_mod, only : apply_onescale_to_patch, apply_onescale_to_patch2, apply_onescale2, apply_interscale_to_patch3, &
        apply_to_penta
 
@@ -30,7 +31,7 @@ module refine_patch_mod
   private
   public :: refine, refine_patch, refine_patch1, refine_patch2
   public :: add_second_level, check_child_required, kept_storage, max_level_exceeded, post_refine
-  public :: fill_up_level
+  public :: fill_up_level, supp_refresh
   public :: check_pole_rings, pole_ring_exists, pole_ring_required, pole_rings_on
   
   integer, parameter :: DOF_PER_PATCH = PATCH_SIZE * PATCH_SIZE * (EDGE + 1)
@@ -39,6 +40,21 @@ module refine_patch_mod
   ! The pole rule (HALO RULES, rule 7) is applied in post_refine unless this is false. Only the checkpoint load
   ! clears it, while it rebuilds the saved grid level by level, and sets it again before its last post_refine.
   logical            :: pole_rings_on = .true.
+
+  ! Support flags. A child is also required where the flux restriction (R_F) of a restricted parent edge reads or marks
+  ! its nodes (mask_mod mask_restriction_support), whichever Domain holds the edge; otherwise those marks would land in
+  ! a patch that a save does not keep, stay unlabelled, and R_F would read ZERO nodes. The owner's box test
+  ! (box_required) cannot see every such edge: its halo is BDRY_THICKNESS parent rows deep, across a rotated Domain side
+  ! the support of an edge reaches one parent cell further in the owner's frame (ring 4), and near a Domain corner only
+  ! a third Domain holds both the edge (in its halo) and the quadrant. So each Domain flags, at parent level, the nodes
+  ! whose quadrant children the restricted edges it stores reach (supp_reach), halo slots included, and
+  ! merge_halo_marks takes the flags to the owners (supp_flag, 1 if flagged). The sources are those of mask_mod
+  ! restriction_flags: in refine every stored restricted parent node; in kept_storage (and so the save) not those in
+  ! own patches that a save does not keep. supp_flag is valid (supp_valid) from supp_flags_compute until the grid or
+  ! the masks change: in refine's first loop, and after kept_storage for the save
+  logical                      :: supp_init = .false., supp_valid = .false.
+  logical                      :: supp_reach(-3:3,-3:3)
+  type(Int_Array), allocatable :: supp_flag(:)
   
   
 contains
@@ -59,6 +75,7 @@ contains
     ! Use threshold mask to call refine patch where necessary. The test reads the masks only for a child that does not
     ! exist, and only if a patch its box reaches holds a mark (box_marked; the same decision, without the scan)
     did_refine = FALSE
+    call supp_flags_compute (.false.)
     do d = 1, size(grid)
        old_n_patch = grid(d)%patch%length
        allocate (marked(old_n_patch), bdry_marked(grid(d)%bdry_patch%length))
@@ -69,7 +86,7 @@ contains
              
              required = .false.
              if (p_chd <= 0) then                                      ! is child (finer grid) required?
-                if (box_marked (grid(d), p_par-1, c-1, marked, bdry_marked)) &
+                if (box_marked (grid(d), p_par-1, c-1, marked, bdry_marked) .or. supp_quadrant (grid(d), p_par-1, c-1)) &
                      required = check_child_required (grid(d), p_par-1, c-1)
              end if
              
@@ -93,6 +110,7 @@ contains
        end do
        
     end do
+    supp_valid = .false.
     val = sync_max_int (did_refine) == TRUE
     return
   end function refine
@@ -195,7 +213,7 @@ contains
           do while (p_par > 0)
              p_chd = grid(d)%patch%elts(p_par+1)%children(c-4)
              if (p_chd <= 0) exit
-             if (check_child_required (grid(d), p_par, c-5)) n(k,grid(d)%patch%elts(p_chd+1)%level) = 1
+             if (box_required (grid(d), p_par, c-5)) n(k,grid(d)%patch%elts(p_chd+1)%level) = 1
              p_par = p_chd
           end do
        end do
@@ -558,47 +576,86 @@ contains
     ! Domain, 0 in a halo (boundary) patch. The save's rule (checkpoint_mod dump_domain): every patch up to min_level is
     ! kept; a child is kept if its parent is and check_child_required, or, for a corner patch at a pole, if any of the
     ! five Domains requires its own (pole_ring_required). A restart rebuilds exactly the kept patches; a run that never
-    ! saves also holds patches that only its history made (until a regrid rebuilds the grid). Collective (one reduction)
+    ! saves also holds patches that only its history made (until a regrid rebuilds the grid).
+    ! The support flags of the kept patches enter check_child_required, so the rule is iterated from the box rule to
+    ! its fixed point (the kept set only grows). It ends when the global count is unchanged, or when no newly kept patch
+    ! holds a restricted node (the sources, and so the flags, are those of the last pass: usually after two passes);
+    ! supp_flag then holds the flags of the final kept set. Collective (a reduction and a flag merge per pass)
     implicit none
     type(Int_Array), intent(inout) :: keep(:)
 
-    integer              :: c, cp, d, j, l, p, p_chd, p_par
+    integer              :: c, cp, d, iter, j, l, n_prev, p, p_chd, p_par, n_loc(2)
     logical              :: req(2,min_level-1:max_level), k
     logical, allocatable :: kept(:)
+    type(Int_Array)      :: kp(size(grid)) ! the kept patches of the previous pass (1 if kept)
 
     req = pole_ring_required ()
-    do d = 1, size(grid)
-       call init (keep(d), grid(d)%mask_n%length)
-       allocate (kept(grid(d)%patch%length))
-       do p = 1, grid(d)%patch%length
-          kept(p) = grid(d)%patch%elts(p)%level <= min_level
-       end do
-       do l = min_level, level_end-1
-          do j = 1, grid(d)%lev(l)%length
-             p_par = grid(d)%lev(l)%elts(j)
-             if (.not. kept(p_par+1)) cycle
-             do c = 1, N_CHDRN
-                p_chd = grid(d)%patch%elts(p_par+1)%children(c)
-                if (p_chd <= 0) cycle
-                k = check_child_required (grid(d), p_par, c-1)
-                do cp = SOUTHEAST, NORTHWEST, 2
-                   if (c /= cp-4 .or. grid(d)%neigh(cp) /= POLE) cycle
-                   if (is_penta (grid(d), p_par, cp-1)) k = req(cp/2-2,l+1)
+    supp_valid = .false.
+    n_prev   = -1
+    do iter = 1, 50
+       n_loc = 0
+       do d = 1, size(grid)
+          call init (keep(d), grid(d)%mask_n%length)
+          allocate (kept(grid(d)%patch%length))
+          do p = 1, grid(d)%patch%length
+             kept(p) = grid(d)%patch%elts(p)%level <= min_level
+          end do
+          do l = min_level, level_end-1
+             do j = 1, grid(d)%lev(l)%length
+                p_par = grid(d)%lev(l)%elts(j)
+                if (.not. kept(p_par+1)) cycle
+                do c = 1, N_CHDRN
+                   p_chd = grid(d)%patch%elts(p_par+1)%children(c)
+                   if (p_chd <= 0) cycle
+                   k = check_child_required (grid(d), p_par, c-1)
+                   do cp = SOUTHEAST, NORTHWEST, 2
+                      if (c /= cp-4 .or. grid(d)%neigh(cp) /= POLE) cycle
+                      if (is_penta (grid(d), p_par, cp-1)) k = req(cp/2-2,l+1)
+                   end do
+                   kept(p_chd+1) = k
                 end do
-                kept(p_chd+1) = k
              end do
           end do
+          do p = 1, grid(d)%patch%length
+             keep(d)%elts(grid(d)%patch%elts(p)%elts_start+1:grid(d)%patch%elts(p)%elts_start+PATCH_SIZE**2) = &
+                  merge (2, 1, kept(p))
+          end do
+          n_loc(1) = n_loc(1) + count (kept)
+          if (iter > 1) then ! newly kept patches with a restricted node (new sources)
+             do p = 1, grid(d)%patch%length
+                if (kept(p) .and. kp(d)%elts(p) == 0) then
+                   if (supp_restricted (grid(d), p-1)) n_loc(2) = n_loc(2) + 1
+                end if
+             end do
+          end if
+          call init (kp(d), grid(d)%patch%length)
+          kp(d)%elts(1:grid(d)%patch%length) = merge (1, 0, kept)
+          deallocate (kept)
        end do
-       do p = 1, grid(d)%patch%length
-          keep(d)%elts(grid(d)%patch%elts(p)%elts_start+1:grid(d)%patch%elts(p)%elts_start+PATCH_SIZE**2) = &
-               merge (2, 1, kept(p))
-       end do
-       deallocate (kept)
+       n_loc = sum_int (n_loc)
+       if (n_loc(1) == n_prev .or. (iter > 1 .and. n_loc(2) == 0)) exit
+       if (iter == 50) error stop "kept_storage: the kept set did not converge"
+       n_prev = n_loc(1)
+       call supp_flags_compute (.true., keep)
     end do
   end subroutine kept_storage
 
 
   function check_child_required (dom, p_par, c) result(val)
+    ! Determines where child (finer grid) is required: the box rule (box_required), or a flux-restriction support flag
+    ! in the quadrant (supp_quadrant)
+    implicit none
+
+    type(Domain), intent(in) :: dom
+    integer,      intent(in) :: c, p_par
+    logical                  :: val
+
+    val = box_required (dom, p_par, c)
+    if (.not. val) val = supp_quadrant (dom, p_par, c)
+  end function check_child_required
+
+
+  function box_required (dom, p_par, c) result(val)
     ! Determines where child (finer grid) is required based on mask value for parent
     ! child is required if parent node is in the adjacent zone or parent edge can be obtained by restriction
     
@@ -635,7 +692,147 @@ contains
        end do
     end do
     val = .false.
-  end function check_child_required
+  end function box_required
+
+
+  function supp_quadrant (dom, p_par, c) result(val)
+    ! .true. if a parent node of quadrant c of patch p_par carries a support flag (supp_flag), while the flags are valid
+    implicit none
+
+    type(Domain), intent(in) :: dom
+    integer,      intent(in) :: c, p_par
+    logical                  :: val
+
+    integer :: i, j, id
+    integer :: offs(N_BDRY+1), dims(2,N_BDRY+1)
+
+    val = .false.
+    if (.not. supp_valid) return
+    call get_offs_Domain (dom, p_par, offs, dims)
+    do j = chd_offs(2,c+1), chd_offs(2,c+1) + PATCH_SIZE/2 - 1
+       do i = chd_offs(1,c+1), chd_offs(1,c+1) + PATCH_SIZE/2 - 1
+          id = idx (i, j, offs, dims)
+          if (id+1 > size (supp_flag(dom%id+1)%elts)) cycle
+          if (supp_flag(dom%id+1)%elts(id+1) == 1) then
+             val = .true.
+             return
+          end if
+       end do
+    end do
+  end function supp_quadrant
+
+
+  subroutine supp_setup
+    ! Builds supp_reach once: (a, b) is set if a parent node at offset (a, b) from a parent node
+    ! with a restricted edge has a child that the restriction marks (mask_mod mask_support_ring: the nodes within hex
+    ! distance RING_NODE of a SUPP node, and the owners of edges with an endpoint there, offsets -RING_NODE-1..RING_NODE).
+    ! A child at child offset x belongs to the quadrant of parent floor(x/2) in this Domain's frame, but a child at an
+    ! edge midpoint may belong to either endpoint's quadrant in another Domain's frame: both are flagged
+    implicit none
+
+    integer            :: e, n, ox, oy, x, y, a, b
+    integer, parameter :: STEP(2,RT:UP) = reshape ([1,0, 1,1, 0,1], [2,3]) ! the far endpoint of edge RT, DG, UP
+
+    if (supp_init) return
+    supp_init = .true.
+
+    supp_reach = .false.
+    do n = 1, N_SUPP
+       do oy = -RING_NODE-1, RING_NODE
+          do ox = -RING_NODE-1, RING_NODE
+             if (min (hex_dist (ox, oy), minval ([(hex_dist (ox+STEP(1,e), oy+STEP(2,e)), e = RT, UP)])) > RING_NODE) cycle
+             x = SUPP(1,n) + ox; y = SUPP(2,n) + oy
+             do b = floor (y/2.0), ceiling (y/2.0)
+                do a = floor (x/2.0), ceiling (x/2.0)
+                   supp_reach(a,b) = .true.
+                end do
+             end do
+          end do
+       end do
+    end do
+  end subroutine supp_setup
+
+
+  subroutine supp_flags_compute (kept_only, keep)
+    ! supp_flag from the restricted parent nodes (an edge with mask_e >= RESTRCT) of every patch below max_level and its
+    ! halo, the sources of mask_mod restriction_flags: a Domain marks the children of halo parents too, and near a Domain
+    ! corner only a third Domain holds both the edge and the quadrant. kept_only: not at nodes of own patches that a
+    ! save does not keep (keep = 1), as restriction_flags. Then merged to the owners. Collective; sets supp_valid
+    implicit none
+    logical,                   intent(in) :: kept_only
+    type(Int_Array), optional, intent(in) :: keep(:)
+
+    integer :: a, b, d, i, id, j, p
+    integer :: offs(N_BDRY+1), dims(2,N_BDRY+1)
+
+    call supp_setup
+    supp_valid = .false.
+
+    if (allocated (supp_flag)) deallocate (supp_flag)
+    allocate (supp_flag(size(grid)))
+    do d = 1, size(grid)
+       call init (supp_flag(d), grid(d)%mask_n%length)
+       do p = 1, grid(d)%patch%length
+          if (grid(d)%patch%elts(p)%level >= max_level) cycle
+          call get_offs_Domain (grid(d), p-1, offs, dims)
+          do j = -BDRY_THICKNESS, PATCH_SIZE-1+BDRY_THICKNESS
+             do i = -BDRY_THICKNESS, PATCH_SIZE-1+BDRY_THICKNESS
+                if (.not. stored (i, j, dims)) cycle
+                id = idx (i, j, offs, dims)
+                if (kept_only) then
+                   if (keep(d)%elts(id+1) == 1) cycle
+                end if
+                if (maxval (grid(d)%mask_e%elts(EDGE*id+RT+1:EDGE*id+UP+1)) < RESTRCT) cycle
+                do b = -3, 3
+                   do a = -3, 3
+                      if (.not. supp_reach(a,b)) cycle
+                      if (.not. stored (i+a, j+b, dims)) cycle
+                      supp_flag(d)%elts(idx (i+a, j+b, offs, dims)+1) = 1
+                   end do
+                end do
+             end do
+          end do
+       end do
+    end do
+    call merge_halo_marks (supp_flag)
+    supp_valid = .true.
+  end subroutine supp_flags_compute
+
+
+  logical function supp_restricted (dom, p)
+    ! Whether patch p, below max_level, holds a node with a restricted edge (a source of supp_flags_compute)
+    implicit none
+    type(Domain), intent(in) :: dom
+    integer,      intent(in) :: p
+
+    integer :: i, id, j
+    integer :: offs(N_BDRY+1), dims(2,N_BDRY+1)
+
+    supp_restricted = .false.
+    if (dom%patch%elts(p+1)%level >= max_level) return
+    call get_offs_Domain (dom, p, offs, dims)
+    do j = 0, PATCH_SIZE-1
+       do i = 0, PATCH_SIZE-1
+          id = idx (i, j, offs, dims)
+          if (maxval (dom%mask_e%elts(EDGE*id+RT+1:EDGE*id+UP+1)) >= RESTRCT) then
+             supp_restricted = .true.
+             return
+          end if
+       end do
+    end do
+  end function supp_restricted
+
+
+  subroutine supp_refresh
+    ! Recomputes the kept set and its support flags on the current masks (the save calls it before dump_domain).
+    ! Collective
+    implicit none
+    type(Int_Array), allocatable :: keep(:)
+
+    allocate (keep(size(grid)))
+    call kept_storage (keep)
+    deallocate (keep)
+  end subroutine supp_refresh
   
 
   function box_marked (dom, p_par, c, marked, bdry_marked) result(val)
