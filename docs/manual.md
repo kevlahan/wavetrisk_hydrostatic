@@ -64,6 +64,8 @@ Split steps ([Section 7.13](#markdown-header-713-split-steps)). Results change f
 
 `drake`'s dynamic potential-temperature thresholds have a floor ([Section 1.4](#markdown-header-14-drake)): nearly unstratified layers no longer refine the grid on the round-off of their norm. Production `drake` (J6–J8) has 1.2–8 times fewer degrees of freedom with the TKE closure and 11–13 times fewer without, and its results change.
 
+`climate`'s dynamic velocity thresholds have a floor, `u_floor` = 1 m/s ([Section 1.1](#markdown-header-11-climate)): a start from rest no longer refines nearly the whole grid in its first steps. From rest, J5–J7 at tolerance 0.1 peaks at about 100,000 active wavelets in its first half day instead of 615,000, and its first steps no longer run on the full `max_level` grid; the first half day takes about half the step time. The circulation then has the same grid sizes and costs as before, and the state differs from before only as much as any small change of the first steps makes it differ. Runs resumed from a developed circulation are unchanged.
+
 Flux-restriction support ([Section 7.10](#markdown-header-710-calculations-on-adapted-grid)). No computation that reaches the solution reads a `ZERO` node: the nodes whose trends the flux restriction reads, and the nodes and edges those trends read, are labelled `TRSK`. Results change from the first steps. With `mode_split` the free-surface step reads the restricted fluxes, so `drake`'s depth-mean velocity changes by about the adaptive error itself (TKE on or off); elsewhere the change is smaller than a round-off perturbation grows to. The error against a run that keeps every wavelet is unchanged.
 
 Regrid ([Section 3.2](#markdown-header-32-checkpointing-and-restarting)). Results are unchanged; steps are faster:
@@ -208,6 +210,8 @@ New test cases can be defined by including a new sub-directory in `~/wavetrisk_h
 <a id="markdown-header-11-climate"></a>
 ### 1.1 climate  
 Climate simulation for global atmosphere using Held and Suarez (1994) or Simple Physics (Hourdin 1993) subgrid scale model. Can also use multiscale NCAR topography. See [Section 5](#markdown-header-5-atmosphere-model-specifics)  for details of the sub-models. 
+
+With dynamic thresholds (`default_thresholds = .false.`) each variable's threshold in layer k is `tol` times its L2 norm in that layer, and in `climate` only the velocity refines the grid. A run starts from rest, so the velocity norms start at zero and `tol` times them would refine nearly the whole grid until the circulation develops. `set_thresholds_case` therefore holds each layer's velocity threshold to at least `tol` times `u_floor` (set in `climate.f90`, default 1 m/s): threshold(u,k) = `tol` · max(‖u<sub>k</sub>‖, `u_floor`), with ‖u<sub>k</sub>‖ the layer's area-weighted root-mean-square velocity. The floor acts only while a layer's root-mean-square velocity is below `u_floor`, during the first tenth of a day or so of a start from rest; a developed circulation has at least about 2 m/s in every layer, and its thresholds are then `tol` times the norm exactly. With the floor the initial grid follows the mass and potential-temperature thresholds rather than refining to `max_level`. `u_floor = 0` switches the floor off. The mass and potential-temperature thresholds need no floor: their norms are those of the full fields, never small.
 <a id="markdown-header-12-dcmip2008c5"></a>
 ### 1.2 DCMIP2008c5  
 DCMIP 2008 test case 5: mountain-induced Rossby wave

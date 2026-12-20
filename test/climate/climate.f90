@@ -24,7 +24,7 @@ program climate
   use std_atm_profile_mod, only : std_surf_pres
 
   use test_case_mod,       only : assign_functions, dz, initialize_seed, print_log, print_test_case_parameters,  &
-       read_test_case_parameters, T_0, topo_test, total_cpu_time, u_0
+       read_test_case_parameters, T_0, topo_test, total_cpu_time, u_0, u_floor
 
   implicit none
 
@@ -69,6 +69,7 @@ program climate
   ref_density              = ref_density_air                  ! reference density of air
   T_0                      = 285      * KELVIN                ! reference temperature (simple physics)
   u_0                      =  30      * METRE/SECOND          ! geostrophic velocity
+  u_floor                  =   1      * METRE/SECOND          ! floor of the layer rms velocity in the thresholds
   
   ! Derived quantities
   c_v                      = c_p - R_d                        ! specific heat at constant volume c_v = c_p - R_d
