@@ -15,7 +15,7 @@
 !    any interior value.
 ! 3. Full and ranged exchanges. update_bdry (f, NONE) exchanges levels max (level_start-1, ROOT_LEVEL) .. level_end
 !    (coarser levels are never exchanged) and makes the halos current. update_bdry (f, l) and update_bdry1 (f, l1,
-!    l2) exchange those levels only, between Domains on the same rank (cp_bdry_inside) and on different ranks (MPI)
+!    l2) exchange those levels only, between Domains on the same rank (copy_local_cached) and on different ranks (MPI)
 !    alike, and leave the flag clear unless the range covers every level. Use a ranged exchange inside a level loop;
 !    the reader after the loop still calls update_bdry (f, NONE). Masks follow the same rule: comm_masks_mpi (l)
 !    moves level l only, comm_masks_mpi (l1, l2) levels l1 .. l2 and comm_masks_mpi (NONE) every level.
@@ -96,7 +96,7 @@ module comm_mpi_mod
   use domain_ops_mod, only : apply_onescale, apply_onescale__int, apply_to_pole, sub8
 
   use comm_mod,       only : coord_get, coord_set, get9, set9, sync_val, rot_direction, domain_load, &
-       comm_communication, comm_masks, comm_nodes3, comm_nodes9, comm_patch_conn, cp_bdry_inside, set_halo_fed, unpack, &
+       comm_communication, comm_masks, comm_nodes3, comm_nodes9, comm_patch_conn, set_halo_fed, unpack, &
        unpack_comm_struct
 
   implicit none
@@ -192,9 +192,16 @@ module comm_mpi_mod
      integer, allocatable :: first(:), last(:)
   end type Halo_Free_Runs
 
+  ! Same-rank copies of one plan: the halo slots (to) of Domain dest that Domain src (both on this rank) feeds from its
+  ! interior slots (from), at the plan's levels (of the destination slot), in the order of the pack/unpk lists
+  type :: Local_Copy
+     integer :: src, dest
+     type(Int_Array) :: from(AT_NODE:AT_EDGE), to(AT_NODE:AT_EDGE)
+  end type Local_Copy
   type :: Boundary_Plan
      integer :: first_level, last_level
      type(Boundary_Group), allocatable :: outgoing(:), incoming(:)
+     type(Local_Copy), allocatable :: local(:)
      integer, allocatable :: outgoing_count(:,:), incoming_count(:,:)
      integer, allocatable :: send_peers(:), recv_peers(:)
      type(Boundary_Plan), pointer :: next => null()
@@ -316,6 +323,7 @@ contains
     plan%last_level = last_level
     call compile_boundary_groups(first_level, last_level, .true., plan%outgoing, plan%outgoing_count, plan%send_peers)
     call compile_boundary_groups(first_level, last_level, .false., plan%incoming, plan%incoming_count, plan%recv_peers)
+    call compile_local_copies(first_level, last_level, plan%local)
     plan%next => boundary_plans
     boundary_plans => plan
   end function get_boundary_plan
@@ -381,6 +389,81 @@ contains
     end do
     filtered%elts = kept(:filtered%length)
   end subroutine filter_boundary_slots
+
+  subroutine compile_local_copies(first_level, last_level, copies)
+    ! The same-rank copies of levels first_level..last_level: for each pair (src, dest) of Domains on this rank, in the
+    ! order src then dest, the entries of src's pack list for dest whose destination slot (dest's unpk list for src) lies
+    ! at those levels, in list order
+    integer, intent(in) :: first_level, last_level
+    type(Local_Copy), allocatable, intent(out) :: copies(:)
+
+    type(Local_Copy), allocatable :: work(:)
+    integer :: dest, dest_glo, i, kind, level, n, src, src_glo, used, width
+    integer, allocatable :: from(:), to(:)
+
+    allocate(work(size(grid)**2))
+    used = 0
+    do src = 1, size(grid)
+       src_glo = glo_id(rank+1, src)
+       do dest = 1, size(grid)
+          dest_glo = glo_id(rank+1, dest)
+          do kind = AT_NODE, AT_EDGE
+             width = merge(EDGE, 1, kind == AT_EDGE)
+             associate(pk => grid(src)%pack(kind,dest_glo+1), up => grid(dest)%unpk(kind,src_glo+1))
+               allocate(from(pk%length), to(pk%length))
+               n = 0
+               do i = 1, pk%length
+                  level = grid(dest)%level%elts(abs(up%elts(i))/width+1)
+                  if (level < first_level .or. level > last_level) cycle
+                  n = n+1
+                  from(n) = pk%elts(i)
+                  to(n)   = up%elts(i)
+               end do
+             end associate
+             work(used+1)%from(kind)%length = n
+             work(used+1)%from(kind)%elts   = from(:n)
+             work(used+1)%to(kind)%length   = n
+             work(used+1)%to(kind)%elts     = to(:n)
+             deallocate(from, to)
+          end do
+          if (all(work(used+1)%to%length == 0)) cycle
+          used = used+1
+          work(used)%src  = src
+          work(used)%dest = dest
+       end do
+    end do
+    copies = work(:used)
+  end subroutine compile_local_copies
+
+  logical function same_rank_copy (local)
+    logical, intent(in), optional :: local
+
+    same_rank_copy = .false.
+    if (present(local)) same_rank_copy = local
+  end function same_rank_copy
+
+  subroutine copy_local_cached(fields, plan)
+    ! Copies the halo slots of the plan's levels between Domains on this rank, field by field, pair by pair in the plan's
+    ! order (the order of the uncached copy it replaces: the same writes, the last one standing where two meet)
+    type(Boundary_Field), intent(in) :: fields(:)
+    type(Boundary_Plan), intent(in) :: plan
+
+    integer :: f, g, i, id, kind, s, d
+
+    do f = 1, size(fields)
+       kind = fields(f)%field%pos
+       do g = 1, size(plan%local)
+          s = plan%local(g)%src
+          d = plan%local(g)%dest
+          do i = 1, plan%local(g)%to(kind)%length
+             id = plan%local(g)%to(kind)%elts(i)
+             fields(f)%field%data(d)%elts(abs(id)+1) = fields(f)%field%data(s)%elts(plan%local(g)%from(kind)%elts(i)+1)
+             if (id < 0 .and. kind == AT_EDGE) &
+                  fields(f)%field%data(d)%elts(abs(id)+1) = -fields(f)%field%data(d)%elts(abs(id)+1)
+          end do
+       end do
+    end do
+  end subroutine copy_local_cached
 
   subroutine prepare_cached_boundary(fields, plan)
     type(Boundary_Field), intent(in) :: fields(:)
@@ -1598,17 +1681,23 @@ contains
 
     call post_boundary_exchange(tag, plan)
 
-    call cp_bdry_inside (field, l_start, l_end) ! Domains on this rank: the same levels as the plan
+    call prepare_boundary_0(field, plan, local = .true.) ! Domains on this rank: the same levels as the plan
   end subroutine update_bdry__start1_0
 
 
-  subroutine prepare_boundary_0(field, plan)
+  subroutine prepare_boundary_0(field, plan, local)
+    ! Packs the send buffer of the plan, or (local) makes the plan's same-rank copies
     type(Float_Field), intent(inout), target :: field
     type(Boundary_Plan), intent(in) :: plan
+    logical, intent(in), optional :: local
     type(Boundary_Field) :: fields(1)
 
     fields(1)%field => field
-    call prepare_cached_boundary(fields, plan)
+    if (same_rank_copy (local)) then
+       call copy_local_cached(fields, plan)
+    else
+       call prepare_cached_boundary(fields, plan)
+    end if
   end subroutine prepare_boundary_0
 
   subroutine update_bdry__start1_1 (field, l_start, l_end)
@@ -1630,20 +1719,25 @@ contains
 
     call post_boundary_exchange(tag, plan)
 
-    call cp_bdry_inside (field, l_start, l_end) ! Domains on this rank: the same levels as the plan
+    call prepare_boundary_1(field, plan, local = .true.) ! Domains on this rank: the same levels as the plan
   end subroutine update_bdry__start1_1
 
 
-  subroutine prepare_boundary_1(field, plan)
+  subroutine prepare_boundary_1(field, plan, local)
     type(Float_Field), intent(inout), target :: field(:)
     type(Boundary_Plan), intent(in) :: plan
+    logical, intent(in), optional :: local
     type(Boundary_Field) :: fields(size(field))
     integer :: a
 
     do a = 1, size(field)
        fields(a)%field => field(a)
     end do
-    call prepare_cached_boundary(fields, plan)
+    if (same_rank_copy (local)) then
+       call copy_local_cached(fields, plan)
+    else
+       call prepare_cached_boundary(fields, plan)
+    end if
   end subroutine prepare_boundary_1
 
   subroutine update_bdry__start1_2 (field, l_start, l_end)
@@ -1665,13 +1759,14 @@ contains
 
     call post_boundary_exchange(tag, plan)
 
-    call cp_bdry_inside (field, l_start, l_end) ! Domains on this rank: the same levels as the plan
+    call prepare_boundary_2(field, plan, local = .true.) ! Domains on this rank: the same levels as the plan
   end subroutine update_bdry__start1_2
 
 
-  subroutine prepare_boundary_2(field, plan)
+  subroutine prepare_boundary_2(field, plan, local)
     type(Float_Field), intent(inout), target :: field(:,:)
     type(Boundary_Plan), intent(in) :: plan
+    logical, intent(in), optional :: local
     type(Boundary_Field) :: fields(size(field))
     integer :: a, b, index
 
@@ -1682,7 +1777,11 @@ contains
           fields(index)%field => field(a,b)
        end do
     end do
-    call prepare_cached_boundary(fields, plan)
+    if (same_rank_copy (local)) then
+       call copy_local_cached(fields, plan)
+    else
+       call prepare_cached_boundary(fields, plan)
+    end if
   end subroutine prepare_boundary_2
 
   subroutine update_bdry__finish_0(field, l)
