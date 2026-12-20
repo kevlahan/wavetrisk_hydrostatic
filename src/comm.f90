@@ -982,13 +982,18 @@ contains
 
     if (i == 0) then
        ij_node = [0, 1]
+       ij_send = [0, LAST]
 
+       ! At the south pole (SOUTHEAST) the receiving node and the send position are both swapped, as in every other
+       ! entry of this routine: the DG edge at (LAST, 0) of the owner's corner patch feeds the UP edge at
+       ! (PATCH_SIZE+1, 0) here. (Before, the send position stayed (0, LAST), so that slot received the wrong edge.)
        if (s == SOUTHEAST) then
           ij_node = [ij_node(2), ij_node(1)]
+          ij_send = [ij_send(2), ij_send(1)]
        end if
 
        call create_pack_st ( &
-            dom, AT_EDGE, src, 0, LAST, pa, DG, &
+            dom, AT_EDGE, src, ij_send(1), ij_send(2), pa, DG, &
             nidx(ij_node(1), ij_node(2), s_side, offs, dims)*EDGE &
             + 2*s_side - 2)
 
