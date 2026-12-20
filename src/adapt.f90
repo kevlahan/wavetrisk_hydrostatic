@@ -9,7 +9,8 @@ module adapt_mod
   use comm_mpi_mod,     only : update_bdry
   use domain_ops_mod,   only : apply_interscale_d, apply_onescale_d, apply_to_penta_d
   use init_mod,         only : noarg_sub, set_thresholds, update
-  use refine_patch_mod, only : fill_up_level, max_level_exceeded, post_refine, refine
+  use dyn_arrays,       only : Int_Array
+  use refine_patch_mod, only : fill_up_level, kept_storage, max_level_exceeded, post_refine, refine
   use utils_mod,        only : zero_float
 
 
@@ -61,6 +62,7 @@ contains
     logical, intent(in), optional :: type ! recalculate thresholds
     
     logical :: local_type
+    type(Int_Array), allocatable :: keep(:)
 
     n_patch_old = grid%patch%length
     n_node_old  = grid%node%length
@@ -96,7 +98,10 @@ contains
     call complete_masks
 
     ! Label ZERO mask nodes/edges that are second nearest neighbours of nodes in adjacent zone mask where trends are be computed
-    call mask_second_neighbours
+    allocate (keep(size(grid)))
+    call kept_storage (keep)
+    call mask_second_neighbours (keep)
+    deallocate (keep)
 
     ! Set insignificant wavelet coefficients to zero
     if (local_type) call compress_wavelets (wav_coeff)

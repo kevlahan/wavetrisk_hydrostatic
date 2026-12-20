@@ -3,14 +3,15 @@ module mask_mod
   ! (required by adapt_mod and refine_patch_mod)
 
   use kind_mod,       only : dp
-  use comm_mpi_mod,   only : comm_masks_mpi, sync_pole_masks, update_bdry1
-  use dyn_arrays,     only : extend, init
+  use comm_mpi_mod,   only : comm_masks_mpi, merge_halo_marks, sync_pole_masks, update_bdry1
+  use dyn_arrays,     only : extend, init, Int_Array
   use domain_mod,     only : Domain, grid, wav_coeff, idx, id_edge
-  use domain_ops_mod, only : apply_bdry, apply_interscale, apply_onescale, apply_onescale__int 
+  use domain_ops_mod, only : apply_bdry, apply_interscale, apply_onescale, apply_onescale__int
   use patch_mod,      only : PATCH_SIZE
   
   use shared_mod, only : ROOT_LEVEL
   use shared_mod, only : ADJSPACE, ADJZONE, BDRY_THICKNESS, EDGE, N_BDRY, TOLRNZ, RT, DG, UP, TRSK, RESTRCT, ZERO, z_null, &
+       IJMINUS, IJPLUS, IMINUS, IMINUSJPLUS, IPLUS, IPLUSJMINUS, JMINUS, JPLUS, &
        min_level, Laplace_rotu, Laplace_sclr, level_fill, S_VELO, FROZEN, NONE, level_start, level_end, max_level, &
        zlevels, scalars, threshold
 
@@ -19,6 +20,21 @@ module mask_mod
   public :: init_masks_zero, mask_active, mask_adj_child, mask_adj_same_scale, mask_restrict_same_scale, mask_adj_finer_scale
   public :: init_masks, mask_second_neighbours, complete_masks, mask_trsk
 
+  ! mask_restriction_support, per Domain, at every level: the nodes whose scalar trends a flux restriction reads
+  ! (support, 1 if flagged), and the nodes and edges to be labelled TRSK (mark_n, mark_e, 1 if marked)
+  type(Int_Array), allocatable :: support(:), mark_n(:), mark_e(:)
+  type(Int_Array), pointer     :: kept(:) => null() ! the patches a save keeps: 2 (kept), 1 (not kept), 0 (halo)
+
+  ! The flux restriction of the edges of a parent node reads the scalar trends (divergences) of these N_SUPP child
+  ! nodes, as offsets from the child base (i_chd, j_chd): for each child edge, RT at (1,0), DG at (1,1), UP at (0,1),
+  ! its node and the nodes mz, pz, mp, pp, pm, mm, mm2, pm2, pp2, mp2 of multi_level_mod coarse_indices. It also reads
+  ! the fluxes of the edges of its stencils (get_indices), whose endpoints all lie within hex distance 2 of the child
+  ! base. A node whose divergence is read needs the operators within hex distance RING_NODE of it (mask_support_ring).
+  ! Hex distance: the number of grid steps (E, NE, N and their opposites) between two nodes, max (|di|, |dj|, |di-dj|).
+  ! It is the same in every Domain's frame; an index box is not (it reaches twice as far along (1,-1))
+  integer, parameter :: N_SUPP = 20, RING_NODE = 2
+  integer, parameter :: SUPP(2,N_SUPP) = reshape ([-2,-2, -2,0, -2,2, -1,0, -1,1, 0,-2, 0,-1, 0,0, 0,1, 0,2, &
+       1,-1, 1,0, 1,1, 1,2, 2,-2, 2,0, 2,1, 2,2, 2,4, 4,2], [2,N_SUPP])
   
 contains
 
@@ -812,13 +828,17 @@ contains
   ! !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
   !    Second neighbour operator stencils for trend computation 
   ! !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
-  subroutine mask_second_neighbours
-    ! Label nodes/edges that are up to second nearest neighbours of adajcent zone nodes as TRSK
+  subroutine mask_second_neighbours (keep)
+    ! Label nodes/edges that are up to second nearest neighbours of adajcent zone nodes as TRSK, and the support of the
+    ! flux restriction (mask_restriction_support)
     implicit none
+    type(Int_Array), intent(in) :: keep(:) ! the patches a save keeps (refine_patch_mod kept_storage)
 
     ! Halo nodes within two cells push their marks too, so the owners of all nodes in reach are marked whatever the
     ! Domain layout (marks pushed into a halo are discarded by the next mask exchange)
     call apply_bdry (second_neigh, z_null, -2, 2)
+
+    call mask_restriction_support (keep)
 
     ! A pole is within two cells of nodes that its owner does not hold, even in its halo: collect the marks of all five
     ! Domains (otherwise the owner would not compute a pole value that the stencils of the others read)
@@ -826,6 +846,159 @@ contains
   end subroutine mask_second_neighbours
 
   
+  subroutine mask_restriction_support (keep)
+    ! Labels TRSK every node and edge whose value the flux restriction reads, directly or through the trend it reads,
+    ! so that no computation that reaches the solution reads a ZERO node (the restriction would otherwise read values
+    ! that the dynamics does not compute: interpolated values, or a zero trend).
+    !
+    ! The flux restriction R_F (multi_level_mod cpt_or_restr_flux, apply_restriction_plan) gives a coarse edge with
+    ! mask >= RESTRCT the flux that conserves mass with the finer level. It reads, at level l+1, the fluxes of a 16-edge
+    ! stencil and the scalar trends (divergences) of N_SUPP child nodes (SUPP), within hex distance 4 of the child base
+    ! (i_chd, j_chd). Those children are computed values only where the mask is >= TRSK. TRSK, not RESTRCT:
+    ! RESTRCT means "this flux comes from a finer level", whereas these values are computed at level l+1 itself.
+    !
+    ! 1. Flag the SUPP nodes of every parent node with an edge of mask >= RESTRCT (restriction_flags), halo parents and
+    !    halo children included.
+    ! 2. A flagged node's divergence reads the fluxes of its six edges; the scalar flux reads the Laplacian at both
+    !    endpoints (Laplace_sclr = 2) and the velocity trend the divergence of the neighbours (lap(divu)). So around
+    !    each flagged node, mark the nodes within hex distance RING_NODE and the edges with an endpoint there
+    !    (mask_support_ring), halo slots included.
+    ! 3. Each owner takes the marks that any Domain set at its halo copies (merge_halo_marks, HALO RULES 10), and every
+    !    marked node and edge is labelled TRSK. Without step 3 the owner of a node would have to see in its own halo
+    !    every coarse edge that marks it; near a pentagon it does not.
+    ! Own patches that a checkpoint save does not keep (keep = 1, refine_patch_mod kept_storage) take no part: their
+    ! parents flag nothing, their nodes are not flagged and not labelled. A run that never saves holds such patches that
+    ! only its history made, a restart (or regrid) does not; marks inside them would make the TRSK set, and so the
+    ! mode_split free-surface solve over it, depend on the history.
+    ! Every mark lies within hex distance 4 + RING_NODE = 6 child cells of the child base of a restricted edge.
+    implicit none
+    type(Int_Array), intent(in), target :: keep(:)
+
+    integer :: d, id, l
+
+    kept => keep
+    allocate (support(size (grid)), mark_n(size (grid)), mark_e(size (grid)))
+    do d = 1, size (grid)
+       call init (support(d), grid(d)%mask_n%length)
+       call init (mark_n(d),  grid(d)%mask_n%length)
+       call init (mark_e(d),  grid(d)%mask_e%length)
+    end do
+
+    do l = level_start, level_end-1
+       call apply_interscale (restriction_flags, l, z_null, -BDRY_THICKNESS, BDRY_THICKNESS)
+    end do
+    do d = 1, size (grid)
+       where (keep(d)%elts(1:grid(d)%mask_n%length) == 1) support(d)%elts(1:grid(d)%mask_n%length) = 0
+    end do
+    do l = level_start+1, level_end
+       call apply_onescale (mask_support_ring, l, z_null, -BDRY_THICKNESS, BDRY_THICKNESS)
+    end do
+
+    call merge_halo_marks (mark_n, mark_e)
+
+    do d = 1, size (grid)
+       do id = 1, grid(d)%mask_n%length
+          if (mark_n(d)%elts(id) == 1 .and. keep(d)%elts(id) /= 1) call set_at_least (grid(d)%mask_n%elts(id), TRSK)
+       end do
+       do id = 1, grid(d)%mask_e%length
+          if (mark_e(d)%elts(id) == 1 .and. keep(d)%elts((id-1)/EDGE+1) /= 1) &
+               call set_at_least (grid(d)%mask_e%elts(id), TRSK)
+       end do
+    end do
+
+    deallocate (support, mark_n, mark_e)
+    nullify (kept)
+  end subroutine mask_restriction_support
+
+
+  subroutine restriction_flags (dom, i_par, j_par, i_chd, j_chd, zlev, offs_par, dims_par, offs_chd, dims_chd)
+    ! Flags the child nodes that the flux restriction of the edges of parent (i_par, j_par) reads, if any of them is
+    ! restricted (mask >= RESTRCT)
+    implicit none
+    type(Domain), intent(inout) :: dom
+    integer,      intent(in)    :: i_par, j_par, i_chd, j_chd, zlev
+    integer,      intent(in)    :: offs_par(N_BDRY+1), offs_chd(N_BDRY+1)
+    integer,      intent(in)    :: dims_par(2,N_BDRY+1), dims_chd(2,N_BDRY+1)
+
+    integer :: id_par, ii, jj, n
+
+    id_par = idx (i_par, j_par, offs_par, dims_par)
+    if (maxval (dom%mask_e%elts(EDGE*id_par+RT+1:EDGE*id_par+UP+1)) < RESTRCT) return
+    if (kept(dom%id+1)%elts(id_par+1) == 1) return
+
+    do n = 1, N_SUPP
+       ii = i_chd + SUPP(1,n); jj = j_chd + SUPP(2,n)
+       if (stored (ii, jj, dims_chd)) support(dom%id+1)%elts(idx (ii, jj, offs_chd, dims_chd)+1) = 1
+    end do
+  end subroutine restriction_flags
+
+
+  subroutine mask_support_ring (dom, i, j, zlev, offs, dims)
+    ! Around a flagged node: marks the nodes within hex distance RING_NODE and the edges with an endpoint within it (the
+    ! edges RT, DG, UP of node (ii,jj) join it to its neighbours (ii+1,jj), (ii+1,jj+1), (ii,jj+1), so their owners lie
+    ! within -RING_NODE-1..RING_NODE of the flagged node)
+    implicit none
+    type(Domain), intent(inout) :: dom
+    integer,      intent(in)    :: i, j, zlev
+    integer,      intent(in)    :: offs(N_BDRY+1)
+    integer,      intent(in)    :: dims(2,N_BDRY+1)
+
+    integer            :: d, di, dj, e, id, ii, jj
+    integer, parameter :: STEP(2,RT:UP) = reshape ([1,0, 1,1, 0,1], [2,3]) ! the far endpoint of edge RT, DG, UP
+
+    d = dom%id + 1
+    if (support(d)%elts(idx (i, j, offs, dims)+1) == 0) return
+
+    do jj = j-RING_NODE-1, j+RING_NODE
+       do ii = i-RING_NODE-1, i+RING_NODE
+          if (.not. stored (ii, jj, dims)) cycle
+          id = idx (ii, jj, offs, dims)
+          di = ii - i; dj = jj - j
+          if (hex_dist (di, dj) <= RING_NODE) mark_n(d)%elts(id+1) = 1
+          do e = RT, UP
+             if (min (hex_dist (di, dj), hex_dist (di+STEP(1,e), dj+STEP(2,e))) <= RING_NODE) mark_e(d)%elts(EDGE*id+e+1) = 1
+          end do
+       end do
+    end do
+  end subroutine mask_support_ring
+
+
+  integer function hex_dist (di, dj)
+    ! The number of grid steps between two nodes (i, j) and (i+di, j+dj): the steps are (1,0), (1,1), (0,1) and their
+    ! opposites
+    implicit none
+    integer, intent(in) :: di, dj
+
+    hex_dist = max (abs (di), abs (dj), abs (di-dj))
+  end function hex_dist
+
+
+  logical function stored (i, j, dims)
+    ! Whether node (i, j) of a patch is stored: in the patch or within the stored part of a neighbouring patch region
+    implicit none
+    integer, intent(in) :: i, j, dims(2,N_BDRY+1)
+
+    integer            :: r, si, sj
+    integer, parameter :: REG(-1:1,-1:1) = reshape ([IJMINUS, JMINUS, IPLUSJMINUS, IMINUS, 0, IPLUS, IMINUSJPLUS, &
+         JPLUS, IJPLUS], [3,3]) ! the boundary region of (si, sj), as idx
+
+    si = 0; sj = 0
+    if (i < 0)           si = -1
+    if (i >= PATCH_SIZE) si =  1
+    if (j < 0)           sj = -1
+    if (j >= PATCH_SIZE) sj =  1
+    stored = .true.
+    if (si == 0 .and. sj == 0) return
+
+    r = REG(si,sj) + 1
+    stored = dims(1,r) > 0 .and. dims(2,r) > 0
+    if (si < 0) stored = stored .and. -i <= dims(1,r)
+    if (si > 0) stored = stored .and. i-PATCH_SIZE < dims(1,r)
+    if (sj < 0) stored = stored .and. -j <= dims(2,r)
+    if (sj > 0) stored = stored .and. j-PATCH_SIZE < dims(2,r)
+  end function stored
+
+
   subroutine second_neigh (dom, i, j, zlev,  offs, dims)
     ! Second neighbours (uses qe stencil)
      

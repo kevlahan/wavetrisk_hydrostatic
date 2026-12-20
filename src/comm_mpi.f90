@@ -71,6 +71,12 @@
 !    compute), restricts it from level_end down (restrict_increment: tags 1001 and 1002 per level for the scalars,
 !    1003 and 1004 for tke; velocity reads interior child edges only), then runs WT_after_step (.., level_start-1).
 !    No split step ends with a bare transform. q^n is kept in adapt_mod's q_split (tke_split), which keeps its own halos.
+! 10. Marks for owners. A mask routine that marks the neighbours of a node relies on the owner of each neighbour
+!    seeing that node in its own halo and making the same mark itself (second_neigh: marks set at halo slots are
+!    discarded by the next mask exchange). Where the owner cannot (near a pentagon the owner's halo does not hold
+!    every node whose stencil reaches its nodes), the marks are sent to the owner instead: merge_halo_marks sends the
+!    mark of each fed halo slot along the receive lists, in reverse, and the owner keeps the largest. The
+!    flux-restriction support does so (mask_mod mask_restriction_support). The poles have their own merge (rule 7).
 
 module comm_mpi_mod
 
@@ -96,7 +102,7 @@ module comm_mpi_mod
   implicit none
 
   private
-  public :: sync_pole_masks
+  public :: merge_halo_marks, sync_pole_masks
   public :: cal_load_balance, check_alltoall_lengths, init_comm_mpi, init_comm_mpi_mod
   public :: get_timing, start_timing, stop_timing
   public :: comm_communication_mpi, comm_masks_mpi, comm_nodes3_mpi, comm_nodes9_mpi, comm_patch_conn_mpi
@@ -1044,6 +1050,108 @@ contains
          send_buf_i%elts, send_lengths, send_offsets, MPI_IN, &
          recv_buf_i%elts, recv_lengths, recv_offsets, MPI_IN, comm)
   end subroutine alltoall
+
+
+  subroutine merge_halo_marks (mark_n, mark_e)
+    ! Gives each node and edge the largest mark that any Domain holds at it: each Domain sends the marks of its fed
+    ! halo slots to the slots' owners (HALO RULES 10). The reverse of a mask exchange, along the same lists: the halo
+    ! slot unpk(:,own)%elts(i) of Domain hold is the copy of the interior slot pack(:,hold)%elts(i) of Domain own.
+    ! Between Domains on other ranks in one collective, on this rank in place. Sent slots are halo slots and received
+    ! ones interior slots, so no slot is both (rule 2) and the result does not depend on the order of the Domains.
+    ! Only the owners' marks change; a halo slot keeps its own.
+    implicit none
+    type(Int_Array), intent(inout) :: mark_n(:), mark_e(:)
+
+    integer :: d_hold, d_own, hold, i, ierr, kk, own, r_hold, r_own
+
+    send_buf_i%length = 0
+    do r_own = 1, n_process
+       send_offsets(r_own) = send_buf_i%length
+       if (r_own /= rank+1) then
+          do d_hold = 1, n_domain(rank+1)
+             do d_own = 1, n_domain(r_own)
+                own = glo_id(r_own,d_own) + 1
+                do i = 1, grid(d_hold)%unpk(AT_NODE,own)%length
+                   call append (send_buf_i, mark_n(d_hold)%elts(abs (grid(d_hold)%unpk(AT_NODE,own)%elts(i))+1))
+                end do
+                do i = 1, grid(d_hold)%unpk(AT_EDGE,own)%length
+                   call append (send_buf_i, mark_e(d_hold)%elts(abs (grid(d_hold)%unpk(AT_EDGE,own)%elts(i))+1))
+                end do
+             end do
+          end do
+       end if
+       send_lengths(r_own) = send_buf_i%length - send_offsets(r_own)
+    end do
+
+    recv_buf_i%length = 0
+    do r_hold = 1, n_process
+       recv_offsets(r_hold) = recv_buf_i%length
+       if (r_hold /= rank+1) then
+          do d_hold = 1, n_domain(r_hold)
+             hold = glo_id(r_hold,d_hold) + 1
+             do d_own = 1, n_domain(rank+1)
+                recv_buf_i%length = recv_buf_i%length + grid(d_own)%pack(AT_NODE,hold)%length &
+                     + grid(d_own)%pack(AT_EDGE,hold)%length
+             end do
+          end do
+       end if
+       recv_lengths(r_hold) = recv_buf_i%length - recv_offsets(r_hold)
+    end do
+
+    if (.not. allocated (recv_buf_i%elts)) then
+       allocate (recv_buf_i%elts(max (1, recv_buf_i%length)))
+    else if (size (recv_buf_i%elts) < recv_buf_i%length) then
+       deallocate (recv_buf_i%elts)
+       allocate (recv_buf_i%elts(max (1, recv_buf_i%length)))
+    end if
+
+    call MPI_Alltoallv (send_buf_i%elts, send_lengths, send_offsets, MPI_IN, &
+         recv_buf_i%elts, recv_lengths, recv_offsets, MPI_IN, comm, ierr)
+    if (ierr /= MPI_SUCCESS) error stop "merge_halo_marks: MPI_Alltoallv failed"
+
+    ! Domains on this rank
+    do d_hold = 1, size (grid)
+       hold = glo_id(rank+1,d_hold) + 1
+       do d_own = 1, size (grid)
+          own = glo_id(rank+1,d_own) + 1
+          do i = 1, grid(d_own)%pack(AT_NODE,hold)%length
+             call keep_max (mark_n(d_own)%elts(abs (grid(d_own)%pack(AT_NODE,hold)%elts(i))+1), &
+                  mark_n(d_hold)%elts(abs (grid(d_hold)%unpk(AT_NODE,own)%elts(i))+1))
+          end do
+          do i = 1, grid(d_own)%pack(AT_EDGE,hold)%length
+             call keep_max (mark_e(d_own)%elts(abs (grid(d_own)%pack(AT_EDGE,hold)%elts(i))+1), &
+                  mark_e(d_hold)%elts(abs (grid(d_hold)%unpk(AT_EDGE,own)%elts(i))+1))
+          end do
+       end do
+    end do
+
+    ! Domains on other ranks, in the order they were sent
+    kk = 0
+    do r_hold = 1, n_process
+       if (r_hold == rank+1) cycle
+       do d_hold = 1, n_domain(r_hold)
+          hold = glo_id(r_hold,d_hold) + 1
+          do d_own = 1, n_domain(rank+1)
+             do i = 1, grid(d_own)%pack(AT_NODE,hold)%length
+                kk = kk + 1
+                call keep_max (mark_n(d_own)%elts(abs (grid(d_own)%pack(AT_NODE,hold)%elts(i))+1), recv_buf_i%elts(kk))
+             end do
+             do i = 1, grid(d_own)%pack(AT_EDGE,hold)%length
+                kk = kk + 1
+                call keep_max (mark_e(d_own)%elts(abs (grid(d_own)%pack(AT_EDGE,hold)%elts(i))+1), recv_buf_i%elts(kk))
+             end do
+          end do
+       end do
+    end do
+    if (kk /= recv_buf_i%length) error stop "merge_halo_marks: receive buffer length mismatch"
+  contains
+    subroutine keep_max (m, received)
+      integer, intent(inout) :: m
+      integer, intent(in)    :: received
+
+      m = max (m, received)
+    end subroutine keep_max
+  end subroutine merge_halo_marks
 
 
   subroutine sync_pole_masks

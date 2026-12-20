@@ -10,7 +10,7 @@ module refine_patch_mod
 
   use arch_mod,       only : rank
   use comm_mod,       only : halo_slot_fed, update_comm
-  use dyn_arrays,     only : append, extend
+  use dyn_arrays,     only : append, extend, init, Int_Array
   use geom_mod,       only : init_Coord, mid_pt
   use init_mod,       only : Areas, ccentre,  ccentre_penta, coriolis, cpt_areas, cpt_triarea, lengths, midpt
   use patch_mod,      only : Iu_wgt, RF_Wgt, Overl_Area, PATCH_SIZE
@@ -32,7 +32,7 @@ module refine_patch_mod
 
   private
   public :: refine, refine_patch, refine_patch1, refine_patch2
-  public :: add_second_level, check_child_required, comm_root_areas, max_level_exceeded, post_refine
+  public :: add_second_level, check_child_required, comm_root_areas, kept_storage, max_level_exceeded, post_refine
   public :: fill_up_level
   public :: area_post_comm, connect_children, get_areas, set_areas
   public :: check_pole_rings, pole_ring_exists, pole_ring_required, pole_rings_on
@@ -582,6 +582,51 @@ contains
     call apply_to_penta (area_post_comm, NONE, z_null)
   end subroutine comm_root_areas
   
+
+  subroutine kept_storage (keep)
+    ! Labels the node storage of each Domain: 2 in a patch that a checkpoint save keeps, 1 in another patch of the
+    ! Domain, 0 in a halo (boundary) patch. The save's rule (checkpoint_mod dump_domain): every patch up to min_level is
+    ! kept; a child is kept if its parent is and check_child_required, or, for a corner patch at a pole, if any of the
+    ! five Domains requires its own (pole_ring_required). A restart rebuilds exactly the kept patches; a run that never
+    ! saves also holds patches that only its history made (until a regrid rebuilds the grid). Collective (one reduction)
+    implicit none
+    type(Int_Array), intent(inout) :: keep(:)
+
+    integer              :: c, cp, d, j, l, p, p_chd, p_par
+    logical              :: req(2,min_level-1:max_level), k
+    logical, allocatable :: kept(:)
+
+    req = pole_ring_required ()
+    do d = 1, size(grid)
+       call init (keep(d), grid(d)%mask_n%length)
+       allocate (kept(grid(d)%patch%length))
+       do p = 1, grid(d)%patch%length
+          kept(p) = grid(d)%patch%elts(p)%level <= min_level
+       end do
+       do l = min_level, level_end-1
+          do j = 1, grid(d)%lev(l)%length
+             p_par = grid(d)%lev(l)%elts(j)
+             if (.not. kept(p_par+1)) cycle
+             do c = 1, N_CHDRN
+                p_chd = grid(d)%patch%elts(p_par+1)%children(c)
+                if (p_chd <= 0) cycle
+                k = check_child_required (grid(d), p_par, c-1)
+                do cp = SOUTHEAST, NORTHWEST, 2
+                   if (c /= cp-4 .or. grid(d)%neigh(cp) /= POLE) cycle
+                   if (is_penta (grid(d), p_par, cp-1)) k = req(cp/2-2,l+1)
+                end do
+                kept(p_chd+1) = k
+             end do
+          end do
+       end do
+       do p = 1, grid(d)%patch%length
+          keep(d)%elts(grid(d)%patch%elts(p)%elts_start+1:grid(d)%patch%elts(p)%elts_start+PATCH_SIZE**2) = &
+               merge (2, 1, kept(p))
+       end do
+       deallocate (kept)
+    end do
+  end subroutine kept_storage
+
 
   function check_child_required (dom, p_par, c) result(val)
     ! Determines where child (finer grid) is required based on mask value for parent
