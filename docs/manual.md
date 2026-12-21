@@ -1093,7 +1093,7 @@ The TKE closure's `tke` is restricted and transformed like `sol`. Its inverse tr
 - test B applies a synthetic split step (add a constant, or scale by 1 + ε) and checks that it is kept exactly. It is kept to round-off at every node with mask above `ZERO`. At `ZERO` nodes (outside the grid) the values can differ from the exact ones by up to a quarter of the change; no computation reads them.
 - test C measures how much `WT_after_step` changes computed values after each Runge-Kutta stage and each split step.
 
-After a split step test C is at round-off. After a Runge-Kutta stage or the free-surface update it is at round-off for velocity. μ and Θ change at transitions, by design, and also in a small neighbourhood of the 12 pentagons (up to about 10<sup>-5</sup> of the field).
+After a split step test C is at round-off. After a Runge-Kutta stage or the free-surface update it is at round-off for velocity. μ and Θ change only at transitions, by design. A transition here includes a coarse node whose finer children are all kept but which has at least one edge with mask below `RESTRCT`: the flux through that edge is the coarse level's own, so the coarse tendency is not exactly the restriction of the finer one. Where all the edges of a coarse node are restricted, μ and Θ are at round-off, at the 12 pentagons as elsewhere.
 
 References: Dubos & Kevlahan 2013 (DK13), Aechtner, Kevlahan & Dubos 2015 (AKD15), Kevlahan & Dubos 2019 (KD19), and M. Aechtner, *Adaptive wavelet modelling of geophysical flows on the sphere*, PhD thesis, McMaster University, 2014.
 
