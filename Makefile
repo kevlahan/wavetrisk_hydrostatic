@@ -209,7 +209,11 @@ endif
 # bbcluster2
 ifeq ($(MACHINE),bbcluster2)
 
-ifdef NETLIB_LAPACK_ROOT
+# spack 1.2 modules: OpenBLAS (contains BLAS and LAPACK). spack 0.23 modules: netlib-lapack
+ifdef OPENBLAS_ROOT
+LAPACK   := -lopenblas
+LDFLAGS  += -L$(OPENBLAS_ROOT)/lib -Wl,-rpath,$(OPENBLAS_ROOT)/lib
+else ifdef NETLIB_LAPACK_ROOT
 CPPFLAGS += -I$(NETLIB_LAPACK_ROOT)/include
 LDFLAGS  += -L$(NETLIB_LAPACK_ROOT)/lib64
 endif

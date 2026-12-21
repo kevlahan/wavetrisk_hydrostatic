@@ -46,7 +46,7 @@
 # 9–10	        Eddy KE vertical advective flux   rho_0 <w K>         (W/m²)
 # 11–12	        Eddy KE advective-flux convergence -d_z <w K>         (W/kg)
 #
-# module load gcc mvapich python py-numpy py-scipy vtk 
+# bbserv: module --force purge; module load spack/1.2 gcc/16.2.0 mvapich/4.1 python-sci
 import sys
 import os
 import argparse
