@@ -372,6 +372,23 @@ module shared_mod
   real(dp)   :: time_end             = 1   * DAY
   real(dp)   :: dt                   = 100 * SECOND
   real(dp)   :: dt_init              = 100 * SECOND
+  ! Time step rule (main.f90, cal_min_dt), with c the wave speed and |u| the edge speeds of each layer:
+  !   "edge":       dt = cfl_safety min_e r_adv d_e/4 / (|u_e| + c) over the node's three edges (assumes the discrete wave
+  !                 operator's largest frequency is 4c/d)
+  !   "gershgorin": dt = cfl_safety r_adv / ((max_e |u_e| + c) sqrt(G_i)), |u_e| over the node's three edges (as "edge"; each
+  !                 edge is checked in the cell of the node that holds it), G_i = (2/A_i) sum_e l_e/d_e over the cell's six edges:
+  !                 the Gershgorin bound of the cell Laplacian (8/d^2 on regular hexagons, whose sharp value is 6/d^2), valid on
+  !                 pentagons and distorted cells: sqrt(2) times the edge rule's step on regular hexagons. The cap dt_init (the
+  !                 test case's edge-rule estimate) is raised by the same sqrt(2)
+  !   "baroclinic": dt = cfl_baroclinic r_adv / ((max_e |u_e| + c_baroclinic) sqrt(G_i)), for incompressible mode_split runs
+  !                 (the external mode is implicit): the first baroclinic mode speed c_baroclinic (set by the test case) and
+  !                 advection; no dt_init cap. While c_baroclinic is 0 (the initial grid, before initialize_dt_viscosity),
+  !                 the edge rule
+  character(10) :: dt_rule             = "edge"
+  real(dp)      :: c_baroclinic        = 0.0_dp                                 ! first baroclinic mode speed (dt_rule "baroclinic")
+  real(dp)      :: cfl_baroclinic      = 0.9_dp                                 ! its safety factor
+  ! The viscosities follow the step taken (utils.f90, nu_scale: nu = C_visc r_dif/dt (dx^2/8)^L), so C_visc is the diffusion
+  ! number of one step, whatever the rule; the test case sets it per type (manual 7.12)
   real(dp)   :: cfl_safety           = 0.9_dp                                   ! safety factor for maximum stable advectice time step
   real(dp)   :: dt_phys              = 30 * MINUTE                              ! interval for physics split step
   real(dp)   :: dt_write             = 5  * DAY                                 ! interval for writing data
