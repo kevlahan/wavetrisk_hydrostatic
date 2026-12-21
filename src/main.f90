@@ -12,7 +12,8 @@ module main_mod
        min_mass, min_mass_remap, min_level, max_level, mode_split, n_active, n_domain, n_node_old, n_patch_old, optimize_grid, &
        P_top, penta_node, penta_node_std, physics_type, physics_model, r_adv, r_dif, radius, regrid_gap, regrid_ratio, remap, &
        R_d, run_id, sigma_z, resume, scalars, sso, test_case, theta_grid, threshold, threshold_def, &
-       time, time_end, timeint_type, tke_closure, vert_diffuse, vtk_grid, wave_speed, z_null, zlevels, zmin, zmax
+       time, time_end, timeint_type, tke_closure, vert_diffuse, vtk_grid, wave_speed, z_null, zlevels, zmin, zmax, &
+       dt_rule, c_baroclinic, cfl_baroclinic
 
   use arch_mod,           only : abort_run, barrier, distribute_grid, glo_id, init_arch_mod, n_process, rank
   use adapt_mod,          only : adapt, compress_wavelets_scalar, split_scalar_end, split_scalar_start, split_step_end, &
@@ -83,6 +84,7 @@ module main_mod
   integer, dimension(:), allocatable :: n_active_edges, n_active_nodes, node_level_start, edge_level_start
   real(dp)                           :: dt_new, initial_total_mass, time_mult
   real(dp)                           :: dt_loc, min_mass_loc
+  integer                            :: dt_kind                  ! dt_rule: 0 "edge", 1 "gershgorin", 2 "baroclinic"
 
   ! Size of the step time_step took last (0 before the first step). print_log reports it, not dt: a checkpoint's restart
   ! sets dt to the next step's size. A restart leaves it unchanged (checkpoints do not hold it: a new process resuming
@@ -771,7 +773,26 @@ contains
     implicit none
     integer, dimension(2) :: n_active_loc
 
-    if (adapt_dt) dt_loc = 1e16_dp
+    if (adapt_dt) then
+       dt_loc = 1e16_dp
+       select case (trim (dt_rule))
+       case ("edge")
+          dt_kind = 0
+       case ("gershgorin")
+          dt_kind = 1
+       case ("baroclinic")
+          dt_kind = 2
+          if (compressible .or. .not. mode_split) then
+             if (rank == 0) write (6,'(a)') 'dt_rule "baroclinic" needs an incompressible mode_split run'
+             call abort_run
+          end if
+          ! The test case sets c_baroclinic in initialize_dt_viscosity: the initial grid's step, before it, is the edge rule's
+          if (c_baroclinic <= 0) dt_kind = 0
+       case default
+          if (rank == 0) write (6,'(a)') 'dt_rule must be "edge", "gershgorin" or "baroclinic"'
+          call abort_run
+       end select
+    end if
     n_active_nodes = 0
     n_active_edges = 0
 
@@ -802,11 +823,11 @@ contains
     integer,      intent(in)    :: offs(N_BDRY+1) 
     integer,      intent(in)    :: dims(2,N_BDRY+1)
 
-    integer                        :: d, e, id, id_i, k, l, lev
-    integer,  dimension(1:EDGE)    :: ide
-    real(dp)                       :: acoustic_speed, dt_adv, P_k, rho_dz, T, theta
-    real(dp), dimension(0:zlevels) :: P
-    real(dp), dimension(1:EDGE)    :: dx, speed
+    integer                         :: d, e, id, id_i, k, l, lev
+    integer,  dimension(1:EDGE)     :: ide
+    real(dp)                        :: c, dt_adv, dt_cap, P_k, rho_dz, sqrt_G, T, theta
+    real(dp), dimension(0:zlevels)  :: P
+    real(dp), dimension(1:EDGE)     :: dx, speed
 
     d    = dom%id + 1
     id   = idx (i, j, offs, dims)
@@ -822,31 +843,49 @@ contains
        dx = dom%len%elts(ide)
 
        if (adapt_dt) then
-          if (compressible) then
-             P(zlevels) = p_top
-             do l = zlevels-1, 0, -1
-                k = l + 1 
-                rho_dz = sol_mean(S_MASS,k)%data(d)%elts(id_i) + sol(S_MASS,k)%data(d)%elts(id_i) 
+          ! The Gershgorin and baroclinic rules (shared.f90, dt_rule): the cell's bound sqrt(G_i) (static geometry of its six
+          ! edges)
+          sqrt_G = 0.0_dp
+          if (dt_kind > 0) sqrt_G = sqrt (2 * sum (hex_pedlen (dom, i, j, offs, dims) / hex_len (dom, i, j, offs, dims)) &
+               * dom%areas%elts(id_i)%hex_inv)
+          select case (dt_kind)
+          case (0)
+             dt_cap = dt_init
+          case (1)
+             dt_cap = sqrt (2.0_dp) * dt_init
+          case default
+             dt_cap = 1e16_dp ! the baroclinic step is finite at rest (c_baroclinic > 0); dt_init is the external mode's
+          end select
+
+          if (compressible) P(zlevels) = p_top
+          do k = zlevels, 1, -1
+             ! Wave speed of the layer: acoustic (compressible) or the test case's (incompressible)
+             if (compressible) then
+                l = k - 1
+                rho_dz = sol_mean(S_MASS,k)%data(d)%elts(id_i) + sol(S_MASS,k)%data(d)%elts(id_i)
                 P(l)   = P(l+1) + grav_accel * rho_dz
                 P_k    = interp (P(l), P(l+1))
 
                 theta  = theta_i (dom, i, j, k, offs, dims)
                 T      = theta2temp (theta, P_k)
+                c      = sqrt (gamma * R_d * T)
+             else
+                c      = wave_speed
+             end if
 
-                acoustic_speed = sqrt (gamma * R_d * T)
-                speed          = abs (sol(S_VELO,k)%data(d)%elts(ide))
-
-                dt_adv = cfl_safety * minval (r_adv * dx/4 / (speed + acoustic_speed))
-                dt_loc = min (dt_init, dt_loc, dt_adv)
-             end do
-          else
-             do k = 1, zlevels
-                speed = abs (sol(S_VELO,k)%data(d)%elts(ide))
-
-                dt_adv = cfl_safety * minval (r_adv * dx/4 / (speed + wave_speed))
-                dt_loc = min (dt_init, dt_loc, dt_adv)
-             end do
-          end if
+             ! |u| of the node's own three edges only (all rules): the cell's other three belong to its neighbours, may be halo
+             ! slots that only some runs feed (a save's restart does not rebuild them), and are checked in their own cells
+             speed = abs (sol(S_VELO,k)%data(d)%elts(ide))
+             select case (dt_kind)
+             case (0)
+                dt_adv = cfl_safety * minval (r_adv * dx/4 / (speed + c))
+             case (1)
+                dt_adv = cfl_safety * r_adv / ((maxval (speed) + c) * sqrt_G)
+             case default ! the external mode is implicit (mode_split): the first baroclinic mode and advection
+                dt_adv = cfl_baroclinic * r_adv / ((maxval (speed) + c_baroclinic) * sqrt_G)
+             end select
+             dt_loc = min (dt_cap, dt_loc, dt_adv)
+          end do
        end if
     end if
 
