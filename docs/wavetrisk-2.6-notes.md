@@ -76,6 +76,7 @@ This update fixes faults that made results depend on the number of tasks, on sav
 - A fresh start counts only the model layers when deciding whether the initial refinement can stop. Starts from rest (`drake`, `climate`) still refine to `max_level`.
 - VTK export is much faster (`drake` J7 on 4 tasks: 228 s → 7.2 s).
 - With Simple Physics, error and warning messages of rank 0 go to standard error again; no `fort.0` file appears in the run directory.
+- New run parameters `fine_tol` and `coarse_tol` in `shared_mod` (default 1e-3, the values fixed until now): the relative residuals at which the `mode_split` free-surface solver stops. `drake` reads an optional input line `solver_tol <value>` after the last standard line, which sets both. Results are unchanged at the default.
 - New run parameters `regrid_ratio` (default 1.3; 0 turns the regrid off) and `regrid_gap` (default 10 steps) in `shared_mod`. Each regrid prints one line, `Regrid at step N: stored nodes X -> Y`.
 
 ### Speed

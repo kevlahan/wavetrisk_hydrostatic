@@ -9,7 +9,7 @@ module lin_solve_mod
   ! are not exchanged and their results are only marked stale: the halo values of a pointwise result are not its
   ! owner's until the next exchange of that field, which every reader of its halo makes first.
   use kind_mod,   only : dp
-  use shared_mod, only : ADJZONE, AT_NODE, Coord, EDGE, eps, level_start, level_end, log_iter, &
+  use shared_mod, only : ADJZONE, AT_NODE, coarse_tol, Coord, EDGE, eps, fine_tol, level_start, level_end, log_iter, &
        MATH_PI, N_BDRY, NONE, RT, DG, UP, S_MASS, S_TEMP, z_null
 
   use arch_mod,       only : rank
@@ -28,10 +28,8 @@ module lin_solve_mod
   
   logical, parameter :: test_elliptic = .false.   ! run elliptic test case
 
-  ! Linear solver parameters
+  ! Linear solver parameters (the tolerances fine_tol and coarse_tol are run parameters, in shared_mod)
   integer, parameter  :: coarse_iter   = 50       ! maximum number of coarse scale bicgstab iterations for elliptic solver
-  real(dp), parameter  :: fine_tol     = 1e-3_dp  ! tolerance for fine scale jacobi iterations
-  real(dp), parameter  :: coarse_tol   = 1e-3_dp  ! tolerance for coarse scale bicgstab elliptic solver
 
   ! Full multigrid parameters
   integer, parameter  :: max_vcycle    = 3        ! maximum number of each V-cycle iterations
