@@ -15,7 +15,7 @@ module io_vtk_mod
   use diagnostics_mod,    only : cal_div, cal_surf_press, cal_vort, integrate_pressure_up, post_vort
   use integrate_mod,      only : active_level, pre_levelout, post_levelout, save_tri
   use ops_mod,            only : step1
-  use multi_level_mod,    only : cpt_or_restr_flux
+  use multi_level_mod,    only : cpt_or_restr_flux, PLUS_DIV
   use utils_mod,          only : interp_UVW_latlon, hex2tri2, interp, z_i, zero_float
   
   implicit none
@@ -911,9 +911,7 @@ contains
              end do
              nullify (mass, mean_m, velo)
              if (l < level_end) then
-                dscalar => trend(S_MASS,k)%data(d)%elts
-                call cpt_or_restr_flux (grid(d), l, 1.0_dp)
-                nullify (dscalar)
+                call cpt_or_restr_flux (grid(d), l, trend(S_MASS,k)%data(d)%elts, PLUS_DIV)
              end if
              nullify (h_flux)
           end do
@@ -938,9 +936,7 @@ contains
                 call step1 (dom=grid(d), p=grid(d)%lev(l)%elts(j), itype=6)
              end do
              if (l < level_end) then
-                dscalar => vel_vert(k)%data(d)%elts
-                call cpt_or_restr_flux (grid(d), l, 1.0_dp)
-                nullify (dscalar)
+                call cpt_or_restr_flux (grid(d), l, vel_vert(k)%data(d)%elts, PLUS_DIV)
              end if
              nullify (h_flux, scalar, velo)
           end do

@@ -30,6 +30,9 @@ module multi_level_mod
   public :: cpt_or_restr_flux, trend_ml, cal_divu_ml, free_layer_scratch
   public :: restrict_edge_field
 
+  ! What a field passed to cpt_or_restr_flux holds: the tendency - div F (scalar_trend) or the divergence + div F (cal_div)
+  real(dp), parameter, public :: MINUS_DIV = -1.0_dp, PLUS_DIV = 1.0_dp
+
   ! Per-layer storage for the layer-batched RHS
   type(Float_Field), allocatable, target :: layer_flux(:,:), layer_lap(:,:), layer_lapdivu(:), layer_divu(:)
   type(Float_Field), allocatable, target :: layer_rotu(:), layer_bern(:), layer_ke(:), layer_vort(:), layer_qe(:)
@@ -308,10 +311,9 @@ contains
           nullify (scalar)
           
           do v = scalars(1), scalars(2)
-             dscalar => dq(v,k)%data(d)%elts
-             h_flux  => horiz_flux(v)%data(d)%elts
-             call cpt_or_restr_flux (grid(d), l, -1.0_dp) ! compute flux(l) using dscalar (l+1) = - div (h_flux)
-             nullify (dscalar, h_flux)
+             h_flux => horiz_flux(v)%data(d)%elts
+             call cpt_or_restr_flux (grid(d), l, dq(v,k)%data(d)%elts, MINUS_DIV) ! the tendency at level l+1
+             nullify (h_flux)
           end do
        end if
        nullify (bernoulli, exner)
@@ -421,9 +423,7 @@ contains
                 end do
                 nullify (velo)
                 if (l < level_end) then
-                   dscalar => layer_divu(k)%data(d)%elts
-                   call cpt_or_restr_flux (grid(d), l, 1.0_dp)
-                   nullify (dscalar)
+                   call cpt_or_restr_flux (grid(d), l, layer_divu(k)%data(d)%elts, PLUS_DIV)
                 end if
                 nullify (h_flux)
              end do
@@ -463,10 +463,9 @@ contains
                 end do
                 if (l < level_end) then
                    do v = scalars(1), scalars(2)
-                      dscalar => layer_lap(v,k)%data(d)%elts
-                      h_flux  => layer_flux(v,k)%data(d)%elts
-                      call cpt_or_restr_flux (grid(d), l, 1.0_dp)
-                      nullify (dscalar, h_flux)
+                      h_flux => layer_flux(v,k)%data(d)%elts
+                      call cpt_or_restr_flux (grid(d), l, layer_lap(v,k)%data(d)%elts, PLUS_DIV)
+                      nullify (h_flux)
                    end do
                 end if
              end do
@@ -502,10 +501,9 @@ contains
                 end do
                 nullify (scalar, h_flux)
                 if (l < level_end) then
-                   dscalar => layer_lapdivu(k)%data(d)%elts
-                   h_flux  => layer_flux(S_MASS,k)%data(d)%elts
-                   call cpt_or_restr_flux (grid(d), l, 1.0_dp)
-                   nullify (dscalar, h_flux)
+                   h_flux => layer_flux(S_MASS,k)%data(d)%elts
+                   call cpt_or_restr_flux (grid(d), l, layer_lapdivu(k)%data(d)%elts, PLUS_DIV)
+                   nullify (h_flux)
                 end if
              end do
           end do
@@ -789,30 +787,36 @@ contains
   end subroutine u_source_cpt_restr
 
   
-  subroutine cpt_or_restr_flux (dom, l, sgn)
-    ! Flux restriction R_F: sets h_flux at the edges of level l with mask >= RESTRCT from level l+1, so that the
-    ! divergence at level l is the scalar restriction R_p of the divergence at level l+1: div (R_F F) = R_p (div F).
-    ! Reads at level l+1 the flux h_flux and its divergence in dscalar, with either sign: dscalar = sgn * div (h_flux),
-    ! sgn = -1 for a tendency (scalar_trend), sgn = +1 for a divergence (cal_div). The wrong sign still conserves the
-    ! total, but the divergence at level l is then not the restriction of the finer one.
+  subroutine cpt_or_restr_flux (dom, l, div_fine, div_sign)
+    ! Flux restriction R_F: sets h_flux at the edges of level l with mask >= RESTRCT from level l+1, so that the divergence
+    ! at level l is the scalar restriction R_p of the divergence at level l+1: div (R_F F) = R_p (div F) at a coarse node
+    ! whose edges are all restricted.
+    !    R_F F = P(F) + S(F) - C(div F)
+    ! P + S are sums of fine fluxes (part_coarse_flux, interp_flux). C moves the divergence of the fine cells that two
+    ! coarse cells share into the flux between these two (the overlap area terms of part_coarse_flux, and coarse_flux).
+    ! C needs - div F. The model stores both signs: a tendency is - div F (scalar_trend), a divergence or a Laplacian is
+    ! + div F (cal_div). So the caller passes the field and says which it is:
+    !    div_fine = div_sign * div (h_flux) at level l+1, valid in the halo; div_sign = MINUS_DIV or PLUS_DIV.
+    ! With the wrong sign the total is still conserved, but the coarse divergence is no longer the restriction of the fine.
     
     implicit none
     
     type(Domain), intent(inout) :: dom
     integer,      intent(in)    :: l
-    real(dp),     intent(in)    :: sgn
+    real(dp),     intent(in)    :: div_fine(:)
+    real(dp),     intent(in)    :: div_sign
 
     type(restriction_plan) :: one_pass
 
     if (allocated(rhs_plan)) then
        associate(plan => rhs_plan(dom%id+1,l))
          if (.not.allocated(plan%point)) call build_restriction_plan(dom, l, plan)
-         call apply_restriction_plan(dom, plan, sgn)
+         call apply_restriction_plan(dom, plan, div_fine, div_sign)
        end associate
     else
        ! Standalone callers have no enclosing fixed-grid lifetime.
        call build_restriction_plan(dom, l, one_pass)
-       call apply_restriction_plan(dom, one_pass, sgn)
+       call apply_restriction_plan(dom, one_pass, div_fine, div_sign)
     end if
   end subroutine cpt_or_restr_flux
 
@@ -899,10 +903,10 @@ contains
 
   end subroutine coarse_indices
 
-  subroutine apply_restriction_plan(dom, plan, sgn)
+  subroutine apply_restriction_plan(dom, plan, div_fine, div_sign)
     type(Domain), intent(in) :: dom
     type(restriction_plan), intent(in) :: plan
-    real(dp), intent(in) :: sgn ! dscalar = sgn * div (h_flux)
+    real(dp), intent(in) :: div_fine(:), div_sign ! as cpt_or_restr_flux
     integer :: n, e
     real(dp) :: sm_flux(4), p_flux, c_flux
 
@@ -911,8 +915,8 @@ contains
          sm_flux = interp_flux(dom, point)
          do e = RT, UP
             if (.not.point%active(e)) cycle
-            p_flux = part_coarse_flux(dom, point%edge(e), sgn)
-            c_flux = coarse_flux(dom, point%edge(e), sgn)
+            p_flux = part_coarse_flux(dom, point%edge(e), div_fine, div_sign)
+            c_flux = coarse_flux(dom, point%edge(e), div_fine, div_sign)
             h_flux(point%parent+e) = p_flux + c_flux + sm_flux(e+1) + sm_flux(e+2)
          end do
        end associate
@@ -942,10 +946,10 @@ contains
          dom%R_F_wgt%elts(point%north_west2+1)%enc) ! LORT W
   end function interp_flux
 
-  function part_coarse_flux(dom, edge, sgn) result(val)
+  function part_coarse_flux(dom, edge, div_fine, div_sign) result(val)
     type(Domain), intent(in) :: dom
     type(restriction_edge), intent(in) :: edge
-    real(dp), intent(in) :: sgn ! dscalar = sgn * div (h_flux)
+    real(dp), intent(in) :: div_fine(:), div_sign ! as cpt_or_restr_flux
     real(dp) :: val, area(2), ol_area(4)
 
     area         = dom%overl_areas%elts(edge%center+1)%a(1:2)
@@ -960,18 +964,18 @@ contains
     ol_area(2) = dom%overl_areas%elts(edge%stencil(MM+1)+1)%split(2)
     ol_area(3) = dom%overl_areas%elts(edge%stencil(MP+1)+1)%a(3) - dom%overl_areas%elts(edge%stencil(MP+1)+1)%split(1)
     ol_area(4) = dom%overl_areas%elts(edge%stencil(PM+1)+1)%a(4) - dom%overl_areas%elts(edge%stencil(PM+1)+1)%split(2)
-    ol_area = - sgn * ol_area ! the terms below need - div (h_flux)
+    ol_area = - div_sign * ol_area ! C needs - div F
 
     val = sum (h_flux(edge%stencil([UPZ,UMZ]+1)+1)*area) - sum (h_flux(edge%stencil([VMM,WMP]+1)+1))*area(2) &
          - sum (h_flux(edge%stencil([WPM,VPP]+1)+1))*area(1) &
-         + ol_area(3) * dscalar(edge%stencil(MP+1)+1) - ol_area(4) * dscalar(edge%stencil(PM+1)+1)  &
-         - ol_area(1) * dscalar(edge%stencil(PP+1)+1) + ol_area(2) * dscalar(edge%stencil(MM+1)+1)
+         + ol_area(3) * div_fine(edge%stencil(MP+1)+1) - ol_area(4) * div_fine(edge%stencil(PM+1)+1)  &
+         - ol_area(1) * div_fine(edge%stencil(PP+1)+1) + ol_area(2) * div_fine(edge%stencil(MM+1)+1)
   end function part_coarse_flux
 
-  function coarse_flux(dom, edge, sgn) result(val)
+  function coarse_flux(dom, edge, div_fine, div_sign) result(val)
     type(Domain), intent(in) :: dom
     type(restriction_edge), intent(in) :: edge
-    real(dp), intent(in) :: sgn ! dscalar = sgn * div (h_flux)
+    real(dp), intent(in) :: div_fine(:), div_sign ! as cpt_or_restr_flux
     real(dp) :: val
 
     val = (dom%overl_areas%elts(edge%center+1)%a(1)*dom%overl_areas%elts(edge%center+1)%a(2)*dom%areas%elts(edge%center+1)%hex_inv &
@@ -979,16 +983,16 @@ contains
          + dom%overl_areas%elts(edge%pp+1)%a(1)*dom%overl_areas%elts(edge%pp+1)%a(3)*dom%areas%elts(edge%pp+1)%hex_inv &
          + dom%overl_areas%elts(edge%pm+1)%a(1)*dom%overl_areas%elts(edge%pm+1)%a(4)*dom%areas%elts(edge%pm+1)%hex_inv &
          + dom%overl_areas%elts(edge%mm+1)%a(2)*dom%overl_areas%elts(edge%mm+1)%a(4)*dom%areas%elts(edge%mm+1)%hex_inv) &
-         * (dscalar(edge%pz+1) - dscalar(edge%mz+1)) + &
+         * (div_fine(edge%pz+1) - div_fine(edge%mz+1)) + &
          dom%overl_areas%elts(edge%pp+1)%a(3)*dom%overl_areas%elts(edge%pp+1)%a(4)*dom%areas%elts(edge%pp+1)%hex_inv &
-         * 0.5_dp * (dscalar(edge%pp2+1) - dscalar(edge%mz+1)) + &
+         * 0.5_dp * (div_fine(edge%pp2+1) - div_fine(edge%mz+1)) + &
          dom%overl_areas%elts(edge%pm+1)%a(3)*dom%overl_areas%elts(edge%pm+1)%a(4)*dom%areas%elts(edge%pm+1)%hex_inv &
-         * 0.5_dp * (dscalar(edge%pm2+1) - dscalar(edge%mz+1)) + &
+         * 0.5_dp * (div_fine(edge%pm2+1) - div_fine(edge%mz+1)) + &
          dom%overl_areas%elts(edge%mp+1)%a(3)*dom%overl_areas%elts(edge%mp+1)%a(4)*dom%areas%elts(edge%mp+1)%hex_inv &
-         * 0.5_dp * (dscalar(edge%pz+1) - dscalar(edge%mp2+1)) + &
+         * 0.5_dp * (div_fine(edge%pz+1) - div_fine(edge%mp2+1)) + &
          dom%overl_areas%elts(edge%mm+1)%a(3)*dom%overl_areas%elts(edge%mm+1)%a(4)*dom%areas%elts(edge%mm+1)%hex_inv &
-         * 0.5_dp * (dscalar(edge%pz+1) - dscalar(edge%mm2+1))
-    val = - sgn * val ! the sum needs - div (h_flux)
+         * 0.5_dp * (div_fine(edge%pz+1) - div_fine(edge%mm2+1))
+    val = - div_sign * val ! C needs - div F
   end function coarse_flux
 
   
@@ -1022,9 +1026,7 @@ contains
           end do
           nullify (velo)
           if (l < level_end) then
-             dscalar => divu_f%data(d)%elts
-             call cpt_or_restr_flux (grid(d), l, 1.0_dp) ! restrict flux if possible
-             nullify (dscalar)
+             call cpt_or_restr_flux (grid(d), l, divu_f%data(d)%elts, PLUS_DIV)
           end if
           nullify (h_flux)
        end do

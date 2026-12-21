@@ -796,6 +796,7 @@ contains
 
   
   subroutine scalar_trend (dom, i, j, zlev, offs, dims)
+    ! Tendency of a scalar from its flux: writes dscalar = - div (h_flux) (MINUS_DIV of cpt_or_restr_flux)
     
     implicit none
     
