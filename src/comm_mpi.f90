@@ -1138,14 +1138,21 @@ contains
 
 
   subroutine alltoall_dom (unpack_rout, n_values)
+    ! Sends each connection request (send_conn, n_values integers) to the Domain it names on another rank, where
+    ! unpack_rout installs it. One record per Domain pair that has requests: the index of the destination Domain on its
+    ! rank, the global id of the source Domain, the number of integers that follow, and the requests. A pair with none
+    ! sends nothing, so a rank sends only to the ranks that own neighbours of its Domains. The records of a rank are in
+    ! the order source Domain, destination Domain, and are installed in that order.
     implicit none
 
     procedure(unpack)     :: unpack_rout
     integer, intent(in)   :: n_values
 
+    integer, parameter :: HEADER = 3
+
     integer :: d_dest, d_src
     integer :: dest, src
-    integer :: i, k, n_record, r_dest, r_src
+    integer :: i, i_end, k, n_record, r_dest, r_src
     integer, allocatable :: values(:)
 
     if (n_values /= 4) then
@@ -1161,25 +1168,26 @@ contains
 
        if (r_dest /= rank+1) then
           do d_src = 1, n_domain(rank+1)
-             src = d_src
-
              do d_dest = 1, n_domain(r_dest)
                 dest = glo_id(r_dest,d_dest) + 1
 
-                n_record = grid(src)%send_conn(dest)%length
+                n_record = grid(d_src)%send_conn(dest)%length
+                if (n_record == 0) cycle
 
                 if (mod(n_record, n_values) /= 0) then
                    error stop &
                         "alltoall_dom: send_conn length not divisible by record size"
                 end if
 
+                call append (send_buf_i, d_dest)
+                call append (send_buf_i, glo_id(rank+1,d_src))
                 call append (send_buf_i, n_record)
 
                 do i = 1, n_record
-                   call append (send_buf_i, grid(src)%send_conn(dest)%elts(i))
+                   call append (send_buf_i, grid(d_src)%send_conn(dest)%elts(i))
                 end do
 
-                grid(src)%send_conn(dest)%length = 0
+                grid(d_src)%send_conn(dest)%length = 0
              end do
           end do
        end if
@@ -1189,52 +1197,49 @@ contains
 
     call alltoall
 
-    i = 1
-
     do r_src = 1, n_process
-       if (r_src == rank+1) cycle
+       i     = recv_offsets(r_src) + 1
+       i_end = recv_offsets(r_src) + recv_lengths(r_src)
 
-       do d_src = 1, n_domain(r_src)
-          src = glo_id(r_src,d_src)
+       do while (i <= i_end)
+          if (i+HEADER-1 > i_end) then
+             error stop "alltoall_dom: truncated record header"
+          end if
 
-          do d_dest = 1, n_domain(rank+1)
-             if (i > recv_buf_i%length) then
-                error stop "alltoall_dom: missing record length"
-             end if
+          d_dest   = recv_buf_i%elts(i)
+          src      = recv_buf_i%elts(i+1)
+          n_record = recv_buf_i%elts(i+2)
+          i = i + HEADER
 
-             n_record = recv_buf_i%elts(i)
-             i = i + 1
+          if (d_dest < 1 .or. d_dest > size(grid)) then
+             error stop "alltoall_dom: invalid destination domain"
+          end if
 
-             if (n_record < 0) then
-                error stop "alltoall_dom: negative record length"
-             end if
+          if (src < 0 .or. src >= N_GLO_DOMAIN) then
+             error stop "alltoall_dom: invalid source domain"
+          end if
 
-             if (mod(n_record, n_values) /= 0) then
-                error stop &
-                     "alltoall_dom: received length not divisible by record size"
-             end if
+          if (n_record < 1 .or. mod(n_record, n_values) /= 0) then
+             error stop &
+                  "alltoall_dom: received length not a positive multiple of the record size"
+          end if
 
-             if (i+n_record-1 > recv_buf_i%length) then
-                error stop "alltoall_dom: receive buffer truncated"
-             end if
+          if (i+n_record-1 > i_end) then
+             error stop "alltoall_dom: receive buffer truncated"
+          end if
 
-             do k = 1, n_record, n_values
-                values = recv_buf_i%elts( &
-                     i+k-1:i+k+n_values-2)
+          do k = 1, n_record, n_values
+             values = recv_buf_i%elts( &
+                  i+k-1:i+k+n_values-2)
 
-                call unpack_rout ( &
-                     grid(d_dest), src, &
-                     values(1), values(2), values(3), values(4))
-             end do
-
-             i = i + n_record
+             call unpack_rout ( &
+                  grid(d_dest), src, &
+                  values(1), values(2), values(3), values(4))
           end do
+
+          i = i + n_record
        end do
     end do
-
-    if (i /= recv_buf_i%length+1) then
-       error stop "alltoall_dom: receive buffer length mismatch"
-    end if
 
     deallocate (values)
   end subroutine alltoall_dom
