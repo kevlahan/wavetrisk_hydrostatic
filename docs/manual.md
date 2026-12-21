@@ -279,6 +279,14 @@ The standard compiler is `gfortran`.
 
 `netcdf`, `lapack` and `mpi` are also required (e.g. `openmpi`, `mpich` or `mvapich`). `fftw` is required for the analysis test case `spherical_harmonics`. At run time `zstd` is required for checkpoints and GNU tar (`gtar`) for the compressed vtk archives (`pigz` is used for parallel compression if it is available).
 
+On bbserv, load the same modules to compile and to run:
+<pre>
+<code>
+    module --force purge; module load spack/1.2 gcc/16.2.0 mvapich/4.1 openblas netcdf-fortran
+</code>
+</pre>
+Add `shtools` for the test case `spherical_harmonics`. The Python post-processing scripts need `spack/1.2 gcc/16.2.0 mvapich/4.1 python-sci` instead. The `Makefile` takes LAPACK from OpenBLAS if the `openblas` module is loaded, and from netlib if the older `netlib-lapack` module is loaded. Set `OPENBLAS_NUM_THREADS=1` in run scripts, since each MPI task needs only one thread.
+
 <a id="markdown-header-21-load-balancing"></a>
 ### 2.1 Load balancing   
 WAVETRISK automatically rebalances the computational load statically at each checkpoint and each regrid ([Section 3.2](#markdown-header-32-checkpointing-and-restarting)) using a simple next fit algorithm. A Domain's weight is the size of its stored data (its record in the checkpoint directory), which follows the patches it stores: every loop of a step runs over them, active or not. Before December 2026 the weight was the number of active nodes. The Domains cannot be split, so with few Domains per task the balance stays coarse: with as many tasks as Domains, or more, each task holds one Domain (or none).
@@ -428,7 +436,8 @@ Example slurm script for an mpi job (save in a file, such as up_job.sh):
 #SBATCH --ntasks=160                                                            
 #SBATCH --time=30-00:00                                                                                                            
 #SBATCH --output=climate-%j.out                                                 
-module purge; module load gcc mpich netlib-lapack netcdf-fortran
+module --force purge; module load spack/1.2 gcc/16.2.0 mvapich/4.1 openblas netcdf-fortran
+export OPENBLAS_NUM_THREADS=1
 srun ./climate test_case.in
 </code>
 </pre>

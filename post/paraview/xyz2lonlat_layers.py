@@ -23,7 +23,7 @@
 #   t1   = first time (save index)
 #   t2   = last time  (save index)
 #
-# module load gcc mvapich python py-numpy py-scipy py-mpi4py vtk
+# bbserv: module --force purge; module load spack/1.2 gcc/16.2.0 mvapich/4.1 python-sci
 
 from pathlib import Path
 import subprocess
