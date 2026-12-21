@@ -27,6 +27,7 @@ module domain_mod
   public :: velo, velo1, velo2, velo_2d, dvelo, dvelo_2d
   public :: mean_m, mean_t, Laplacian,  bernoulli, divu, exner, ke, qe, vort,  wc_s, wc_u
   public :: first_step_node
+  public :: add_partner
   public :: init_Domain, add_bdry_patch_Domain, add_patch_Domain, extend_Domain, set_neigh_Domain
   public :: idx, idx2, idx__fast, idx_hex, idx_hex_LORT, idx_hex_LORT2, idx_hex_UPLT, idx_hex_UPLT2, ed_idx, id_edge, tri_idx
   public :: nidx, is_penta, find_neigh_bdry_patch_domain, find_neigh_patch2_domain, find_neigh_patch_domain
@@ -82,6 +83,7 @@ module domain_mod
      type(Int_Array), dimension(N_GLO_DOMAIN)                 :: recv_pa, send_conn
      type(Int_Array), dimension(AT_NODE:AT_EDGE,N_GLO_DOMAIN) :: pack, unpk
      type(Int_Array), dimension(:,:), allocatable             :: src_patch
+     type(Int_Array)                                          :: partners ! see add_partner
 
      ! Physical quantities
      type(Float_Array) :: coriolis    ! Coriolis force
@@ -222,6 +224,7 @@ contains
     end do
 
     call init (self%send_pa_all, 0)
+    call init (self%partners, 0)
 
     do i = 1, N_GLO_DOMAIN
        call init (self%recv_pa(i), 0)
@@ -239,6 +242,34 @@ contains
   end subroutine init_Domain
 
   
+  subroutine add_partner (dom, glo)
+    ! Adds Domain glo (global id + 1) to dom%partners, unless it is there: the Domains, in increasing order, that dom has
+    ! exchange entries with. Every routine that puts a first entry in recv_pa, send_conn, pack or unpk (:,glo) of a
+    ! Domain calls it, so these lists are empty for every Domain that is not a partner, and a loop over the partners
+    ! visits the non-empty ones in the order of a loop over all Domains. The cost of such loops then follows the number
+    ! of neighbours (about ten), not the number of Domains. A partner stays one until the grid is set up again.
+    implicit none
+    type(Domain), intent(inout) :: dom
+    integer,      intent(in)    :: glo
+
+    integer :: k, n
+
+    n = dom%partners%length
+    k = n
+    do while (k > 0) ! k: the last partner not above glo
+       if (dom%partners%elts(k) <= glo) exit
+       k = k - 1
+    end do
+    if (k > 0) then
+       if (dom%partners%elts(k) == glo) return
+    end if
+
+    call append (dom%partners, glo)
+    dom%partners%elts(k+2:n+1) = dom%partners%elts(k+1:n)
+    dom%partners%elts(k+1)     = glo
+  end subroutine add_partner
+
+
   integer function first_step_node (dom) result(n)
     ! First node index (from 0) of the storage advanced in time: the MIN_LEVEL patches and everything added after them.
     ! With a computational root (ROOT_LEVEL == MIN_LEVEL) the root patch is a MIN_LEVEL patch, and its boundary patches,

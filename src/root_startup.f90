@@ -43,8 +43,8 @@ module root_startup_mod
   use patch_mod,      only : PATCH_SIZE, init_Iu_Wgt, init_RF_Wgt
   use arch_mod,       only : abort_run, loc_id, owner, rank
   use dyn_arrays,     only : Int_Array, append, extend, init
-  use domain_mod,     only : Domain, grid, add_bdry_patch_Domain, add_patch_Domain, chd_offs, extend_fields, get_offs_Domain, &
-       idx, idx__fast, is_penta, set_neigh_Domain, root_below_len, root_below_triarea
+  use domain_mod,     only : Domain, grid, add_bdry_patch_Domain, add_partner, add_patch_Domain, chd_offs, extend_fields, &
+       get_offs_Domain, idx, idx__fast, is_penta, set_neigh_Domain, root_below_len, root_below_triarea
   use domain_ops_mod, only : apply_onescale_to_patch, apply_onescale_to_patch2, apply_to_penta_d
   use geom_mod,       only : mid_pt, project_on_sphere, sph2cart
   use init_mod,       only : assign_coord, ccentre, ccentre_penta, check_grid, coriolis, cpt_areas, cpt_triarea, lengths, &
@@ -247,6 +247,7 @@ contains
        end do
     end do
     call init (dom%send_pa_all, 0)
+    call init (dom%partners, 0)
     dom%pole_master = .false.
     dom%pole_owner  = -1
     dom%id          = -1
@@ -814,6 +815,7 @@ contains
     end do
     do k = 1, conn(d_leg)%length, 5
        src = conn(d_leg)%elts(k)
+       call add_partner (dom, src+1)
        call append (dom%recv_pa(src+1), conn(d_leg)%elts(k+1))
        call append (dom%recv_pa(src+1), conn(d_leg)%elts(k+2))
        call append (dom%recv_pa(src+1), conn(d_leg)%elts(k+3))

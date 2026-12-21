@@ -99,12 +99,12 @@ module comm_mpi_mod
   use shared_mod, only : AT_NODE, AT_EDGE, Coord, EDGE, N_BDRY, N_GLO_DOMAIN, NONE, POLE, level_start, level_end, run_id, eps, &
        n_domain
 
-  use arch_mod,       only : abort_run, barrier, comm, MPI_IN, MPI_DP, MPI_SP, glo_id, n_process, owner, rank
+  use arch_mod,       only : abort_run, barrier, comm, MPI_IN, MPI_DP, MPI_SP, glo_id, loc_id, n_process, owner, rank
   use comm_mod,       only : init_comm
   use patch_mod,      only : PATCH_SIZE
   use shared_mod,     only : NORTHWEST, SOUTHEAST, ZERO, max_level, min_level
   use dyn_arrays,     only : Int_Array, Float_Array, append, extend, init
-  use domain_mod,     only : Domain, Float_Field, get_offs_Domain, grid, idx
+  use domain_mod,     only : add_partner, Domain, Float_Field, get_offs_Domain, grid, idx
   use domain_ops_mod, only : apply_onescale, apply_onescale__int, apply_to_pole, sub8
 
   use comm_mod,       only : coord_get, coord_set, get9, set9, sync_val, rot_direction, domain_load, &
@@ -235,8 +235,9 @@ module comm_mpi_mod
   ! the same results; their cost is the number of neighbouring pairs, not of all pairs (Domains on this rank x all
   ! Domains). Built at the first use after a change of the communication structure (halo_epoch, rule 5) or of the
   ! Domain distribution (n_domain, glo_id); the lists only grow between two changes, both ways together, so a list
-  ! that is empty at the build stays empty until the next change. WT_PAIRS_CHECK=1 (test) rebuilds them at every use
-  ! and stops if the kept lists differ.
+  ! that is empty at the build stays empty until the next change. The build looks at the partners of each Domain
+  ! (domain_mod add_partner) only. WT_PAIRS_CHECK=1 (test) rebuilds the lists from all pairs of Domains at every use and
+  ! stops if the kept lists differ.
   type :: Pair_Lists
      integer :: epoch = -1, n_grid = -1
      integer, allocatable :: n_dom(:), glo_ids(:,:), send_first(:), recv_first(:)
@@ -289,7 +290,7 @@ contains
     end if
     if (pairs_current ()) then
        if (pairs_check == 1) then
-          call build_domain_pairs (fresh)
+          call build_domain_pairs (fresh, all_pairs = .true.)
           if (.not. same_pairs (fresh, domain_pairs)) error stop 'domain_pairs: kept lists differ from a rebuild'
        end if
        return
@@ -324,50 +325,115 @@ contains
     end function same_list
   end subroutine ensure_domain_pairs
 
-  subroutine build_domain_pairs (pairs)
-    ! The Domain pairs with a non-empty list, in the orders Pair_Lists gives
+  subroutine build_domain_pairs (pairs, all_pairs)
+    ! The Domain pairs with a non-empty list, in the orders Pair_Lists gives. all_pairs (test, WT_PAIRS_CHECK): look at
+    ! every Domain, not at the partners only
     type(Pair_Lists), intent(inout) :: pairs
+    logical, intent(in), optional   :: all_pairs
 
-    integer :: d, di, glo, r
+    integer :: d, glo, k, n
+    logical :: every
+
+    every = .false.
+    if (present (all_pairs)) every = all_pairs
 
     pairs%epoch  = halo_epoch
     pairs%n_grid = size(grid)
     pairs%n_dom  = n_domain
     pairs%glo_ids = glo_id
-    if (allocated(pairs%send_first)) deallocate(pairs%send_first)
-    if (allocated(pairs%recv_first)) deallocate(pairs%recv_first)
-    allocate (pairs%send_first(n_process+1), pairs%recv_first(n_process+1))
-    call init (pairs%send_loc, 0); call init (pairs%send_glo, 0); call init (pairs%send_idx, 0)
-    call init (pairs%recv_loc, 0); call init (pairs%recv_glo, 0); call init (pairs%recv_idx, 0)
+    call init (pairs%send_loc, 0); call init (pairs%send_glo, 0)
+    call init (pairs%recv_loc, 0); call init (pairs%recv_glo, 0)
 
-    do r = 1, n_process
-       pairs%send_first(r) = pairs%send_loc%length + 1
-       do d = 1, size(grid)
-          do di = 1, n_domain(r)
-             glo = glo_id(r,di) + 1
-             if (grid(d)%pack(AT_NODE,glo)%length == 0 .and. grid(d)%pack(AT_EDGE,glo)%length == 0) cycle
+    do d = 1, size(grid)
+       n = merge (N_GLO_DOMAIN, grid(d)%partners%length, every)
+       do k = 1, n
+          if (every) then
+             glo = k
+          else
+             glo = grid(d)%partners%elts(k)
+          end if
+          if (grid(d)%pack(AT_NODE,glo)%length > 0 .or. grid(d)%pack(AT_EDGE,glo)%length > 0) then
              call append (pairs%send_loc, d)
              call append (pairs%send_glo, glo)
-             call append (pairs%send_idx, di)
-          end do
-       end do
-    end do
-    pairs%send_first(n_process+1) = pairs%send_loc%length + 1
-
-    do r = 1, n_process
-       pairs%recv_first(r) = pairs%recv_loc%length + 1
-       do di = 1, n_domain(r)
-          glo = glo_id(r,di) + 1
-          do d = 1, size(grid)
-             if (grid(d)%unpk(AT_NODE,glo)%length == 0 .and. grid(d)%unpk(AT_EDGE,glo)%length == 0) cycle
+          end if
+          if (grid(d)%unpk(AT_NODE,glo)%length > 0 .or. grid(d)%unpk(AT_EDGE,glo)%length > 0) then
              call append (pairs%recv_loc, d)
              call append (pairs%recv_glo, glo)
-             call append (pairs%recv_idx, di)
-          end do
+          end if
        end do
     end do
-    pairs%recv_first(n_process+1) = pairs%recv_loc%length + 1
+
+    ! From the order local Domain, other Domain. The index of a Domain on its rank increases with its global id
+    call sort_pairs_by_rank (pairs%send_loc, pairs%send_glo, pairs%send_first)
+    call sort_pairs_by_domain (pairs%recv_loc, pairs%recv_glo)
+    call sort_pairs_by_rank (pairs%recv_loc, pairs%recv_glo, pairs%recv_first)
+    call set_index (pairs%send_glo, pairs%send_idx)
+    call set_index (pairs%recv_glo, pairs%recv_idx)
+  contains
+    subroutine set_index (glos, idxs)
+      type(Int_Array), intent(in)    :: glos
+      type(Int_Array), intent(inout) :: idxs
+
+      integer :: i
+
+      call init (idxs, glos%length)
+      do i = 1, glos%length
+         idxs%elts(i) = loc_id(glos%elts(i)) + 1
+      end do
+    end subroutine set_index
   end subroutine build_domain_pairs
+
+  subroutine sort_pairs_by_rank (loc, glo, first)
+    ! Sorts Domain pairs (local Domain loc, global id + 1 of the other Domain glo) by the rank that owns the other
+    ! Domain, keeping their order within a rank. first(r) is the place of the first pair of rank r, 1 <= r <= n_process,
+    ! and first(n_process+1) is one more than the number of pairs
+    type(Int_Array),      intent(inout) :: loc, glo
+    integer, allocatable, intent(out)   :: first(:)
+
+    integer :: key(glo%length)
+
+    allocate (first(n_process+1))
+    key = owner(glo%elts(1:glo%length)) + 1
+    call counting_sort (key, loc, glo, first)
+  end subroutine sort_pairs_by_rank
+
+  subroutine sort_pairs_by_domain (loc, glo)
+    ! Sorts Domain pairs by the other Domain (glo), keeping their order within a Domain
+    type(Int_Array), intent(inout) :: loc, glo
+
+    integer :: first(N_GLO_DOMAIN+1), key(glo%length)
+
+    key = glo%elts(1:glo%length) ! a copy: the sort changes glo
+    call counting_sort (key, loc, glo, first)
+  end subroutine sort_pairs_by_domain
+
+  subroutine counting_sort (key, loc, glo, first)
+    ! Stable sort of the pairs (loc, glo) by key, 1 <= key <= size (first) - 1; first(k): place of the first pair of key k
+    integer,         intent(in)    :: key(:)
+    type(Int_Array), intent(inout) :: loc, glo
+    integer,         intent(out)   :: first(:)
+
+    integer :: i, k
+    integer :: next(size(first)), loc0(size(key)), glo0(size(key))
+
+    next = 0
+    do i = 1, size (key)
+       next(key(i)+1) = next(key(i)+1) + 1
+    end do
+    next(1) = 1
+    do k = 2, size (next)
+       next(k) = next(k) + next(k-1)
+    end do
+    first = next
+
+    loc0 = loc%elts(1:size(key))
+    glo0 = glo%elts(1:size(key))
+    do i = 1, size (key)
+       loc%elts(next(key(i))) = loc0(i)
+       glo%elts(next(key(i))) = glo0(i)
+       next(key(i)) = next(key(i)) + 1
+    end do
+  end subroutine counting_sort
 
   function get_halo_free_runs (d, pos, ibeg, iend) result (runs)
     ! Runs of Domain d and position pos from ibeg to iend that update_bdry (f, NONE) does not write (HALO RULES 8)
@@ -1153,7 +1219,8 @@ contains
     integer :: d_dest, d_src
     integer :: dest, src
     integer :: i, i_end, k, n_record, r_dest, r_src
-    integer, allocatable :: values(:)
+    integer, allocatable :: first(:), values(:)
+    type(Int_Array)      :: loc, glo
 
     if (n_values /= 4) then
        error stop "alltoall_dom: unpack interface requires 4 integers"
@@ -1161,34 +1228,45 @@ contains
 
     allocate(values(n_values))
 
+    ! The pairs that have requests, by rank (domain_pairs is of no use here: the requests are what changes it)
+    call init (loc, 0)
+    call init (glo, 0)
+    do d_src = 1, size(grid)
+       do k = 1, grid(d_src)%partners%length
+          dest = grid(d_src)%partners%elts(k)
+          if (grid(d_src)%send_conn(dest)%length == 0) cycle
+          call append (loc, d_src)
+          call append (glo, dest)
+       end do
+    end do
+    call sort_pairs_by_rank (loc, glo, first)
+
     send_buf_i%length = 0
 
     do r_dest = 1, n_process
        send_offsets(r_dest) = send_buf_i%length
 
        if (r_dest /= rank+1) then
-          do d_src = 1, n_domain(rank+1)
-             do d_dest = 1, n_domain(r_dest)
-                dest = glo_id(r_dest,d_dest) + 1
+          do k = first(r_dest), first(r_dest+1) - 1
+             d_src = loc%elts(k)
+             dest  = glo%elts(k)
 
-                n_record = grid(d_src)%send_conn(dest)%length
-                if (n_record == 0) cycle
+             n_record = grid(d_src)%send_conn(dest)%length
 
-                if (mod(n_record, n_values) /= 0) then
-                   error stop &
-                        "alltoall_dom: send_conn length not divisible by record size"
-                end if
+             if (mod(n_record, n_values) /= 0) then
+                error stop &
+                     "alltoall_dom: send_conn length not divisible by record size"
+             end if
 
-                call append (send_buf_i, d_dest)
-                call append (send_buf_i, glo_id(rank+1,d_src))
-                call append (send_buf_i, n_record)
+             call append (send_buf_i, loc_id(dest)+1)
+             call append (send_buf_i, glo_id(rank+1,d_src))
+             call append (send_buf_i, n_record)
 
-                do i = 1, n_record
-                   call append (send_buf_i, grid(d_src)%send_conn(dest)%elts(i))
-                end do
-
-                grid(d_src)%send_conn(dest)%length = 0
+             do i = 1, n_record
+                call append (send_buf_i, grid(d_src)%send_conn(dest)%elts(i))
              end do
+
+             grid(d_src)%send_conn(dest)%length = 0
           end do
        end if
 
@@ -1290,27 +1368,29 @@ contains
     type(Int_Array), intent(inout)           :: mark_n(:)
     type(Int_Array), intent(inout), optional :: mark_e(:)
 
-    integer :: d_hold, d_own, hold, i, ierr, kk, own, r_hold, r_own
+    integer :: d_hold, d_own, hold, i, ierr, k, kk, own, r_hold, r_own
     logical :: edges
 
     edges = present (mark_e)
+
+    ! The pairs of Domains are taken in the order owner, holder on both sides (domain_pairs)
+    call ensure_domain_pairs
 
     send_buf_i%length = 0
     do r_own = 1, n_process
        send_offsets(r_own) = send_buf_i%length
        if (r_own /= rank+1) then
-          do d_hold = 1, n_domain(rank+1)
-             do d_own = 1, n_domain(r_own)
-                own = glo_id(r_own,d_own) + 1
-                do i = 1, grid(d_hold)%unpk(AT_NODE,own)%length
-                   call append (send_buf_i, mark_n(d_hold)%elts(abs (grid(d_hold)%unpk(AT_NODE,own)%elts(i))+1))
-                end do
-                if (edges) then
-                   do i = 1, grid(d_hold)%unpk(AT_EDGE,own)%length
-                      call append (send_buf_i, mark_e(d_hold)%elts(abs (grid(d_hold)%unpk(AT_EDGE,own)%elts(i))+1))
-                   end do
-                end if
+          do k = domain_pairs%recv_first(r_own), domain_pairs%recv_first(r_own+1) - 1
+             d_hold = domain_pairs%recv_loc%elts(k)
+             own    = domain_pairs%recv_glo%elts(k)
+             do i = 1, grid(d_hold)%unpk(AT_NODE,own)%length
+                call append (send_buf_i, mark_n(d_hold)%elts(abs (grid(d_hold)%unpk(AT_NODE,own)%elts(i))+1))
              end do
+             if (edges) then
+                do i = 1, grid(d_hold)%unpk(AT_EDGE,own)%length
+                   call append (send_buf_i, mark_e(d_hold)%elts(abs (grid(d_hold)%unpk(AT_EDGE,own)%elts(i))+1))
+                end do
+             end if
           end do
        end if
        send_lengths(r_own) = send_buf_i%length - send_offsets(r_own)
@@ -1320,12 +1400,11 @@ contains
     do r_hold = 1, n_process
        recv_offsets(r_hold) = recv_buf_i%length
        if (r_hold /= rank+1) then
-          do d_hold = 1, n_domain(r_hold)
-             hold = glo_id(r_hold,d_hold) + 1
-             do d_own = 1, n_domain(rank+1)
-                recv_buf_i%length = recv_buf_i%length + grid(d_own)%pack(AT_NODE,hold)%length
-                if (edges) recv_buf_i%length = recv_buf_i%length + grid(d_own)%pack(AT_EDGE,hold)%length
-             end do
+          do k = domain_pairs%send_first(r_hold), domain_pairs%send_first(r_hold+1) - 1
+             d_own = domain_pairs%send_loc%elts(k)
+             hold  = domain_pairs%send_glo%elts(k)
+             recv_buf_i%length = recv_buf_i%length + grid(d_own)%pack(AT_NODE,hold)%length
+             if (edges) recv_buf_i%length = recv_buf_i%length + grid(d_own)%pack(AT_EDGE,hold)%length
           end do
        end if
        recv_lengths(r_hold) = recv_buf_i%length - recv_offsets(r_hold)
@@ -1343,19 +1422,19 @@ contains
     if (ierr /= MPI_SUCCESS) error stop "merge_halo_marks: MPI_Alltoallv failed"
 
     ! Domains on this rank
-    do d_hold = 1, size (grid)
+    do k = domain_pairs%send_first(rank+1), domain_pairs%send_first(rank+2) - 1
+       d_own  = domain_pairs%send_loc%elts(k)
+       d_hold = domain_pairs%send_idx%elts(k)
+       own  = glo_id(rank+1,d_own)  + 1
        hold = glo_id(rank+1,d_hold) + 1
-       do d_own = 1, size (grid)
-          own = glo_id(rank+1,d_own) + 1
-          do i = 1, grid(d_own)%pack(AT_NODE,hold)%length
-             call keep_max (mark_n(d_own)%elts(abs (grid(d_own)%pack(AT_NODE,hold)%elts(i))+1), &
-                  mark_n(d_hold)%elts(abs (grid(d_hold)%unpk(AT_NODE,own)%elts(i))+1))
-          end do
-          if (.not. edges) cycle
-          do i = 1, grid(d_own)%pack(AT_EDGE,hold)%length
-             call keep_max (mark_e(d_own)%elts(abs (grid(d_own)%pack(AT_EDGE,hold)%elts(i))+1), &
-                  mark_e(d_hold)%elts(abs (grid(d_hold)%unpk(AT_EDGE,own)%elts(i))+1))
-          end do
+       do i = 1, grid(d_own)%pack(AT_NODE,hold)%length
+          call keep_max (mark_n(d_own)%elts(abs (grid(d_own)%pack(AT_NODE,hold)%elts(i))+1), &
+               mark_n(d_hold)%elts(abs (grid(d_hold)%unpk(AT_NODE,own)%elts(i))+1))
+       end do
+       if (.not. edges) cycle
+       do i = 1, grid(d_own)%pack(AT_EDGE,hold)%length
+          call keep_max (mark_e(d_own)%elts(abs (grid(d_own)%pack(AT_EDGE,hold)%elts(i))+1), &
+               mark_e(d_hold)%elts(abs (grid(d_hold)%unpk(AT_EDGE,own)%elts(i))+1))
        end do
     end do
 
@@ -1363,18 +1442,17 @@ contains
     kk = 0
     do r_hold = 1, n_process
        if (r_hold == rank+1) cycle
-       do d_hold = 1, n_domain(r_hold)
-          hold = glo_id(r_hold,d_hold) + 1
-          do d_own = 1, n_domain(rank+1)
-             do i = 1, grid(d_own)%pack(AT_NODE,hold)%length
-                kk = kk + 1
-                call keep_max (mark_n(d_own)%elts(abs (grid(d_own)%pack(AT_NODE,hold)%elts(i))+1), recv_buf_i%elts(kk))
-             end do
-             if (.not. edges) cycle
-             do i = 1, grid(d_own)%pack(AT_EDGE,hold)%length
-                kk = kk + 1
-                call keep_max (mark_e(d_own)%elts(abs (grid(d_own)%pack(AT_EDGE,hold)%elts(i))+1), recv_buf_i%elts(kk))
-             end do
+       do k = domain_pairs%send_first(r_hold), domain_pairs%send_first(r_hold+1) - 1
+          d_own = domain_pairs%send_loc%elts(k)
+          hold  = domain_pairs%send_glo%elts(k)
+          do i = 1, grid(d_own)%pack(AT_NODE,hold)%length
+             kk = kk + 1
+             call keep_max (mark_n(d_own)%elts(abs (grid(d_own)%pack(AT_NODE,hold)%elts(i))+1), recv_buf_i%elts(kk))
+          end do
+          if (.not. edges) cycle
+          do i = 1, grid(d_own)%pack(AT_EDGE,hold)%length
+             kk = kk + 1
+             call keep_max (mark_e(d_own)%elts(abs (grid(d_own)%pack(AT_EDGE,hold)%elts(i))+1), recv_buf_i%elts(kk))
           end do
        end do
     end do
@@ -2121,9 +2199,10 @@ contains
 
     integer :: r_dest, r_src
     integer :: d_src, d_dest, dest, src
-    integer :: id, i, k, ierr
+    integer :: id, i, k, m, ierr
     type(Coord) :: c
 
+    call ensure_domain_pairs ! the loops over Domain pairs visit the pairs with a non-empty list (domain_pairs)
     send_buf%length = 0
 
     ! Pack data for remote processes.
@@ -2131,19 +2210,18 @@ contains
        send_offsets(r_dest) = send_buf%length
 
        if (r_dest /= rank+1) then
-          do d_src = 1, n_domain(rank+1)
-             do d_dest = 1, n_domain(r_dest)
-                dest = glo_id(r_dest,d_dest) + 1
+          do m = domain_pairs%send_first(r_dest), domain_pairs%send_first(r_dest+1) - 1
+             d_src = domain_pairs%send_loc%elts(m)
+             dest  = domain_pairs%send_glo%elts(m)
 
-                do i = 1, grid(d_src)%pack(AT_NODE,dest)%length
-                   id = grid(d_src)%pack(AT_NODE,dest)%elts(i)
-                   c  = get(grid(d_src), id)
+             do i = 1, grid(d_src)%pack(AT_NODE,dest)%length
+                id = grid(d_src)%pack(AT_NODE,dest)%elts(i)
+                c  = get(grid(d_src), id)
 
-                   k = send_buf%length
-                   call extend(send_buf, 3, 0.0_dp)
+                k = send_buf%length
+                call extend(send_buf, 3, 0.0_dp)
 
-                   send_buf%elts(k+1:k+3) = [c%x, c%y, c%z]
-                end do
+                send_buf%elts(k+1:k+3) = [c%x, c%y, c%z]
              end do
           end do
        end if
@@ -2159,13 +2237,11 @@ contains
        recv_offsets(r_src) = recv_buf%length
 
        if (r_src /= rank+1) then
-          do d_src = 1, n_domain(r_src)
-             src = glo_id(r_src,d_src) + 1
-
-             do d_dest = 1, n_domain(rank+1)
-                recv_buf%length = recv_buf%length + &
-                     3*grid(d_dest)%unpk(AT_NODE,src)%length
-             end do
+          do m = domain_pairs%recv_first(r_src), domain_pairs%recv_first(r_src+1) - 1
+             src    = domain_pairs%recv_glo%elts(m)
+             d_dest = domain_pairs%recv_loc%elts(m)
+             recv_buf%length = recv_buf%length + &
+                  3*grid(d_dest)%unpk(AT_NODE,src)%length
           end do
        end if
 
@@ -2203,25 +2279,23 @@ contains
     do r_src = 1, n_process
        if (r_src == rank+1) cycle
 
-       do d_src = 1, n_domain(r_src)
-          src = glo_id(r_src,d_src) + 1
+       do m = domain_pairs%recv_first(r_src), domain_pairs%recv_first(r_src+1) - 1
+          src    = domain_pairs%recv_glo%elts(m)
+          d_dest = domain_pairs%recv_loc%elts(m)
+          do i = 1, grid(d_dest)%unpk(AT_NODE,src)%length
+             if (k+3 > recv_buf%length) then
+                error stop "comm_nodes3_mpi: receive buffer overrun"
+             end if
 
-          do d_dest = 1, n_domain(rank+1)
-             do i = 1, grid(d_dest)%unpk(AT_NODE,src)%length
-                if (k+3 > recv_buf%length) then
-                   error stop "comm_nodes3_mpi: receive buffer overrun"
-                end if
+             id = grid(d_dest)%unpk(AT_NODE,src)%elts(i)
 
-                id = grid(d_dest)%unpk(AT_NODE,src)%elts(i)
+             c%x = recv_buf%elts(k+1)
+             c%y = recv_buf%elts(k+2)
+             c%z = recv_buf%elts(k+3)
 
-                c%x = recv_buf%elts(k+1)
-                c%y = recv_buf%elts(k+2)
-                c%z = recv_buf%elts(k+3)
+             call set(grid(d_dest), id, c)
 
-                call set(grid(d_dest), id, c)
-
-                k = k + 3
-             end do
+             k = k + 3
           end do
        end do
     end do
@@ -2244,28 +2318,28 @@ contains
 
     integer :: r_dest, r_src
     integer :: d_src, d_dest, dest, src
-    integer :: id, i, k, ierr
+    integer :: id, i, k, m, ierr
 
+    call ensure_domain_pairs ! the loops over Domain pairs visit the pairs with a non-empty list (domain_pairs)
     send_buf%length = 0
 
     do r_dest = 1, n_process
        send_offsets(r_dest) = send_buf%length
 
        if (r_dest /= rank+1) then
-          do d_src = 1, n_domain(rank+1)
-             do d_dest = 1, n_domain(r_dest)
-                dest = glo_id(r_dest,d_dest) + 1
+          do m = domain_pairs%send_first(r_dest), domain_pairs%send_first(r_dest+1) - 1
+             d_src = domain_pairs%send_loc%elts(m)
+             dest  = domain_pairs%send_glo%elts(m)
 
-                do i = 1, grid(d_src)%pack(AT_NODE,dest)%length
-                   id = grid(d_src)%pack(AT_NODE,dest)%elts(i)
+             do i = 1, grid(d_src)%pack(AT_NODE,dest)%length
+                id = grid(d_src)%pack(AT_NODE,dest)%elts(i)
 
-                   call get(grid(d_src), id, val)
+                call get(grid(d_src), id, val)
 
-                   k = send_buf%length
-                   call extend(send_buf, NVAL, 0.0_dp)
+                k = send_buf%length
+                call extend(send_buf, NVAL, 0.0_dp)
 
-                   send_buf%elts(k+1:k+NVAL) = val
-                end do
+                send_buf%elts(k+1:k+NVAL) = val
              end do
           end do
        end if
@@ -2280,13 +2354,11 @@ contains
        recv_offsets(r_src) = recv_buf%length
 
        if (r_src /= rank+1) then
-          do d_src = 1, n_domain(r_src)
-             src = glo_id(r_src,d_src) + 1
-
-             do d_dest = 1, n_domain(rank+1)
-                recv_buf%length = recv_buf%length + &
-                     NVAL*grid(d_dest)%unpk(AT_NODE,src)%length
-             end do
+          do m = domain_pairs%recv_first(r_src), domain_pairs%recv_first(r_src+1) - 1
+             src    = domain_pairs%recv_glo%elts(m)
+             d_dest = domain_pairs%recv_loc%elts(m)
+             recv_buf%length = recv_buf%length + &
+                  NVAL*grid(d_dest)%unpk(AT_NODE,src)%length
           end do
        end if
 
@@ -2322,23 +2394,21 @@ contains
     do r_src = 1, n_process
        if (r_src == rank+1) cycle
 
-       do d_src = 1, n_domain(r_src)
-          src = glo_id(r_src,d_src) + 1
+       do m = domain_pairs%recv_first(r_src), domain_pairs%recv_first(r_src+1) - 1
+          src    = domain_pairs%recv_glo%elts(m)
+          d_dest = domain_pairs%recv_loc%elts(m)
+          do i = 1, grid(d_dest)%unpk(AT_NODE,src)%length
+             if (k+NVAL > recv_buf%length) then
+                error stop "comm_nodes9_mpi: receive buffer overrun"
+             end if
 
-          do d_dest = 1, n_domain(rank+1)
-             do i = 1, grid(d_dest)%unpk(AT_NODE,src)%length
-                if (k+NVAL > recv_buf%length) then
-                   error stop "comm_nodes9_mpi: receive buffer overrun"
-                end if
+             id = grid(d_dest)%unpk(AT_NODE,src)%elts(i)
 
-                id = grid(d_dest)%unpk(AT_NODE,src)%elts(i)
+             call set( &
+                  grid(d_dest), id, &
+                  recv_buf%elts(k+1:k+NVAL))
 
-                call set( &
-                     grid(d_dest), id, &
-                     recv_buf%elts(k+1:k+NVAL))
-
-                k = k + NVAL
-             end do
+             k = k + NVAL
           end do
        end do
     end do
@@ -2350,101 +2420,106 @@ contains
 
 
   subroutine comm_patch_conn_mpi
+    ! Announces the new patch connections (send_pa_all) to the Domains across the boundary on other ranks, then to those
+    ! on this rank (comm_patch_conn), where they are appended to recv_pa. One pass over each Domain's connections; the
+    ! records are then put in the order of the ranks they go to, keeping their order within a rank. The receiver keeps
+    ! one list per source Domain, so each list gets its records in the order of send_pa_all.
     implicit none
 
     integer, parameter :: SEND_RECORD_SIZE = 6
     integer, parameter :: RECV_DATA_SIZE   = 4
 
     integer :: r_src, r_dest
-    integer :: d_src, d_dest, d_glo
-    integer :: i, b, c, p, s, k
+    integer :: d_src, d_glo
+    integer :: i, b, c, p, s, k, n
     integer :: rot, rot_shift
     integer :: d, ngh_pa, typ, l_par
 
-    integer :: st(RECV_DATA_SIZE)
+    integer :: next(n_process), st(RECV_DATA_SIZE)
+    integer, allocatable :: rec(:,:), to(:)
     logical :: is_pole
 
-    send_buf_i%length = 0
-
-    do r_dest = 1, n_process
-       send_offsets(r_dest) = send_buf_i%length
-
-       if (r_dest /= rank+1) then
-          do d_src = 1, n_domain(rank+1)
-
-             if (mod(grid(d_src)%send_pa_all%length, 4) /= 0) then
-                error stop &
-                     "comm_patch_conn_mpi: send_pa_all has invalid length"
-             end if
-
-             do d_dest = 1, n_domain(r_dest)
-                do i = 1, grid(d_src)%send_pa_all%length, 4
-                   b = grid(d_src)%send_pa_all%elts(i)
-                   c = grid(d_src)%send_pa_all%elts(i+1)
-                   p = grid(d_src)%send_pa_all%elts(i+2)
-                   s = grid(d_src)%send_pa_all%elts(i+3)
-
-                   typ = grid(d_src)%bdry_patch%elts(b+1)%side
-
-                   if (typ < 1) cycle
-
-                   d_glo   = grid(d_src)%neigh(typ)
-                   is_pole = d_glo == POLE
-
-                   if (is_pole) then
-                      d_glo = grid(d_src)%neigh_over_pole(c+1)
-                      l_par = grid(d_src)%patch%elts(p+1)%level - 1
-
-                      if (grid(d_src)%neigh_pa_over_pole%length < &
-                           2*l_par+c+1) then
-                         ngh_pa = 0
-                      else
-                         ngh_pa = grid(d_src)%neigh_pa_over_pole%elts( &
-                              2*l_par+c+1)
-                      end if
-                   else
-                      ngh_pa = grid(d_src)%bdry_patch%elts(b+1)%neigh
-                   end if
-
-                   if (ngh_pa == 0) cycle
-                   if (d_glo /= glo_id(r_dest,d_dest)) cycle
-
-                   rot = grid(d_src)%neigh_rot(typ)
-                   rot_shift = &
-                        (2*rot_direction(grid(d_src),typ)-1)*rot
-
-                   call append (send_buf_i, d_dest)
-                   call append (send_buf_i, glo_id(rank+1,d_src))
-                   call append (send_buf_i, p)
-
-                   if (is_pole) then
-                      call append (send_buf_i, c)
-                   else
-                      call append (send_buf_i, modulo(c+rot_shift,4))
-                   end if
-
-                   call append (send_buf_i, ngh_pa)
-
-                   if (is_pole) then
-                      call append(send_buf_i, s)
-                   else
-                      call append ( &
-                           send_buf_i, &
-                           modulo(s+rot_shift+2,4) + 4*(s/4))
-                   end if
-                end do
-             end do
-          end do
-       end if
-
-       send_lengths(r_dest) = &
-            send_buf_i%length - send_offsets(r_dest)
-
-       if (mod(send_lengths(r_dest),SEND_RECORD_SIZE) /= 0) then
-          error stop &
-               "comm_patch_conn_mpi: invalid packed record length"
-       end if
+    n = 0
+    do d_src = 1, size(grid)
+       n = n + grid(d_src)%send_pa_all%length/4
     end do
+    allocate (rec(SEND_RECORD_SIZE,n), to(n))
+
+    n = 0
+    do d_src = 1, size(grid)
+       if (mod(grid(d_src)%send_pa_all%length, 4) /= 0) then
+          error stop &
+               "comm_patch_conn_mpi: send_pa_all has invalid length"
+       end if
+
+       do i = 1, grid(d_src)%send_pa_all%length, 4
+          b = grid(d_src)%send_pa_all%elts(i)
+          c = grid(d_src)%send_pa_all%elts(i+1)
+          p = grid(d_src)%send_pa_all%elts(i+2)
+          s = grid(d_src)%send_pa_all%elts(i+3)
+
+          typ = grid(d_src)%bdry_patch%elts(b+1)%side
+
+          if (typ < 1) cycle
+
+          d_glo   = grid(d_src)%neigh(typ)
+          is_pole = d_glo == POLE
+
+          if (is_pole) then
+             d_glo = grid(d_src)%neigh_over_pole(c+1)
+             l_par = grid(d_src)%patch%elts(p+1)%level - 1
+
+             if (grid(d_src)%neigh_pa_over_pole%length < &
+                  2*l_par+c+1) then
+                ngh_pa = 0
+             else
+                ngh_pa = grid(d_src)%neigh_pa_over_pole%elts( &
+                     2*l_par+c+1)
+             end if
+          else
+             ngh_pa = grid(d_src)%bdry_patch%elts(b+1)%neigh
+          end if
+
+          if (ngh_pa == 0) cycle
+          if (d_glo < 0) cycle            ! no Domain there
+          if (owner(d_glo+1) == rank) cycle ! comm_patch_conn
+
+          rot = grid(d_src)%neigh_rot(typ)
+          rot_shift = &
+               (2*rot_direction(grid(d_src),typ)-1)*rot
+
+          n = n + 1
+          to(n) = owner(d_glo+1) + 1
+
+          if (is_pole) then
+             rec(:,n) = [loc_id(d_glo+1)+1, glo_id(rank+1,d_src), p, c, ngh_pa, s]
+          else
+             rec(:,n) = [loc_id(d_glo+1)+1, glo_id(rank+1,d_src), p, modulo(c+rot_shift,4), ngh_pa, &
+                  modulo(s+rot_shift+2,4) + 4*(s/4)]
+          end if
+       end do
+    end do
+
+    ! The records by rank
+    send_lengths = 0
+    do i = 1, n
+       send_lengths(to(i)) = send_lengths(to(i)) + SEND_RECORD_SIZE
+    end do
+    send_offsets(1) = 0
+    do r_dest = 2, n_process
+       send_offsets(r_dest) = send_offsets(r_dest-1) + send_lengths(r_dest-1)
+    end do
+    if (size(send_buf_i%elts) < SEND_RECORD_SIZE*n) then
+       deallocate (send_buf_i%elts)
+       allocate (send_buf_i%elts(SEND_RECORD_SIZE*n))
+    end if
+    send_buf_i%length = SEND_RECORD_SIZE*n
+    next = send_offsets
+    do i = 1, n
+       send_buf_i%elts(next(to(i))+1:next(to(i))+SEND_RECORD_SIZE) = rec(:,i)
+       next(to(i)) = next(to(i)) + SEND_RECORD_SIZE
+    end do
+    deallocate (rec, to)
 
     call alltoall
 
@@ -2481,6 +2556,7 @@ contains
                   "comm_patch_conn_mpi: invalid source domain"
           end if
 
+          call add_partner (grid(d), d_src)
           call append (grid(d)%recv_pa(d_src), st(1))
           call append (grid(d)%recv_pa(d_src), st(2))
           call append (grid(d)%recv_pa(d_src), st(3))

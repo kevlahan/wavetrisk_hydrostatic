@@ -1,12 +1,12 @@
 module comm_mod
   use kind_mod,   only : dp
 
-  use shared_mod, only : ADJZONE, AT_EDGE, AT_NODE, Coord, EDGE, MIN_LEVEL_PATCH, N_GLO_DOMAIN, NODE, NONE, &
+  use shared_mod, only : ADJZONE, AT_EDGE, AT_NODE, Coord, EDGE, MIN_LEVEL_PATCH, NODE, NONE, &
        EAST, NORTH, NORTHEAST, NORTHWEST, SOUTH, SOUTHEAST, SOUTHWEST, WEST, POLE, RT, DG, UP, N_BDRY, BDRY_THICKNESS, &
        IJMINUS, IMINUSJPLUS, JMINUS
 
   use arch_mod,   only : glo_id, loc_id, owner, rank
-  use domain_mod, only : get_offs_domain, grid, Domain, Float_Field, idx, idx__fast, nidx, is_penta, &
+  use domain_mod, only : add_partner, get_offs_domain, grid, Domain, Float_Field, idx, idx__fast, nidx, is_penta, &
        find_neigh_patch_Domain, sides_dims
   use dyn_arrays, only : append, extend, init, Int_Array
   use patch_mod,  only : LAST, LAST_BDRY, PATCH_SIZE
@@ -160,7 +160,7 @@ contains
     procedure(real_get) :: get
     procedure(real_set) :: set
 
-    integer :: i
+    integer :: i, k
     integer :: dest_id, dest_glo, dest_loc
     integer :: src_id, src_glo, src_loc
     integer :: n_pack, n_unpk
@@ -168,8 +168,10 @@ contains
     do src_loc = 1, size(grid)
        src_glo = glo_id(rank+1, src_loc)
 
-       do dest_loc = 1, size(grid)
-          dest_glo = glo_id(rank+1, dest_loc)
+       do k = 1, grid(src_loc)%partners%length ! the other Domains have no entries (add_partner)
+          dest_glo = grid(src_loc)%partners%elts(k) - 1
+          if (owner(dest_glo+1) /= rank) cycle
+          dest_loc = loc_id(dest_glo+1) + 1
 
           n_pack = grid(src_loc)%pack(AT_NODE,dest_glo+1)%length
           n_unpk = grid(dest_loc)%unpk(AT_NODE,src_glo+1)%length
@@ -200,7 +202,7 @@ contains
     procedure(coord_get) :: get
     procedure(coord_set) :: set
 
-    integer :: i
+    integer :: i, k
     integer :: dest_id, dest_glo, dest_loc
     integer :: src_id, src_glo, src_loc
     integer :: n_pack, n_unpk
@@ -209,8 +211,10 @@ contains
     do src_loc = 1, size(grid)
        src_glo = glo_id(rank+1, src_loc)
 
-       do dest_loc = 1, size(grid)
-          dest_glo = glo_id(rank+1, dest_loc)
+       do k = 1, grid(src_loc)%partners%length ! the other Domains have no entries (add_partner)
+          dest_glo = grid(src_loc)%partners%elts(k) - 1
+          if (owner(dest_glo+1) /= rank) cycle
+          dest_loc = loc_id(dest_glo+1) + 1
 
           n_pack = grid(src_loc)%pack(AT_NODE,dest_glo+1)%length
           n_unpk = grid(dest_loc)%unpk(AT_NODE,src_glo+1)%length
@@ -242,7 +246,7 @@ contains
 
     integer, parameter :: NVAL = 7
 
-    integer :: i
+    integer :: i, k
     integer :: dest_id, dest_glo, dest_loc
     integer :: src_id, src_glo, src_loc
     integer :: n_pack, n_unpk
@@ -252,8 +256,10 @@ contains
     do src_loc = 1, size(grid)
        src_glo = glo_id(rank+1, src_loc)
 
-       do dest_loc = 1, size(grid)
-          dest_glo = glo_id(rank+1, dest_loc)
+       do k = 1, grid(src_loc)%partners%length ! the other Domains have no entries (add_partner)
+          dest_glo = grid(src_loc)%partners%elts(k) - 1
+          if (owner(dest_glo+1) /= rank) cycle
+          dest_loc = loc_id(dest_glo+1) + 1
 
           n_pack = grid(src_loc)%pack(AT_NODE,dest_glo+1)%length
           n_unpk = grid(dest_loc)%unpk(AT_NODE,src_glo+1)%length
@@ -770,7 +776,7 @@ contains
 
     integer, parameter :: RECORD_SIZE = 4
 
-    integer :: i
+    integer :: i, k
     integer :: dest_glo, dest_loc
     integer :: src_glo, src_loc
     integer :: n_conn
@@ -779,8 +785,10 @@ contains
     do src_loc = 1, size(grid)
        src_glo = glo_id(rank+1, src_loc)
 
-       do dest_loc = 1, size(grid)
-          dest_glo = glo_id(rank+1, dest_loc)
+       do k = 1, grid(src_loc)%partners%length ! the other Domains have no entries (add_partner)
+          dest_glo = grid(src_loc)%partners%elts(k) - 1
+          if (owner(dest_glo+1) /= rank) cycle
+          dest_loc = loc_id(dest_glo+1) + 1
 
           n_conn = grid(src_loc)%send_conn(dest_glo+1)%length
 
@@ -1099,13 +1107,15 @@ contains
 
     integer :: dest_glo, dest_id, dest_loc
     integer :: src_glo, src_id, src_loc
-    integer :: i
+    integer :: i, k
 
     do src_loc = 1, size(grid)
        src_glo = glo_id(rank+1, src_loc)
 
-       do dest_loc = 1, size(grid)
-          dest_glo = glo_id(rank+1, dest_loc)
+       do k = 1, grid(src_loc)%partners%length ! the other Domains have no entries (add_partner)
+          dest_glo = grid(src_loc)%partners%elts(k) - 1
+          if (owner(dest_glo+1) /= rank) cycle
+          dest_loc = loc_id(dest_glo+1) + 1
 
           do i = 1, grid(src_loc)%pack(AT_NODE,dest_glo+1)%length
              src_id = &
@@ -1156,13 +1166,15 @@ contains
 
     integer :: dest_glo, dest_id, dest_loc
     integer :: src_glo, src_id, src_loc
-    integer :: i
+    integer :: i, k
 
     do src_loc = 1, size(grid)
        src_glo = glo_id(rank+1, src_loc)
 
-       do dest_loc = 1, size(grid)
-          dest_glo = glo_id(rank+1, dest_loc)
+       do k = 1, grid(src_loc)%partners%length ! the other Domains have no entries (add_partner)
+          dest_glo = grid(src_loc)%partners%elts(k) - 1
+          if (owner(dest_glo+1) /= rank) cycle
+          dest_loc = loc_id(dest_glo+1) + 1
 
           do i = 1, grid(src_loc)%pack(AT_EDGE,dest_glo+1)%length
              src_id = &
@@ -1190,6 +1202,8 @@ contains
     integer :: c, offs
     integer :: offs_p(N_BDRY+1)
     integer :: dims_p(2,N_BDRY+1)
+
+    if (dom%pack(AT_NODE,src+1)%length == 0 .and. dom%pack(AT_EDGE,src+1)%length == 0) call add_partner (dom, src+1)
 
     ! The pole (HALO RULES, rule 7): the one halo slot that is ever sent. Its owner holds it at (PATCH_SIZE,0) or
     ! (0,PATCH_SIZE) of its corner patch, outside the range of idx__fast, so the slot is found with idx.
@@ -1295,14 +1309,19 @@ contains
 
     type(Domain), intent(inout) :: dom
 
-    integer :: c, ii, lev
+    integer :: c, ii, k, lev
+    integer, allocatable :: from(:)
     integer :: n_chd, n_par, ngb_pa
     integer :: p_chd, p_par, s
     integer :: src_glo, typ
     integer :: unused_elements
     integer :: state
 
-    do src_glo = 1, N_GLO_DOMAIN
+    ! The Domains that sent records are among the partners (add_partner). create_comm can add partners below: they sent none
+    from = dom%partners%elts(1:dom%partners%length)
+
+    do k = 1, size (from)
+       src_glo = from(k)
        unused_elements = 0
 
        do ii = 1, dom%recv_pa(src_glo)%length, 4
@@ -1485,6 +1504,7 @@ contains
           rot_shift = &
                (2*rot_direction(grid(src),typ)-1)*rot
 
+          call add_partner (grid(dest+1), src_glo+1)
           call append ( &
                grid(dest+1)%recv_pa(src_glo+1), p_chd)
 
@@ -1519,7 +1539,7 @@ contains
     ! Marks the node and edge slots that some exchange writes: every entry of every receive list
     implicit none
 
-    integer :: d, i, src
+    integer :: d, i, k, src
 
     ! Rebuilt from scratch: a restart that rebalances changes the number of local Domains
     if (allocated (halo_fed))   deallocate (halo_fed)
@@ -1530,7 +1550,8 @@ contains
        allocate (halo_fed(d)%elts(grid(d)%node%length))
        halo_fed(d)%elts = .false.
 
-       do src = 1, N_GLO_DOMAIN
+       do k = 1, grid(d)%partners%length ! the Domains that feed d
+          src = grid(d)%partners%elts(k)
           do i = 1, grid(d)%unpk(AT_NODE,src)%length
              halo_fed(d)%elts(abs(grid(d)%unpk(AT_NODE,src)%elts(i))+1) = .true.
           end do
@@ -1539,7 +1560,8 @@ contains
        allocate (halo_fed_e(d)%elts(EDGE*grid(d)%node%length))
        halo_fed_e(d)%elts = .false.
 
-       do src = 1, N_GLO_DOMAIN
+       do k = 1, grid(d)%partners%length ! the Domains that feed d
+          src = grid(d)%partners%elts(k)
           do i = 1, grid(d)%unpk(AT_EDGE,src)%length
              halo_fed_e(d)%elts(abs(grid(d)%unpk(AT_EDGE,src)%elts(i))+1) = .true.
           end do
@@ -1582,6 +1604,8 @@ contains
     type(Domain), intent(inout) :: dom
     integer,      intent(in)    :: unpk_pos
     integer,      intent(in)    :: src, i, j, pa, e, id
+
+    if (dom%unpk(unpk_pos,src+1)%length == 0) call add_partner (dom, src+1)
 
     call append(dom%send_conn(src+1), i)
     call append(dom%send_conn(src+1), j)
