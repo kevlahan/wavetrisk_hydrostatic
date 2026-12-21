@@ -232,7 +232,7 @@ contains
       idS_i  = idS+1
       idW_i  = idW+1
 
-      if (mode_split) then
+      if ((itype == 2 .or. itype == 3) .and. mode_split) then ! only these use phi
          phi(0) = phi_node (d, id_i,   zlevels)
          phi(1) = phi_node (d, idE_i,  zlevels)
          phi(2) = phi_node (d, idNE_i, zlevels)
@@ -439,7 +439,7 @@ contains
       idSW_i = idSW+1
       idS_i  = idS+1
 
-      if (mode_split) then
+      if ((itype == 2 .or. itype == 3) .and. mode_split) then ! only these use phi
          phi(0) = phi_node (d, id_i,   zlevels)
          phi(1) = phi_node (d, idW_i,  zlevels)
          phi(2) = phi_node (d, idSW_i, zlevels)
