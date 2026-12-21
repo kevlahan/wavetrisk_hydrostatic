@@ -47,7 +47,8 @@ module root_startup_mod
        idx, idx__fast, is_penta, set_neigh_Domain, root_below_len, root_below_triarea
   use domain_ops_mod, only : apply_onescale_to_patch, apply_onescale_to_patch2, apply_to_penta_d
   use geom_mod,       only : mid_pt, project_on_sphere, sph2cart
-  use init_mod,       only : assign_coord, ccentre, ccentre_penta, check_grid, coriolis, cpt_areas, cpt_triarea, lengths, midpt
+  use init_mod,       only : assign_coord, ccentre, ccentre_penta, check_grid, coriolis, cpt_areas, cpt_triarea, lengths, &
+       merged_triangle, midpt
   use comm_mod,       only : create_comm, create_comm_pole, rot_direction, update_comm
   use comm_mpi_mod,   only : sum_int
   use coarse_grid_mod, only : dom_id_from_HR_id, zrotate
@@ -194,6 +195,7 @@ contains
     call apply_onescale_to_patch2 (cpt_areas,   dom, 1, z_null, -1, 2)
     call apply_onescale_to_patch  (cpt_triarea, dom, 1, z_null, -1, 1)
     call apply_onescale_to_patch  (coriolis,    dom, 1, z_null, -1, 1)
+    call merged_triangle (dom, 1)
   end subroutine replay_scaffold
 
 

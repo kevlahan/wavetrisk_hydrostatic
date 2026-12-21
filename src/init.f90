@@ -21,13 +21,13 @@ module init_mod
         add_bdry_patch_Domain, grid
 
    use geom_mod,       only : arc_intersect_test, circumcentre, dist, init_Areas, init_Coord,  mid_pt, &
-        project_on_sphere, sph2cart
+        project_on_sphere, sph2cart, triarea
 
   implicit none
 
   private
   public :: Areas, assign_coord, ccentre, ccentre_penta, check_grid, coriolis, cpt_areas, cpt_triarea, init_geometry, init_grid
-  public :: len, lengths, midpt, pedlen
+  public :: len, lengths, merged_triangle, midpt, pedlen
   public :: physics_scalar_flux, physics_velo_source, precompute_geometry, set_level, surf_geopot, u_source
   public :: fun1, fun2, fun5, coord_fun, int2_fun, noarg_sub, physics_fun, set_thresholds, solver, zcoords_fun
   public :: apply_initial_conditions, bottom_buoy_flux, bottom_friction, dump, elliptic_solver, initialize_a_b_vert
@@ -378,6 +378,9 @@ contains
     call apply_onescale2 (cpt_areas,   ROOT_LEVEL, z_null, -1, 2)
     call apply_onescale  (cpt_triarea, ROOT_LEVEL, z_null, -1, 1)
     call apply_onescale  (coriolis,    ROOT_LEVEL, z_null, -1, 1)
+    do d = 1, size(grid)
+       call merged_triangle (grid(d), 1)
+    end do
     
     do d = 1, size(grid)
        call init (grid(d)%surf_press,   grid(d)%node%length)
@@ -1015,6 +1018,82 @@ contains
          (dom%areas%elts(id+1)%part(2) + dom%areas%elts(idNE+1)%part(4) + dom%areas%elts(idN+1)%part(6))
   end subroutine coriolis
   
+
+  subroutine merged_triangle (dom, p)
+    ! Areas and Coriolis term of the merged triangle of each pentagon at a corner of patch p.
+    !
+    ! One of the five triangles around a pentagon lies between the two halo sides that meet at the corner. The regular
+    ! (i,j) index stores it as two halves: two triangle slots with the same circumcentre, and between them an edge with
+    ! zero dual length (ccentre_penta, midpt). The sums of cpt_areas, cpt_triarea and coriolis over regular neighbours do
+    ! not hold there: they miss part of the kites of the two outer nodes, whose common edge is not in the regular index.
+    !
+    ! Set here, after those three routines:
+    !   part of each outer node at its half: its whole kite in the merged triangle
+    !   triarea of both halves:              the area of the merged triangle, i.e. the sum of its three kites
+    !   coriolis of both halves:             f times that area
+    ! The pentagon's own kite is the sum of its two parts there (cpt_areas). post_step1 weighs the mass with the same three
+    ! kites, so area, Coriolis term and mass cover the same region and q = f/mu holds for a fluid at rest. Both halves hold
+    ! the values of the whole triangle: a sum over triangles must count only one of them.
+    implicit none
+
+    type(Domain), intent(inout) :: dom
+    integer,      intent(in)    :: p
+
+    integer                        :: id
+    integer, dimension(N_BDRY+1)   :: offs
+    integer, dimension(2,N_BDRY+1) :: dims
+
+    call get_offs_Domain (dom, p, offs, dims)
+
+    if (is_penta (dom, p, IJMINUS-1)) then
+       id = idx (-1, -1, offs, dims)
+       call set_merged (idx (0, 0, offs, dims), [4, 5], idx (-1, 0, offs, dims), 6, idx (0, -1, offs, dims), 3, &
+            TRIAG*id+LORT, TRIAG*id+UPLT)
+    end if
+
+    if (is_penta (dom, p, IPLUSJMINUS-1)) then
+       id = idx (PATCH_SIZE-1, -1, offs, dims)
+       call set_merged (idx (PATCH_SIZE, 0, offs, dims), [5, 6], id, 1, idx (PATCH_SIZE+1, 0, offs, dims), 4, &
+            TRIAG*id+LORT, TRIAG*idx (PATCH_SIZE, -1, offs, dims)+UPLT)
+    end if
+
+    if (is_penta (dom, p, IMINUSJPLUS-1)) then
+       id = idx (-1, PATCH_SIZE-1, offs, dims)
+       call set_merged (idx (0, PATCH_SIZE, offs, dims), [3, 4], id, 2, idx (0, PATCH_SIZE+1, offs, dims), 5, &
+            TRIAG*id+UPLT, TRIAG*idx (-1, PATCH_SIZE, offs, dims)+LORT)
+    end if
+
+    if (is_penta (dom, p, IJPLUS-1)) then
+       id = idx (PATCH_SIZE, PATCH_SIZE, offs, dims)
+       call set_merged (id, [1, 2], idx (PATCH_SIZE+1, PATCH_SIZE, offs, dims), 3, idx (PATCH_SIZE, PATCH_SIZE+1, offs, dims), 6, &
+            TRIAG*id+LORT, TRIAG*id+UPLT)
+    end if
+  contains
+    subroutine set_merged (id, parts, id_a, part_a, id_b, part_b, half_1, half_2)
+      ! Pentagon id with its two parts, outer nodes id_a and id_b with their part, and the two triangle slots
+      implicit none
+      integer, intent(in) :: half_1, half_2, id, id_a, id_b, part_a, part_b, parts(2)
+
+      type(Coord) :: a, b, centre, mid_ab, pentagon
+      real(dp)    :: area, kite_a, kite_b
+
+      pentagon = dom%node%elts(id+1)
+      a        = dom%node%elts(id_a+1)
+      b        = dom%node%elts(id_b+1)
+      centre   = dom%ccentre%elts(half_1+1)
+      mid_ab   = mid_pt (a, b)
+
+      kite_a = triarea (a, centre, mid_pt (a, pentagon)) + triarea (a, centre, mid_ab)
+      kite_b = triarea (b, centre, mid_pt (b, pentagon)) + triarea (b, centre, mid_ab)
+      area   = sum (dom%areas%elts(id+1)%part(parts)) + kite_a + kite_b
+
+      dom%areas%elts(id_a+1)%part(part_a)   = kite_a
+      dom%areas%elts(id_b+1)%part(part_b)   = kite_b
+      dom%triarea%elts([half_1, half_2]+1)  = area
+      dom%coriolis%elts([half_1, half_2]+1) = centre%z/radius * 2*omega * area
+    end subroutine set_merged
+  end subroutine merged_triangle
+
 
   subroutine set_dom_neigh (d, s, ngb_loz, i, j, s1, rot)
     implicit none

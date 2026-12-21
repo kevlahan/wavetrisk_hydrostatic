@@ -12,7 +12,8 @@ module refine_patch_mod
   use comm_mod,       only : halo_slot_fed, update_comm
   use dyn_arrays,     only : append, extend, init, Int_Array
   use geom_mod,       only : init_Coord, mid_pt
-  use init_mod,       only : Areas, ccentre,  ccentre_penta, coriolis, cpt_areas, cpt_triarea, lengths, midpt
+  use init_mod,       only : Areas, ccentre,  ccentre_penta, coriolis, cpt_areas, cpt_triarea, lengths, &
+       merged_triangle, midpt
   use patch_mod,      only : Iu_wgt, RF_Wgt, Overl_Area, PATCH_SIZE
   use wavelet_mod,    only : set_RF_wgts, set_WT_wgts
 
@@ -473,6 +474,7 @@ contains
     call apply_onescale_to_patch2 (cpt_areas,   dom, p_chd, z_null, -1, 2)
     call apply_onescale_to_patch  (cpt_triarea, dom, p_chd, z_null, -1, 1)
     call apply_onescale_to_patch  (coriolis,    dom, p_chd, z_null, -1, 1)
+    call merged_triangle (dom, p_chd)
 
     ! Field arrays of the new nodes (not for the scaffolds of root_startup_mod, which have none)
     if (extend_fields) call extend_patch_fields (dom, num)
