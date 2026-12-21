@@ -6,8 +6,9 @@ module vert_diffusion_mod
   !   one-equation model turbulent kinetic energy closure scheme to compute eddy viscosity Kv and eddy diffusivity Kt if
   !   tke_closure = .true. (as in NEMO 10.1.3), or an analytic profile if tke_closure = .false.
   !
-  !   This implementation assumes that sol_mean(S_TEMP,:) is zero (no buoyancy in the mean component)
-  !   and flux boundary conditions at bathymetry and free surface.
+  !   Flux boundary conditions at bathymetry and free surface. N^2 of the TKE closure uses the total buoyancy, mean plus
+  !   perturbation (sol_mean + sol). The implicit diffusion of buoyancy acts on the perturbation sol(S_TEMP,:) only: a
+  !   buoyancy held in sol_mean(S_TEMP,:) (drake's initial stratification) is not diffused.
   !
   !   Eddy diffusivity and eddy viscosity may be computed either analytically (tke_closure=.false.) or
   !   using a TKE closure model (tke_closure=.true.).
@@ -570,19 +571,29 @@ contains
       implicit none
       integer, intent(in) :: l
 
-      integer  :: d, id
       real(dp) :: dzl
       real(dp) :: b_above, b_below ! buoyancy above and below interface l
 
-      d = dom%id + 1
-      id = idx (i, j, offs, dims) + 1
-
-      b_below = sol(S_TEMP,l)%data(d)%elts(id)   / (sol_mean(S_MASS,l)%data(d)%elts(id)   + sol(S_MASS,l)%data(d)%elts(id))
-      b_above = sol(S_TEMP,l+1)%data(d)%elts(id) / (sol_mean(S_MASS,l+1)%data(d)%elts(id) + sol(S_MASS,l+1)%data(d)%elts(id))
+      b_below = b (l)
+      b_above = b (l+1)
       dzl = interp (dz(l), dz(l+1))
 
       eval = grav_accel * (b_above - b_below) / dzl ! - g drho/dz / rho0
     end function eval
+
+    real(dp) function b (k)
+      ! Total buoyancy (mean + perturbation) of layer k
+      implicit none
+      integer, intent(in) :: k
+
+      integer :: d, id
+
+      d = dom%id + 1
+      id = idx (i, j, offs, dims) + 1
+
+      b = (sol_mean(S_TEMP,k)%data(d)%elts(id) + sol(S_TEMP,k)%data(d)%elts(id)) &
+           / (sol_mean(S_MASS,k)%data(d)%elts(id) + sol(S_MASS,k)%data(d)%elts(id))
+    end function b
   end function N_sq
 
   
