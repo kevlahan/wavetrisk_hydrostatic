@@ -254,6 +254,7 @@ contains
   end subroutine cal_density
 
   subroutine cal_div (dom, i, j, zlev, offs, dims)
+    ! Divergence of a flux: writes dscalar = + div (h_flux) (PLUS_DIV of cpt_or_restr_flux)
 
     implicit none
 

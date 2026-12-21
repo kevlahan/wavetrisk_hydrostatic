@@ -11,7 +11,7 @@ module barotropic_2d_mod
   use diagnostics_mod, only : cal_div
   use domain_ops_mod,  only : apply_interscale_to_patch3, compute_onescale, compute_onescale_to_patch
   use init_mod,        only : elliptic_solver
-  use multi_level_mod, only : cpt_or_restr_flux, restrict_edge_field
+  use multi_level_mod, only : cpt_or_restr_flux, MINUS_DIV, restrict_edge_field
   use ops_mod,         only : step1
   use utils_mod,       only : equals_float_field, interp, phi_node, porous_density
 
@@ -435,11 +435,10 @@ contains
              call step1 (q=q, dom=grid(d), p=grid(d)%lev(l)%elts(j), itype=4)
           end do
           if (l < level_end) then
-             ! div_flux is + div, but -1 is passed: the solver uses each level's own coarse flux (elliptic_lo), and with +1 the
-             ! source no longer matches it (Kevlahan & Lemarie 2022, eqs 17-18) and drake becomes unstable (manual 7.13)
-             dscalar => div_flux%data(d)%elts
-             call cpt_or_restr_flux (grid(d), l, -1.0_dp)
-             nullify (dscalar)
+             ! div_flux is + div, but MINUS_DIV is passed: the solver uses each level's own coarse flux (elliptic_lo). With
+             ! PLUS_DIV the source changes by up to twice what the solver allows for (Kevlahan & Lemarie 2022, eqs 17-18),
+             ! and drake becomes unstable (manual 7.13).
+             call cpt_or_restr_flux (grid(d), l, div_flux%data(d)%elts, MINUS_DIV)
           end if
           nullify (h_flux)
        end do
