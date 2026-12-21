@@ -414,6 +414,8 @@ module shared_mod
   real(dp)       :: r_dif             = 2.77_dp                                 ! diffusive stability constant
   
   character(3)   :: linear_solver     = "FMG"                                   ! type of linear solver (for barotropic-barocline mode splitting)      
+  real(dp)       :: fine_tol          = 1e-3_dp                                 ! linear solver: relative residual tolerance at scales > level_start
+  real(dp)       :: coarse_tol        = 1e-3_dp                                 ! linear solver: relative residual tolerance at level_start (BiCGSTAB)
   character(3)   :: vtk_grid          = "tri"                                   ! type of grid to save when exporting data
   
   real(dp) :: tol                     = 0.0_dp                                  ! relative tolerance for adaptivity (default is non-adaptive)

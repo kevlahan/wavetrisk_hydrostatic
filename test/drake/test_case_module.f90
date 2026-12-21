@@ -105,6 +105,7 @@ contains
        read (fid,*) varname, CP_EVERY
        read (fid,*) varname, time_end
        read (fid,*) varname, resume_init
+       call read_solver_tol (fid)
        close(fid)
     end if
 
@@ -120,11 +121,41 @@ contains
     call MPI_Bcast (CP_EVERY,           1, MPI_INTEGER, 0, MPI_COMM_WORLD)
     call MPI_Bcast (time_end,           1, MPI_DP,      0, MPI_COMM_WORLD)
     call MPI_Bcast (resume_init,        1, MPI_INTEGER, 0, MPI_COMM_WORLD) 
+    call MPI_Bcast (fine_tol,           1, MPI_DP,      0, MPI_COMM_WORLD)
+    call MPI_Bcast (coarse_tol,         1, MPI_DP,      0, MPI_COMM_WORLD)
     
     dt_write = dt_write * DAY
     time_end = time_end * DAY
     resume   = resume_init
   end subroutine read_test_case_parameters
+
+  subroutine read_solver_tol (fid)
+    ! Optional line "solver_tol <value>" after the last standard line of the input file: sets both tolerances of the
+    ! free-surface solver (fine_tol, coarse_tol). Without it they keep their defaults (shared_mod)
+    implicit none
+    integer, intent(in) :: fid
+
+    integer        :: ios
+    real(dp)       :: val
+    character(255) :: line, varname
+
+    do
+       read (fid,'(a)',iostat=ios) line
+       if (ios /= 0) exit ! end of file
+       read (line,*,iostat=ios) varname
+       if (ios /= 0) cycle ! blank line
+       if (trim (varname) /= "solver_tol") cycle
+
+       read (line,*,iostat=ios) varname, val
+       if (ios /= 0) val = -1.0_dp
+       if (.not. (val > 0.0_dp .and. val < 1.0_dp)) then
+          write (6,'(a,a)') "Input file: solver_tol must be between 0 and 1: ", trim (line)
+          call abort_run
+       end if
+       fine_tol   = val
+       coarse_tol = val
+    end do
+  end subroutine read_solver_tol
 
   subroutine print_test_case_parameters
     use init_mod
@@ -189,6 +220,8 @@ contains
 
        write (6,'(/,a)')      "TEST CASE PARAMETERS"
        write (6,'(a,a)')      "Linear solver                  = ", linear_solver
+       write (6,'(a,es10.4)') "Linear solver tolerance fine   = ", fine_tol
+       write (6,'(a,es10.4)') "Linear solver tolerance coarse = ", coarse_tol
        write (6,'(a,a)')      "Stratification                 = ", trim (stratification)
        write (6,'(a,es11.4)') "z_mixed                   [m]  = ", z_mixed
        write (6,'(a,es11.4)') "z_linear                  [m]  = ", z_linear
