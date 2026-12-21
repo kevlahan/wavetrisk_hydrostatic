@@ -435,8 +435,10 @@ contains
              call step1 (q=q, dom=grid(d), p=grid(d)%lev(l)%elts(j), itype=4)
           end do
           if (l < level_end) then
+             ! div_flux is + div, but -1 is passed: the solver uses each level's own coarse flux (elliptic_lo), and with +1 the
+             ! source no longer matches it (Kevlahan & Lemarie 2022, eqs 17-18) and drake becomes unstable (manual 7.13)
              dscalar => div_flux%data(d)%elts
-             call cpt_or_restr_flux (grid(d), l) ! restrict flux if possible
+             call cpt_or_restr_flux (grid(d), l, -1.0_dp)
              nullify (dscalar)
           end if
           nullify (h_flux)
