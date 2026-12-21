@@ -37,6 +37,7 @@ module coarse_grid_mod
   integer,     dimension(2,4), parameter   :: HR_offs = reshape ( [0,0, 1,0, 1,1, 0,1], [2,4] ) 
   real(dp)                                 :: dx_coarse, linf_err, l2_err, linf_err_loc, l2_err_loc
   type(coord), dimension(:,:), allocatable :: new_node
+  type(coord), dimension(:),   allocatable :: file_node ! nodes of the coarse grid file, in its order (read_grid_file)
 
   
 contains
@@ -45,10 +46,13 @@ contains
   subroutine read_optim_grid  
     ! Reads in optimized grid from directory grids
     ! Need to provide a symbolic link to grids directory in working directory
+    !
+    ! The file is read once in a process: at a regrid's in-run restart the nodes of the Domains the rank then has are set
+    ! from the nodes kept in memory
     
     implicit none
     
-    integer        :: d_glo, d_HR, d_sub, fid, loz, p
+    integer        :: d_glo, d_HR, d_sub, first, loz, p
     integer        :: offs(N_BDRY+1)
     integer        :: dims(2,N_BDRY+1)
     character(999) :: filename
@@ -65,28 +69,28 @@ contains
     end if
 
     ! Read optimized grid
-    fid = get_fid()
     if (level_start /= level_end) then
        write (0,'(i2,1x,i2)') level_end, level_start
        write (0,'(a)') "Reading optimized vertices for level_start not equal to level_end not implemented"
        return
     end if
 
-    ! Every rank reads at once: the file is only read, so no turn-taking (one rank at a time between barriers) is needed
     write (filename, '(a,a,a,i3.3)')  "grids/", trim (grid_type), "_WT_", ROOT_LEVEL
-    open (unit = fid, file = trim(filename), status = "old", form = "formatted", access = "stream", action = "read")
+    if (.not. allocated (file_node)) call read_grid_file (trim (filename))
 
-    p = 1
+    p     = 1
+    first = 0
     do d_HR = 1, N_ICOSAH_LOZENGE
        loz = dom_id_from_HR_id (d_HR)
        do d_sub = 1, N_SUB_DOM
           d_glo = loz * N_SUB_DOM + sub_dom_id_from_HR_sub_id (d_sub)
-          if (owner(d_glo+1) == rank) call get_offs_Domain (grid(loc_id(d_glo+1)+1), p, offs, dims)
-          
-          call coord_from_file (d_glo, PATCH_LEVEL, fid, offs, dims, [ 0, 0])
+          if (owner(d_glo+1) == rank) then
+             call get_offs_Domain (grid(loc_id(d_glo+1)+1), p, offs, dims)
+             call coord_from_file (d_glo, PATCH_LEVEL, first, offs, dims, [ 0, 0])
+          end if
+          first = first + 4**PATCH_LEVEL
        end do
     end do
-    close (fid)
 
     call update_geom_check_grid
 
@@ -146,35 +150,48 @@ contains
   end subroutine smooth_Xu
 
   
-  recursive subroutine coord_from_file (d_glo, l, fid, offs, dims, ij0)
+  subroutine read_grid_file (filename)
+    ! Reads the coarse grid file. Every rank reads at once: the file is only read, so no turn-taking is needed
+
+    implicit none
+
+    character(*), intent(in) :: filename
+
+    integer :: fid, n
+
+    allocate (file_node(N_ICOSAH_LOZENGE * N_SUB_DOM * 4**PATCH_LEVEL))
+    fid = get_fid()
+    open (unit = fid, file = filename, status = "old", form = "formatted", access = "stream", action = "read")
+    do n = 1, size (file_node)
+       read (fid,*) file_node(n)
+    end do
+    close (fid)
+  end subroutine read_grid_file
+
+  
+  recursive subroutine coord_from_file (d_glo, l, first, offs, dims, ij0)
+    ! Sets a square of 2**l x 2**l nodes of a Domain of this rank: the nodes first+1 .. first+4**l of the file
     
     implicit none
 
-    integer, intent(in) :: d_glo, l, fid
+    integer, intent(in) :: d_glo, l, first
     integer, intent(in) :: ij0(2)
     integer, intent(in) :: offs(N_BDRY+1)
     integer, intent(in) :: dims(2,N_BDRY+1)
 
-    integer     :: d_loc, id, k
+    integer     :: id, k
     integer     :: ij(2)
-    type(Coord) :: node, node_rot
-
-    d_loc = loc_id(d_glo+1)
+    type(Coord) :: node_rot
 
     do k = 1, 4
        ij = ij0 + HR_offs(:,k)*2**(l-1)
-       id = idx(ij(1), ij(2), offs, dims)
 
        if (l == 1) then
-          read(fid,*) node
-
-          call zrotate (node, node_rot, theta_grid)
-
-          if (owner(d_glo+1) == rank) then
-             grid(d_loc+1)%node%elts(id+1) = project_on_sphere (node_rot)
-          end if
+          id = idx (ij(1), ij(2), offs, dims)
+          call zrotate (file_node(first+k), node_rot, theta_grid)
+          grid(loc_id(d_glo+1)+1)%node%elts(id+1) = project_on_sphere (node_rot)
        else
-          call coord_from_file (d_glo, l-1, fid, offs, dims, ij)
+          call coord_from_file (d_glo, l-1, first + (k-1)*4**(l-1), offs, dims, ij)
        end if
     end do
   end subroutine coord_from_file
