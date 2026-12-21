@@ -90,6 +90,8 @@ Horizontal diffusion at coarse nodes ([Section 7.12](#markdown-header-712-horizo
 
 Free surface with `mode_split` ([Section 7.13](#markdown-header-713-split-steps)): the source of the elliptic equation uses each level's own flux, as its operator does, instead of a restricted one. `drake` J6–J8 has 7% fewer degrees of freedom and its step is 16% faster. At small time steps the earlier form was unstable; the step can now be reduced. Runs without `mode_split`, `climate` among them, are unchanged.
 
+Coriolis term at the 12 pentagons ([Section 7.9](#markdown-header-79-domain-boundary-cells)): the potential vorticity at the edges next to a pentagon, the poles included, was wrong where a Domain computes it in its halo, by up to 30% for a fluid at rest. Three errors are corrected: the area, Coriolis term and mass of one of the pentagon's triangles, the length of one edge, and a mass flux through an edge of zero length. The first and third date from the first version of the code (March 2015), the second from 16 November 2017. Results of all runs change, adaptive or not, mainly within a few cells of the pentagons; `drake` changes there more than `climate`. Grid sizes and step times do not change. In hexagon VTK files the vorticity at some of the pentagon cells was too large.
+
 Hexagon VTK files, `vtk_grid = "hex"` ([Section 8](#markdown-header-8-paraview-visualization)): each pole cell is now written once per level, by the Domain that owns the pole; it was written five times, once by each Domain that meets there. A complete level l has 10·4<sup>l</sup> + 2 cells. The other cells are unchanged, but their order in the file is not. Triangle files are unchanged.
 
 Regrid ([Section 3.2](#markdown-header-32-checkpointing-and-restarting)). Results are unchanged; steps are faster:
@@ -910,6 +912,12 @@ The update command should be called by all routines requiring correct node value
 </code>
 </pre>   
 ensures that 2 nearest neighbours are correct for nodes evaluated on `(0,1)` (i.e. ghost cells `-2, 3`), which is sufficient provided no routine requires more than two nearest neighbour nodes/edges in each direction at the same level.
+
+**Pentagons.** The 12 pentagons (the two poles among them) lie at corners of Domains, where the regular `(i,j)` index has one cell too many. Each Domain that meets such a corner stores one of the pentagon's five triangles in its halo as two halves: two triangle slots with the same circumcentre, and between them an edge whose dual edge length `pedlen` is zero. The two halves are treated as the one triangle that they are:
+
+- `triarea`, `coriolis` and vorticity hold the values of the whole triangle in both halves (`init_mod/merged_triangle`, `post_step1`), so a sum over halo triangles must count only one of them.
+- The potential vorticity used by the Coriolis term, q = (f + ζ)/μ, takes the circulation, the area and the mass over the same triangle. For a fluid at rest q = f/μ at the pentagons as elsewhere, and every Domain that holds an edge has the same q there.
+- No mass flux passes through the edge of zero dual length (`multi_level_mod/zero_degenerate_fluxes`). The Coriolis term therefore does no work, to round-off.
 <a id="markdown-header-710-calculations-on-adapted-grid"></a>
 ### 7.10 Calculations on adapted grid
 
