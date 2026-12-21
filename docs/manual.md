@@ -102,6 +102,8 @@ Regrid ([Section 3.2](#markdown-header-32-checkpointing-and-restarting)). Result
 - The Domains are distributed over the tasks by the size of their stored data, not by their number of active nodes, at each checkpoint and each regrid.
 
 Free-surface solver ([Section 6.1](#markdown-header-61-barotropic-baroclinic-mode-splitting)). Its tolerances `fine_tol` and `coarse_tol` are run parameters (default 10<sup>-3</sup>, as before), and `drake` reads an optional input line `solver_tol`. Results are unchanged at the default.
+
+TKE closure ([Section 6.2](#markdown-header-62-vertical-turbulent-diffusion-model-and-surface-fluxes)): N<sup>2</sup> is computed from the total buoyancy. It used the perturbation alone, so in `drake`, whose stratification is held in the mean, the closure saw an almost unstratified ocean (N<sup>2</sup> of 10<sup>-9</sup>–10<sup>-8</sup> s<sup>-2</sup> where it is 10<sup>-5</sup>–10<sup>-4</sup>) and mixed through the pycnocline. `drake` with `tke_closure = .true.` changes: the turbulent layer is about 50 m deep instead of about 650–700 m and the kinetic energy is about 7% higher after 1.2 days (J6–J8, 60 layers); the degrees of freedom first fall by up to 25% and are back to their earlier number after 1.2 days. Runs without the TKE closure, and `climate`, are unchanged.
 ##### WAVETRISK 2.5
 The adaptive checkpoint implementation was significantly revised to improve scalability, robustness, and storage efficiency.
 
@@ -702,6 +704,7 @@ The parameter `level_fill` can be set `> min_level` to make active all `levels <
 <a id="markdown-header-62-vertical-turbulent-diffusion-model-and-surface-fluxes"></a>
 ### 6.2 Vertical turbulent diffusion model and surface fluxes    
 Eddy diffusion of buoyancy and eddy viscosity for velocity is implemented using a flux-based implicit time integration scheme in the module vert_diffusion_mod (option <code>vert_diffuse = .true.</code>).  Wind stress, bottom friction and buoyancy fluxes are included  via flux (Neumann) boundary conditions. A solar radiation model (as in NEMO) is activated by setting a non-zero value for the solar radiation flux Q_sr. Two options are available: <code>tke_closure = .true.</code> uses a turbulent kinetic energy (TKE) closure scheme, similar to that in NEMO ([NEMO book 2015](http:epic.awi.de/id/eprint/39698/1/NEMO_book_v6039.pdf)), <code>tke_closure = .false.</code> (the default) uses a simple depth-based eddy-viscosity. With the TKE closure, the turbulent kinetic energy moves with the adaptive grid and is remapped with the vertical layers.
+The squared buoyancy frequency N<sup>2</sup> of the TKE closure is computed from the total buoyancy, the mean `sol_mean` plus the perturbation `sol`; `drake` holds its initial stratification in `sol_mean`. The implicit diffusion of buoyancy acts on the perturbation only, so a stratification held in `sol_mean` is not diffused.
 
 <a id="markdown-header-63-penalization-of-solid-boundaries"></a>
 ### 6.3 Penalization of solid boundaries  
