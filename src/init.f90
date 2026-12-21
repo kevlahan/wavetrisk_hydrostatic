@@ -870,6 +870,11 @@ contains
 
     if (j >= PATCH_SIZE+1) then
        dom%len%elts(EDGE*id+RT+1) = dist (dom%node%elts(id+1), dom%node%elts(idE+1))
+
+       ! Outer edge of the merged triangle of a pentagon at IJPLUS: it joins (PATCH_SIZE,PATCH_SIZE+1) to
+       ! (PATCH_SIZE+1,PATCH_SIZE), and its velocity is stored here (post_step1 and post_vort sum the circulation with it)
+       if (i == PATCH_SIZE .and. is_penta (dom, p, IJPLUS-1)) &
+            dom%len%elts(EDGE*id+RT+1) = dist (dom%node%elts(id+1), dom%node%elts(idx (i+1, j-1, offs, dims)+1))
        return
     end if
 
