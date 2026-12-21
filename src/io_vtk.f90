@@ -11,7 +11,7 @@ module io_vtk_mod
 
   use arch_mod,           only : barrier, n_process, rank
   use comm_mpi_mod,       only : gather_int, gather_vec, sum_int, update_bdry
-  use domain_ops_mod,     only : apply_bdry,  apply_d, apply_no_bdry, apply_onescale_to_patch, apply_to_penta_d
+  use domain_ops_mod,     only : apply_bdry,  apply_d, apply_no_bdry_to_patch, apply_onescale_to_patch, apply_to_penta_d
   use diagnostics_mod,    only : cal_div, cal_surf_press, cal_vort, integrate_pressure_up, post_vort
   use integrate_mod,      only : active_level, pre_levelout, post_levelout, save_tri
   use ops_mod,            only : step1
@@ -398,7 +398,7 @@ contains
     integer(4),       intent(in) :: k
     character(len=3), intent(in) :: type
 
-    integer(4) :: i, r
+    integer(4) :: d, i, j, l, r
     integer(4) :: displs(n_process), ncell_glo(n_process)
     integer(4) :: ncoord_unique_glo(n_process), nvertex_unique_glo(n_process), ncell_vert_index_glo(n_process)
 
@@ -417,7 +417,14 @@ contains
        call apply_bdry (unique_tri_cells, k, 0, 0)
     case ("hex")
        nvert = 6
-       call apply_no_bdry (hex_cells, k)
+       ! Patch by patch: a pole is written by its owner only, not by all five Domains that hold it
+       do l = level_start, level_end
+          do d = 1, size(grid)
+             do j = 1, grid(d)%lev(l)%length
+                call apply_no_bdry_to_patch (hex_cells, grid(d), grid(d)%lev(l)%elts(j), k)
+             end do
+          end do
+       end do
     end select
 
     ncell = sum_int (ncell_loc)               ! number of active cells
