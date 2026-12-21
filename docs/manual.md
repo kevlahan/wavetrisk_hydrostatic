@@ -68,6 +68,22 @@ Split steps ([Section 7.13](#markdown-header-713-split-steps)). Results change f
 
 Flux-restriction support ([Section 7.10](#markdown-header-710-calculations-on-adapted-grid)). No computation that reaches the solution reads a `ZERO` node: the nodes whose trends the flux restriction reads, and the nodes and edges those trends read, are labelled `TRSK`. Results change from the first steps. With `mode_split` the free-surface step reads the restricted fluxes, so `drake`'s depth-mean velocity changes by about the adaptive error itself (TKE on or off); elsewhere the change is smaller than a round-off perturbation grows to. The error against a run that keeps every wavelet is unchanged.
 
+Time step and viscosity ([Section 7.14](#markdown-header-714-time-step), [Section 7.12](#markdown-header-712-horizontal-diffusion)).
+Results of `climate` and `drake` change; steps are longer:
+
+- New `dt_rule`: `"gershgorin"` (`climate`; `drake` without `mode_split`) bounds the step by each cell's Gershgorin
+  factor instead of its shortest edge, 1.53-1.55 times longer. `"baroclinic"` (`drake` with `mode_split`) follows the
+  first baroclinic mode, 1.84 times longer with `cfl_baroclinic = 0.4`. `"edge"` remains the default.
+- `C_visc` is the diffusion number of the step taken, and is not raised with the longer step.
+- New production values per type:
+  - `climate`: scalars 0.05 (unchanged), `S_DIVU` 0.30 → 0.25, `S_ROTU` 0.90 → 0.6;
+  - `drake`: scalars 0.3 → 0.552, `S_DIVU` 0.5 and `S_ROTU` 0.3 (unchanged).
+- Effect, per simulated day:
+  - `climate` costs about 1.4 times less;
+  - `drake` with `mode_split` costs 1.65 times less;
+  - against the one-level-finer truth, `climate` velocity errors are 25 % lower (potential temperature 15 % lower) than
+    with the earlier values at the new step, and `drake` velocity errors 14 % lower.
+
 Regrid ([Section 3.2](#markdown-header-32-checkpointing-and-restarting)). Results are unchanged; steps are faster:
 
 - The grid is rebuilt in memory during a run whenever the patches it stores have grown well beyond those the adapt needs, which frees the others. Until now they were freed only when a checkpoint was saved, and a step costs what the busiest task stores.
@@ -179,7 +195,8 @@ Consolidated common communication interfaces by reusing shared abstract interfac
 >[7.10 Calculations on adapted grid](#markdown-header-710-calculations-on-adapted-grid)     
 >[7.11 Diagnostic variables](#markdown-header-711-diagnostic-variables)  
 >[7.12 Horizontal diffusion](#markdown-header-712-horizontal-diffusion)  
->[7.13 Split steps](#markdown-header-713-split-steps)
+>[7.13 Split steps](#markdown-header-713-split-steps)  
+>[7.14 Time step](#markdown-header-714-time-step)
 
 [8. Paraview visualization](#markdown-header-8-paraview-visualization)     
 >[ 8.1 Selecting objects to display](#markdown-header-81-selecting-objects-to-display)  
@@ -508,7 +525,7 @@ An example matlab m-file `spherical_harmonic_analysis.m` is also provided for vi
  
 <a id="markdown-header-5-atmosphere-model-specifics"></a>
 ## 5. Atmosphere model specifics
-The default time integrator is `RK4` and the default safety factor is `cfl_safety = 0.9`. If `adapt_dt = .true.` the time step is determined based on the smallest value over the grid of `cfl_safety * dx / (1/A sum_e(F_e))` w `A` is the hexagon (or pentagon) cell area and `F_e = (|u| + c_s) l_e` is the flux through cell edges, u is the velocity and c_s is the local acoustic wave speed.
+The default time integrator is `RK4` and the default safety factor is `cfl_safety = 0.9`. If `adapt_dt = .true.` the time step is the smallest over the grid allowed by the rule `dt_rule` with the local acoustic wave speed ([Section 7.14](#markdown-header-714-time-step)); `climate` uses `"gershgorin"`.
 <a id="markdown-header-51-physics-models-for-the-atmosphere"></a>
 ### 5.1 Physics models for the atmosphere
 Physics submodels for the atmosphere (e.g. turbulent vertical diffusion of temperature and momentum, seasons, orbit, radiation, convection ) are defined in the directory `~/wavetrisk_hydrostatic/src/physics`.  The atmosphere physics model is turned by including the following line in the test case (see [Section 1.1](#markdown-header-11-climate)):
@@ -628,7 +645,7 @@ by calling the subroutine `cal_sso_param` included in the `sso_mod` module. This
 ## 6. Ocean model specifics
 <a id="markdown-header-61-barotropic-baroclinic-mode-splitting"></a>
 ### 6.1 Barotropic-baroclinic mode splitting 
-Incompressible (i.e. ocean) simulations can be run with 2D barotropic - 3D baroclinic mode splitting to avoid the stability constraint of the fast external mode with speed c = sqrt(g H). Setting <code>mode_split = .true.</code> (the default) chooses mode splitting, which integrates the barotropic component implicitly in time on the slow geostrophic time scale. The computation is stable with CFL_barotropic = sqrt(g H) dt/dx < = 30, and often at larger values. The method is similar to the "implicit free surface" option in MITgcm. Mode splitting applies only to incompressible equations: with <code>compressible = .true.</code>, `mode_split` is ignored.  
+Incompressible (i.e. ocean) simulations can be run with 2D barotropic - 3D baroclinic mode splitting to avoid the stability constraint of the fast external mode with speed c = sqrt(g H). Setting <code>mode_split = .true.</code> (the default) chooses mode splitting, which integrates the barotropic component implicitly in time on the slow geostrophic time scale. The computation is stable with CFL_barotropic = sqrt(g H) dt/dx < = 30, and often at larger values. With `mode_split` the time step follows the first baroclinic mode and advection (`dt_rule = "baroclinic"`, Section 7.14). The method is similar to the "implicit free surface" option in MITgcm. Mode splitting applies only to incompressible equations: with <code>compressible = .true.</code>, `mode_split` is ignored.  
 
 The splitting uses a semi-implicit theta-method for the barotropic mode, with parameters theta1 (for the external pressure gradient) and theta2 for the barotropic flow divergence.  Theta1 = theta2 = 1 gives a backwards Euler (fully implicit scheme), and theta1 > 0.5, theta2 > 0.5 to avoid the free surface standing wave instability.  The defaults are the NEMO values theta1 = theta2 = 0.55, which ensure stability while avoiding over-damping.
 
@@ -924,10 +941,83 @@ Laplace order
       2          bi-Laplacian hyperdiffusion (default for all variables)
 </code>
 </pre>
-The non-dimensional viscosity is specified based on the maximum level of resolution (i.e. finest grid) for each variable using `C_visc(S_MASS)`, `C_visc(S_TEMP)`, `C_visc(S_DIVU)`, `C_visc(S_ROTU)`.  
+**Viscosity.** The viscosity of each type is set by a diffusion number per step, `C_visc` (`nu_scale` in `utils_mod`):
 
-Note that for stability `C_visc(S_MASS,S_TEMP,S_DIVU) <= (1/9)`<sup>Laplace order</sup> and `C_visc(S_ROTU) <= (1/9/4)`<sup>Laplace order</sup>. 
-The default value is `C_visc = 1.5e-3` and `C_visc(S_DIVU) = (1/9)`<sup>Laplace order</sup> (maximum stable for hyperdiffusion) is recommended to guarantee stability when running the climate test cases with a large range of resolution levels.
+  nu = `C_visc` r<sub>dif</sub> / dt · (dx<sup>2</sup> / (8 ρ))<sup>L</sup> for scalars (`S_MASS`, `S_TEMP`) and for
+  the divergent part of velocity (`S_DIVU`),
+
+  nu = `C_visc` r<sub>dif</sub> / dt · (dx<sup>2</sup> / (24 ρ))<sup>L</sup> for the rotational part (`S_ROTU`),
+
+- L is the Laplace order.
+- dt is the step taken, so `C_visc` is the diffusion number of one step whatever the step rule (Section 7.14).
+- r<sub>dif</sub> is the real-axis stability limit of the Runge-Kutta scheme (2.77 for RK4, 2.51 for RK3).
+- dx = `dx_avg(max_level)` is the mean spacing of the finest level.
+- 8/dx<sup>2</sup> and 24/dx<sup>2</sup> are the regular-hexagon Gershgorin bounds of the node Laplacian (scalars;
+  grad div has the same nonzero spectrum) and of the edge rot-rot operator.
+- ρ is a fixed factor for the irregular grid: 1.10 for scalars and `S_DIVU`, 1.65 for `S_ROTU`.
+- nu is the same everywhere in a run. It depends on the finest level, the step and `C_visc`, not on the local cell.
+
+The scalars are the layer mass μ (`S_MASS`) and the mass-weighted potential temperature Θ = μθ (`S_TEMP`). Both are
+diffused with the same operator, and the production test cases give them the same `C_visc`. So D(μθ<sub>0</sub>) =
+θ<sub>0</sub> D(μ), and a uniform θ stays uniform. Different values for the two would generate spurious θ anomalies
+wherever μ varies.
+
+The factors are conservative. On the bisected grids, the Gershgorin bound of each cell's actual stencil (pentagons
+included) is at most 0.96 (node) and 0.99 (edge) of the bound nu assumes. The true largest eigenvalue is 0.71-0.76
+(node) and 0.64-0.68 (edge) of it. It rises slowly with the number of bisections above the coarsest level (from 0.71 at
+`min_level` to 0.76 four levels finer) and is uniform over the sphere: it is not larger near the pentagons or the edges
+of the icosahedron.
+
+**Stability.** For L = 2 the diffusion is stable while `C_visc` ≲ (r<sub>max</sub>/r<sub>dif</sub>) / ρ<sub>true</sub><sup>2</sup>,
+where ρ<sub>true</sub> is that ratio. This gives about 1.75-2.0 for scalars and `S_DIVU`, and 2.2-2.5 for `S_ROTU`. The
+limit is set on the finest level, the same everywhere on it. Instabilities above it appear first near the pentagons in
+`climate` and at the coast in `drake`.
+
+**Choice of `C_visc`.** The production values are the optimum between accuracy and robust stability:
+- the best accuracy against a run one level finer (the "truth", scored on `level_start`) at acceptable cost;
+- with a margin below the stability ceiling measured for each type, raising one type at a time.
+
+| test case (step) | type | `C_visc` | ceiling: largest stable / first unstable | margin |
+|---|---|---|---|---|
+| `climate` J5-J7 (RK4, `"gershgorin"`, 133 s) | scalars (μ and Θ) | 0.05 | 1.5 / 2.0 | 30 |
+| | `S_DIVU` | 0.25 | 1.75 / 2.0 | 7 |
+| | `S_ROTU` | 0.6 | 2.2 / 2.6 | 3.7 |
+| `drake` J6-J8 (RK3 `mode_split`, `"baroclinic"`, 267 s) | scalars (μ and Θ) | 0.552 | 1.6 / none found | > 2.9 |
+| | `S_DIVU` | 0.5 | 0.92 / 1.2 | 1.8 |
+| | `S_ROTU` | 0.3 | 1.3 / 1.6 | 4.3 |
+
+- The margin is the largest stable value over `C_visc`.
+- The `climate` ceilings are the same at J4-J6. From the eigenvalue growth with depth, they are about 10 % lower for
+  grids two levels deeper than J5-J7.
+- `drake`'s `S_DIVU` ceiling is below the eigenvalue estimate: the blow-up starts at the coast and takes about a day
+  at 1.2.
+- `drake` without `mode_split` uses the same values. Its ceilings have not been measured.
+
+How each value was chosen:
+- *`S_ROTU`* controls the grid-scale noise. On these grids the finest-level velocity wavelets are mostly rotational.
+  Lowering it improves accuracy against the truth until the finest-level energy starts to pile up. The value keeps a
+  margin near 4. In `climate`, 0.3 is 5 % more accurate in velocity at 5 % more dof and 2 % more cost.
+- *`S_DIVU`*: in `climate`, larger values make every field worse against the truth, and 0.1 lets the divergent
+  grid-scale wavelets grow and degrades surface pressure. `drake`'s value stays well below its slowly growing divu
+  instability.
+- *Scalars*: in `climate` the scalar value has no measurable effect on accuracy between 0.02 and 0.08. In `drake`,
+  lower values add grid-scale noise in potential temperature.
+
+With these values:
+- `climate` J5-J7: velocity error against the J5-J8 truth 2.4 × 10<sup>-2</sup>, potential temperature
+  1.8 × 10<sup>-2</sup> (8.7 h from day 30).
+- `drake` J6-J8: velocity 1.25 × 10<sup>-2</sup> against J6-J9 (day 32).
+
+Cost on one node of 64 tasks (legacy layout):
+- `climate` J5-J7 (160 Domains, 30 layers): about 1.2 s per step at 340 k degrees of freedom. Near that dof the cost per
+  step is 0.64 s + 1.65 × 10<sup>-6</sup> s × dof when a lower viscosity adds dof (finest level), and
+  0.96 s + 0.66 × 10<sup>-6</sup> s × dof when a lower tolerance does.
+- `drake` J6-J8 (640 Domains, 6 layers): about 0.44 s per step at 365 k dof; 0.134 s + 0.82 × 10<sup>-6</sup> s × dof for
+  tolerance-driven dof up to 630 k.
+- These are local linearisations for this layout. They do not hold for other level ranges, task counts or layer counts.
+
+`climate`'s pentagon reduction of `S_DIVU` (`C_visc(S_DIVU)` 0.05 within 1.5 `dx_avg(min_level)` of a pentagon) applies
+only with `Laplace_divu = 1`.
 
 <a id="markdown-header-713-split-steps"></a>
 ### 7.13 Split steps
@@ -1006,6 +1096,45 @@ The TKE closure's `tke` is restricted and transformed like `sol`. Its inverse tr
 After a split step test C is at round-off. After a Runge-Kutta stage or the free-surface update it is at round-off for velocity. μ and Θ change at transitions, by design, and also in a small neighbourhood of the 12 pentagons (up to about 10<sup>-5</sup> of the field).
 
 References: Dubos & Kevlahan 2013 (DK13), Aechtner, Kevlahan & Dubos 2015 (AKD15), Kevlahan & Dubos 2019 (KD19), and M. Aechtner, *Adaptive wavelet modelling of geophysical flows on the sphere*, PhD thesis, McMaster University, 2014.
+
+<a id="markdown-header-714-time-step"></a>
+### 7.14 Time step
+With `adapt_dt = .true.` the step is recomputed after every step and after every grid adaptation (`cal_min_dt` in
+`main_mod`, through `cpt_dt`): it is the smallest step allowed by any active node (mask ≥ `ADJZONE`) in any layer. A cell
+the adapt has just added counts from the next step on. With `adapt_dt = .false.` the step is `dt_init`.
+
+The rule is chosen by `dt_rule`. Notation: c is the wave speed of the layer (acoustic, sqrt(γ R<sub>d</sub> T), for
+compressible runs; `wave_speed` otherwise), |u<sub>e</sub>| the speed on the node's own three edges (RT, DG, UP; each
+edge is checked in the cell of the node that holds it), d<sub>e</sub> = `len` and l<sub>e</sub> = `pedlen` the edge
+length and the dual edge length, and A<sub>i</sub> the hexagon (pentagon) area:
+
+| `dt_rule` | step at node i | cap | used by |
+|---|---|---|---|
+| `"edge"` (default) | `cfl_safety` min<sub>e</sub> r<sub>adv</sub> d<sub>e</sub>/4 / (\|u<sub>e</sub>\| + c) | `dt_init` | |
+| `"gershgorin"` | `cfl_safety` r<sub>adv</sub> / ((max<sub>e</sub> \|u<sub>e</sub>\| + c) sqrt(G<sub>i</sub>)) | sqrt(2) `dt_init` | `climate`; `drake` without `mode_split` |
+| `"baroclinic"` | `cfl_baroclinic` r<sub>adv</sub> / ((max<sub>e</sub> \|u<sub>e</sub>\| + `c_baroclinic`) sqrt(G<sub>i</sub>)) | none | `drake` with `mode_split` |
+
+r<sub>adv</sub> is the real-axis stability limit of the Runge-Kutta scheme for advection.
+
+**The Gershgorin factor.** G<sub>i</sub> = (2/A<sub>i</sub>) Σ<sub>e</sub> l<sub>e</sub>/d<sub>e</sub>, summed over the
+cell's six edges (five at a pentagon), is the Gershgorin bound of the node Laplacian of that cell. It uses the cell's
+actual geometry, so it holds on pentagons and on the distorted cells of the bisected grid:
+- On a regular hexagon G = 8/d<sup>2</sup>, against the true largest eigenvalue 6/d<sup>2</sup>. The rule's step is
+  then sqrt(2) times the edge rule's.
+- On the adapted grids it is 1.53 times the edge rule's step in `climate` (J5-J7) and 1.55 times in `drake` (J6-J8).
+
+G<sub>i</sub> depends only on the grid, so it changes only where the adapt adds or removes cells. It is evaluated with
+the step, after every step and every adapt.
+
+**The baroclinic rule.** With `mode_split` the external mode is implicit (Section 6.1). The step is then limited by the
+first baroclinic mode and advection. `c_baroclinic` is the first baroclinic gravity-wave speed of the initial layers. The
+test case computes it in `initialize_dt_viscosity`; `drake` uses the eigenvalues of the hydrostatic Boussinesq layer
+matrix at a reference column (`layer_mode_speed`). Until it is set (the initial grid), the edge rule is used. The rule
+requires incompressible equations with `mode_split`. `drake` sets `cfl_baroclinic = 0.4`, which gives 1.84 times the
+edge rule's step at J6-J8 with or without the TKE closure.
+
+The step does not include the coupling between levels. In every configuration measured, the ratio of the rule's step to
+the edge rule's step is constant in time to 0.1-1 %.
 
 <a id="markdown-header-8-paraview-visualization"></a>
 ## 8. Paraview visualization
