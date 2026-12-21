@@ -580,7 +580,8 @@ contains
   
 
   subroutine post_step1 (dom, p, c, offs, dims, zlev)
-    ! Correct values for vorticity and qe at pentagon points
+    ! Correct values for vorticity and qe at pentagon points: the circulation, mass and Coriolis term of the merged triangle
+    ! (init_mod/merged_triangle), whose two halves both hold the values of the whole triangle
     
     implicit none
     
@@ -637,8 +638,8 @@ contains
             rho_dz(EAST)  * dom%areas%elts(idE+1)%part(4) + &
             rho_dz(0)     * dom%areas%elts(id+1)%part(6)
 
-       pv_W_LORT  = (dom%coriolis%elts(TRIAG*idW+LORT +1) + circ_W_LORT ) / pv_mass(1)
-       pv_SW_LORT = (dom%coriolis%elts(TRIAG*idSW+LORT+1) + circ_SW_LORT) / pv_mass(2)
+       pv_SW_LORT = (dom%coriolis%elts(TRIAG*idSW+LORT+1) + circ_SW_LORT) / pv_mass(1)
+       pv_W_LORT  = (dom%coriolis%elts(TRIAG*idW+LORT +1) + circ_W_LORT ) / pv_mass(2)
        pv_S_UPLT  = (dom%coriolis%elts(TRIAG*idS+UPLT +1) + circ_S_UPLT ) / pv_mass(3)
 
        pv_SW_UPLT = pv_SW_LORT
@@ -673,7 +674,7 @@ contains
 
        pv_mass(1) = &
             rho_dz(SOUTHWEST) * dom%areas%elts(idSW+1)%part(1) + &
-            rho_dz(SOUTH)     * dom%areas%elts(idS +1)%part(3) + &
+            rho_dz(EAST)      * dom%areas%elts(idE +1)%part(4) + &
             rho_dz(0)         * sum(dom%areas%elts(id+1)%part(5:6))
 
        pv_mass(2) = &
@@ -723,7 +724,7 @@ contains
        pv_mass(1) = &
             rho_dz(SOUTHWEST) * dom%areas%elts(idSW+1)%part(2) + &
             rho_dz(0)         * sum(dom%areas%elts(id+1)%part(3:4)) + &
-            rho_dz(WEST)      * dom%areas%elts(idW+1)%part(6)
+            rho_dz(NORTH)     * dom%areas%elts(idN+1)%part(5)
 
        pv_mass(2) = &
             rho_dz(0)         * dom%areas%elts(id  +1)%part(2) + &
