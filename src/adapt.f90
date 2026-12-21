@@ -458,15 +458,16 @@ contains
     implicit none
     type(Float_Field), intent(inout) :: dst
     type(Float_Field), intent(in)    :: src
-    integer :: d
+    integer :: d, n
 
     dst%pos           = src%pos
     dst%bdry_tag      = src%bdry_tag
     dst%bdry_uptodate = src%bdry_uptodate
     dst%bdry_epoch    = src%bdry_epoch
     do d = 1, size (src%data)
-       dst%data(d)%length  = src%data(d)%length
-       dst%data(d)%elts(:) = src%data(d)%elts(:)
+       n = src%data(d)%length ! the storage beyond it is spare (dyn_arrays grown_size) and is never read
+       dst%data(d)%length    = n
+       dst%data(d)%elts(1:n) = src%data(d)%elts(1:n)
     end do
   end subroutine copy_field
 

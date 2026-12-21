@@ -678,14 +678,14 @@ contains
 
   
   subroutine zero_float_0 (q)
-    ! Initializes a float field to zero
+    ! Initializes a float field to zero (its values, elts(1:length): the storage beyond them is spare and never read)
     implicit none
     type(Float_Field), intent(inout) :: q
 
     integer :: d
 
     do d = 1, size(grid)
-       q%data(d)%elts = 0.0_dp
+       q%data(d)%elts(1:q%data(d)%length) = 0.0_dp
     end do
   end subroutine zero_float_0
 
@@ -699,7 +699,7 @@ contains
 
     do j = 1, size(q,1)
        do d = 1, size(grid)
-          q(j)%data(d)%elts = 0.0_dp
+          q(j)%data(d)%elts(1:q(j)%data(d)%length) = 0.0_dp
        end do
     end do
   end subroutine zero_float_1
@@ -715,7 +715,7 @@ contains
     do j1 = 1, size(q,1)
        do j2 = 1, size(q,2)
           do d = 1, size(grid)
-             q(j1,j2)%data(d)%elts = 0.0_dp
+             q(j1,j2)%data(d)%elts(1:q(j1,j2)%data(d)%length) = 0.0_dp
           end do
        end do
     end do
