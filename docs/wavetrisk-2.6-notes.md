@@ -34,6 +34,7 @@ This update fixes faults that made results depend on the number of tasks, on sav
 | The multigrid V-cycle smooths each level against its own right-hand side. | `mode_split` runs, within the solver tolerance. |
 | `drake` runs with mode splitting again (`mode_split = .true.`, the default); `drake.f90` had set it to `.false.` by mistake. | `drake`. |
 | VTK output no longer changes the run. | `drake` with output. |
+| Hexagon VTK files hold each pole cell once per level (written by the pole's owner), not five times; the order of the cells changes. | Files written with `vtk_grid = "hex"`. The solution and the triangle files are unchanged. |
 | `drake` relaxes and `jet` nudges with the size of the step just taken, so a step with a save is the same as one without. | `drake` and `jet` runs that save. |
 | `jet` keeps its zonal-mean nudging across saves and restarts, and sets its land mask's parameters before building the mask. | `jet`. |
 | Simple Physics: vertical diffusion uses layer heights above the ground, not above sea level. | `climate` with topography. Unchanged without topography. |
