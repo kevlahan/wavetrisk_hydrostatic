@@ -1,7 +1,7 @@
 module lnorms_mod
 
   use kind_mod,   only : dp
-  use shared_mod, only : ADJZONE, EDGE, N_BDRY, lnorm, S_TEMP, S_MASS, S_VELO, scalars
+  use shared_mod, only : ADJZONE, EDGE, N_BDRY, RT, UP, lnorm, S_TEMP, S_MASS, S_VELO, scalars
   use domain_mod, only : Domain, sol, sol_mean, idx
  
   implicit none
@@ -116,7 +116,6 @@ contains
 
 
   function l1_velo_fun (dom, i, j, zlev, offs, dims) result(val)
-    use diagnostics_mod, only : u_mag
     implicit none
 
     type(Domain), intent(inout) :: dom
@@ -125,7 +124,7 @@ contains
     integer,      intent(in)    :: dims(2,N_BDRY+1)
     real(dp)                    :: val
 
-    val = u_mag (dom, i, j, zlev, offs, dims)
+    val = u_mag_active (dom, i, j, zlev, offs, dims)
   end function l1_velo_fun
   
   
@@ -166,7 +165,6 @@ contains
 
 
   function l2_velo_fun (dom, i, j, zlev, offs, dims) result(val)
-    use diagnostics_mod, only : u_mag
     implicit none
 
     type(Domain), intent(inout) :: dom
@@ -175,8 +173,43 @@ contains
     integer,      intent(in)    :: dims(2,N_BDRY+1)
     real(dp)                    :: val
 
-    val = u_mag (dom, i, j, zlev, offs, dims)**2
+    val = u_mag_active (dom, i, j, zlev, offs, dims)**2
   end function l2_velo_fun
+
+
+  function u_mag_active (dom, i, j, zlev, offs, dims) result(val)
+    ! Velocity magnitude at a node from its own three edges, as diagnostics_mod u_mag, but from the active edges only
+    ! (mask_e >= ADJZONE). An active node on the rim of the active zone can hold edges that lead to inactive nodes.
+    ! Nothing keeps the values there sound, and a wrong one would set the velocity threshold of the whole layer.
+    ! The mean over the active edges stands for the cell (0 if the node holds none). With three active edges the result
+    ! is u_mag's, bit for bit
+    implicit none
+
+    type(Domain), intent(inout) :: dom
+    integer,      intent(in)    :: i, j, zlev
+    integer,      intent(in)    :: offs(N_BDRY+1)
+    integer,      intent(in)    :: dims(2,N_BDRY+1)
+    real(dp)                    :: val
+
+    integer  :: id
+    logical  :: active(1:EDGE)
+    real(dp) :: prim_dual(1:EDGE), u(1:EDGE)
+
+    id = idx (i, j, offs, dims)
+
+    prim_dual = dom%len%elts(EDGE*id+RT+1:EDGE*id+UP+1) * dom%pedlen%elts(EDGE*id+RT+1:EDGE*id+UP+1)
+
+    ! A pentagon's zero-length edge has no weight and is left out as well
+    active = dom%mask_e%elts(EDGE*id+RT+1:EDGE*id+UP+1) >= ADJZONE .and. prim_dual > 0.0_dp
+
+    val = 0.0_dp
+    if (.not. any (active)) return
+
+    u = sol(S_VELO,zlev)%data(dom%id+1)%elts(EDGE*id+RT+1:EDGE*id+UP+1)
+
+    val = sqrt (sum (u**2 * prim_dual, mask=active) * (sum (prim_dual) / sum (prim_dual, mask=active)) &
+         * dom%areas%elts(id+1)%hex_inv)
+  end function u_mag_active
 
 
   subroutine linf_scalar (dom, i, j, zlev, offs, dims)
