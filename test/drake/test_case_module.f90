@@ -691,7 +691,7 @@ contains
        do q = 2, zlevels
           do p = 1, q-1
              a_pq = A(p,q)
-             if (a_pq == 0.0_dp) cycle
+             if (abs (a_pq) <= 0.0_dp) cycle
              tau = (A(q,q) - A(p,p)) / (2 * a_pq)
              t   = sign (1.0_dp, tau) / (abs (tau) + sqrt (1 + tau**2))
              cs  = 1 / sqrt (1 + t**2)
