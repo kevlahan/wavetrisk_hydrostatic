@@ -5,7 +5,8 @@ module multi_level_mod
   use shared_mod, only : bfly_no2, nghb_pt, hex_sides, hex_s_offs, N_VARIABLE, zlevels, N_BDRY,  N_CHDRN, &
        LORT, UPLT, TRIAG, &
        ADJZONE, EDGE, MM, MP, PM, PP, UMZ, UPZ, UZM, UZP, VMM, VMPP, VMP, VPM, VPMM, VPP, WMM, WMP, WPM, WPP, WMMM, WPPP, &
-       level_end, level_start, max_level, min_level, NONE,RT, DG, UP, z_null, RESTRCT, S_MASS, S_TEMP, S_VELO, S_DIVU, S_ROTU, &
+       IJPLUS, level_end, level_start, max_level, min_level, NONE,RT, DG, UP, z_null, RESTRCT, &
+       S_MASS, S_TEMP, S_VELO, S_DIVU, S_ROTU, &
        Laplace_divu, Laplace_rotu, Laplace_sclr, AT_EDGE, AT_NODE, scalars, eps, radius
 
   use comm_mpi_mod,    only : update_bdry, update_bdry__start, update_bdry__finish
@@ -219,9 +220,40 @@ contains
        end do
        if (Laplace_rotu == 2) call move_alloc (pub(n,k)%data, layer_rotu(k)%data)
     end do
+    call zero_degenerate_fluxes (l)
     layer_flux%bdry_uptodate = .false.
     layer_rotu%bdry_uptodate = .false.
   end subroutine publish_all_layers
+
+
+  subroutine zero_degenerate_fluxes (l)
+    ! No flux passes through a pentagon's edge of zero dual length. At a Domain corner IJPLUS that edge, DG of
+    ! (PATCH_SIZE,PATCH_SIZE), is a fed halo slot which receives the value of a real edge, so its flux is set to zero after
+    ! each flux exchange: Qperp reads it. At the other corners the slot is unfed and its flux is zero as computed.
+    integer, intent(in) :: l
+    integer :: d, k, v
+
+    do k = 1, zlevels
+       do v = scalars(1), scalars(2)
+          do d = 1, size(grid)
+             if (.not. grid(d)%penta(IJPLUS)) cycle
+             h_flux => layer_flux(v,k)%data(d)%elts
+             call apply_to_penta_d (zero_degenerate_flux, grid(d), l, z_null)
+             nullify (h_flux)
+          end do
+       end do
+    end do
+  end subroutine zero_degenerate_fluxes
+
+
+  subroutine zero_degenerate_flux (dom, p, c, offs, dims, zlev)
+    type(Domain), intent(inout) :: dom
+    integer,      intent(in)    :: p, c, zlev
+    integer,      intent(in)    :: offs(N_BDRY+1)
+    integer,      intent(in)    :: dims(2,N_BDRY+1)
+
+    if (c == IJPLUS) h_flux(EDGE*idx (PATCH_SIZE, PATCH_SIZE, offs, dims)+DG+1) = 0.0_dp
+  end subroutine zero_degenerate_flux
 
   subroutine free_layer_scratch
     ! Free the per-layer scratch of the batched RHS. Called at a restart so that the rebuilt grid
