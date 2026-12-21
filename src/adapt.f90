@@ -263,9 +263,6 @@ contains
     integer :: d, k, l, l_start, v
     logical :: root_details
 
-
-    call zero_float (wavelet)
-
     ! l_start0 = level_start-1 also computes the wavelets of level_start (relative to the level below)
     root_details = .false.
     if (present(l_start0)) then
@@ -292,7 +289,11 @@ contains
     call update_bdry (scaling, NONE, 904)
     if (root_details) call prepare_root_corner_velo (scaling(S_VELO,:))
 
+    ! One layer at a time from the zeros to the compression, so that a layer's wavelets stay in the cache throughout. Layers
+    ! are independent of each other
     do k = 1, size(scaling,2)
+       call zero_float (wavelet(:,k))
+
        if (root_details) then
           do d = 1, size(grid)
              do v = scalars(1), scalars(2)
@@ -325,8 +326,9 @@ contains
           end do
           wavelet(:,k)%bdry_uptodate = .false.
        end do
+
+       call compress_wavelets (wavelet(:,k:k))
     end do
-    call compress_wavelets (wavelet)
     if (present (inverse)) then
        if (.not. inverse) then
           call poison_zero (scaling) ! ZERO-node poison build only (zero_poison_mod)
@@ -545,8 +547,6 @@ contains
     
     integer :: d, k, l, l_start
 
-    call zero_float (wavelet)
-
     if (.not. present(l_start0)) then
        l_start = level_start
     else
@@ -555,7 +555,8 @@ contains
 
     call update_bdry (scaling, NONE, 906)
 
-    do k = 1, size (scaling)
+    do k = 1, size (scaling) ! one layer at a time (WT_after_step)
+       call zero_float (wavelet(k))
        do l = l_start, level_end-1
           do d = 1, size(grid)
              scalar => scaling(k)%data(d)%elts
@@ -565,8 +566,8 @@ contains
           end do
           wavelet(k)%bdry_uptodate = .false.
        end do
+       call compress_wavelets_scalar (wavelet(k))
     end do
-    call compress_wavelets_scalar (wavelet)
     if (present (inverse)) then
        if (.not. inverse) return
     end if
