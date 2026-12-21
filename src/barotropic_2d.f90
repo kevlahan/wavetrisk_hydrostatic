@@ -11,7 +11,7 @@ module barotropic_2d_mod
   use diagnostics_mod, only : cal_div
   use domain_ops_mod,  only : apply_interscale_to_patch3, compute_onescale, compute_onescale_to_patch
   use init_mod,        only : elliptic_solver
-  use multi_level_mod, only : cpt_or_restr_flux, MINUS_DIV, restrict_edge_field
+  use multi_level_mod, only : restrict_edge_field
   use ops_mod,         only : step1
   use utils_mod,       only : equals_float_field, interp, phi_node, porous_density
 
@@ -415,7 +415,13 @@ contains
   
 
   subroutine flux_divergence (q, div_flux)
-    ! Returns flux divergence of vertical integrated velocity in divF using solution q, stored in div_flux
+    ! Returns in div_flux the divergence (+ div, by cal_div) of the vertically integrated velocity flux of solution q.
+    !
+    ! Each level computes its own flux: it is not restricted from the finer level (cpt_or_restr_flux). The free surface
+    ! equation (Kevlahan & Lemarie 2022, eq. 18) is the velocity correction (eq. 17) inserted in the continuity equation, so
+    ! its source, which uses this divergence, and its operator (elliptic_lo) need the same coarse flux; the operator uses each
+    ! level's own. A restricted flux in the source alone makes the step unstable at small time steps or on many levels
+    ! (manual 7.13).
     
     implicit none
     
@@ -434,12 +440,6 @@ contains
           do j = 1, grid(d)%lev(l)%length
              call step1 (q=q, dom=grid(d), p=grid(d)%lev(l)%elts(j), itype=4)
           end do
-          if (l < level_end) then
-             ! div_flux is + div, but MINUS_DIV is passed: the solver uses each level's own coarse flux (elliptic_lo). With
-             ! PLUS_DIV the source changes by up to twice what the solver allows for (Kevlahan & Lemarie 2022, eqs 17-18),
-             ! and drake becomes unstable (manual 7.13).
-             call cpt_or_restr_flux (grid(d), l, div_flux%data(d)%elts, MINUS_DIV)
-          end if
           nullify (h_flux)
        end do
        horiz_flux(S_MASS)%bdry_uptodate = .false.
