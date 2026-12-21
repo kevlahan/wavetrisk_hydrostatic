@@ -747,9 +747,11 @@ contains
     dt_init = cfl_safety * r_adv * dx_avg(max_level)/4 / (u_0 + c_s)  ! precise CFL: 0.9 0.7 dx/U = 0.64 dx/U (207s cw for J6)
     dt = dt_init
 
-    C_visc(S_MASS:S_TEMP,:) = 0.05_dp
-    C_visc(S_DIVU,:)        = 0.30_dp
-    C_visc(S_ROTU,:)        = 0.90_dp
+    ! Diffusion number of one step per type (utils.f90, nu_scale; manual 7.12): accuracy against a run one level finer at
+    ! acceptable cost, with a margin below the measured stability ceiling (J5J7, dt_rule "gershgorin")
+    C_visc(S_MASS:S_TEMP,:) = 0.05_dp ! scalars mu and Theta together: a uniform theta stays uniform
+    C_visc(S_DIVU,:)        = 0.25_dp
+    C_visc(S_ROTU,:)        = 0.60_dp
   end subroutine initialize_dt_viscosity_case
   
 
