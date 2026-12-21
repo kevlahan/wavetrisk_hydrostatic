@@ -912,7 +912,7 @@ contains
              nullify (mass, mean_m, velo)
              if (l < level_end) then
                 dscalar => trend(S_MASS,k)%data(d)%elts
-                call cpt_or_restr_flux (grid(d), l)
+                call cpt_or_restr_flux (grid(d), l, 1.0_dp)
                 nullify (dscalar)
              end if
              nullify (h_flux)
@@ -939,7 +939,7 @@ contains
              end do
              if (l < level_end) then
                 dscalar => vel_vert(k)%data(d)%elts
-                call cpt_or_restr_flux (grid(d), l)
+                call cpt_or_restr_flux (grid(d), l, 1.0_dp)
                 nullify (dscalar)
              end if
              nullify (h_flux, scalar, velo)

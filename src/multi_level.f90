@@ -310,7 +310,7 @@ contains
           do v = scalars(1), scalars(2)
              dscalar => dq(v,k)%data(d)%elts
              h_flux  => horiz_flux(v)%data(d)%elts
-             call cpt_or_restr_flux (grid(d), l)  ! <= compute flux(l) using dscalar (l+1)
+             call cpt_or_restr_flux (grid(d), l, -1.0_dp) ! compute flux(l) using dscalar (l+1) = - div (h_flux)
              nullify (dscalar, h_flux)
           end do
        end if
@@ -422,7 +422,7 @@ contains
                 nullify (velo)
                 if (l < level_end) then
                    dscalar => layer_divu(k)%data(d)%elts
-                   call cpt_or_restr_flux (grid(d), l)
+                   call cpt_or_restr_flux (grid(d), l, 1.0_dp)
                    nullify (dscalar)
                 end if
                 nullify (h_flux)
@@ -465,7 +465,7 @@ contains
                    do v = scalars(1), scalars(2)
                       dscalar => layer_lap(v,k)%data(d)%elts
                       h_flux  => layer_flux(v,k)%data(d)%elts
-                      call cpt_or_restr_flux (grid(d), l)
+                      call cpt_or_restr_flux (grid(d), l, 1.0_dp)
                       nullify (dscalar, h_flux)
                    end do
                 end if
@@ -504,7 +504,7 @@ contains
                 if (l < level_end) then
                    dscalar => layer_lapdivu(k)%data(d)%elts
                    h_flux  => layer_flux(S_MASS,k)%data(d)%elts
-                   call cpt_or_restr_flux (grid(d), l)
+                   call cpt_or_restr_flux (grid(d), l, 1.0_dp)
                    nullify (dscalar, h_flux)
                 end if
              end do
@@ -789,26 +789,30 @@ contains
   end subroutine u_source_cpt_restr
 
   
-  subroutine cpt_or_restr_flux (dom, l)
-    ! Restrict flux if possible for dscalar = div(h_flux) computation
-    ! requires dscalar = div(h_flux) in addition to h_flux
+  subroutine cpt_or_restr_flux (dom, l, sgn)
+    ! Flux restriction R_F: sets h_flux at the edges of level l with mask >= RESTRCT from level l+1, so that the
+    ! divergence at level l is the scalar restriction R_p of the divergence at level l+1: div (R_F F) = R_p (div F).
+    ! Reads at level l+1 the flux h_flux and its divergence in dscalar, with either sign: dscalar = sgn * div (h_flux),
+    ! sgn = -1 for a tendency (scalar_trend), sgn = +1 for a divergence (cal_div). The wrong sign still conserves the
+    ! total, but the divergence at level l is then not the restriction of the finer one.
     
     implicit none
     
     type(Domain), intent(inout) :: dom
     integer,      intent(in)    :: l
+    real(dp),     intent(in)    :: sgn
 
     type(restriction_plan) :: one_pass
 
     if (allocated(rhs_plan)) then
        associate(plan => rhs_plan(dom%id+1,l))
          if (.not.allocated(plan%point)) call build_restriction_plan(dom, l, plan)
-         call apply_restriction_plan(dom, plan)
+         call apply_restriction_plan(dom, plan, sgn)
        end associate
     else
        ! Standalone callers have no enclosing fixed-grid lifetime.
        call build_restriction_plan(dom, l, one_pass)
-       call apply_restriction_plan(dom, one_pass)
+       call apply_restriction_plan(dom, one_pass, sgn)
     end if
   end subroutine cpt_or_restr_flux
 
@@ -895,9 +899,10 @@ contains
 
   end subroutine coarse_indices
 
-  subroutine apply_restriction_plan(dom, plan)
+  subroutine apply_restriction_plan(dom, plan, sgn)
     type(Domain), intent(in) :: dom
     type(restriction_plan), intent(in) :: plan
+    real(dp), intent(in) :: sgn ! dscalar = sgn * div (h_flux)
     integer :: n, e
     real(dp) :: sm_flux(4), p_flux, c_flux
 
@@ -906,8 +911,8 @@ contains
          sm_flux = interp_flux(dom, point)
          do e = RT, UP
             if (.not.point%active(e)) cycle
-            p_flux = part_coarse_flux(dom, point%edge(e))
-            c_flux = coarse_flux(dom, point%edge(e))
+            p_flux = part_coarse_flux(dom, point%edge(e), sgn)
+            c_flux = coarse_flux(dom, point%edge(e), sgn)
             h_flux(point%parent+e) = p_flux + c_flux + sm_flux(e+1) + sm_flux(e+2)
          end do
        end associate
@@ -937,9 +942,10 @@ contains
          dom%R_F_wgt%elts(point%north_west2+1)%enc) ! LORT W
   end function interp_flux
 
-  function part_coarse_flux(dom, edge) result(val)
+  function part_coarse_flux(dom, edge, sgn) result(val)
     type(Domain), intent(in) :: dom
     type(restriction_edge), intent(in) :: edge
+    real(dp), intent(in) :: sgn ! dscalar = sgn * div (h_flux)
     real(dp) :: val, area(2), ol_area(4)
 
     area         = dom%overl_areas%elts(edge%center+1)%a(1:2)
@@ -954,6 +960,7 @@ contains
     ol_area(2) = dom%overl_areas%elts(edge%stencil(MM+1)+1)%split(2)
     ol_area(3) = dom%overl_areas%elts(edge%stencil(MP+1)+1)%a(3) - dom%overl_areas%elts(edge%stencil(MP+1)+1)%split(1)
     ol_area(4) = dom%overl_areas%elts(edge%stencil(PM+1)+1)%a(4) - dom%overl_areas%elts(edge%stencil(PM+1)+1)%split(2)
+    ol_area = - sgn * ol_area ! the terms below need - div (h_flux)
 
     val = sum (h_flux(edge%stencil([UPZ,UMZ]+1)+1)*area) - sum (h_flux(edge%stencil([VMM,WMP]+1)+1))*area(2) &
          - sum (h_flux(edge%stencil([WPM,VPP]+1)+1))*area(1) &
@@ -961,9 +968,10 @@ contains
          - ol_area(1) * dscalar(edge%stencil(PP+1)+1) + ol_area(2) * dscalar(edge%stencil(MM+1)+1)
   end function part_coarse_flux
 
-  function coarse_flux(dom, edge) result(val)
+  function coarse_flux(dom, edge, sgn) result(val)
     type(Domain), intent(in) :: dom
     type(restriction_edge), intent(in) :: edge
+    real(dp), intent(in) :: sgn ! dscalar = sgn * div (h_flux)
     real(dp) :: val
 
     val = (dom%overl_areas%elts(edge%center+1)%a(1)*dom%overl_areas%elts(edge%center+1)%a(2)*dom%areas%elts(edge%center+1)%hex_inv &
@@ -980,6 +988,7 @@ contains
          * 0.5_dp * (dscalar(edge%pz+1) - dscalar(edge%mp2+1)) + &
          dom%overl_areas%elts(edge%mm+1)%a(3)*dom%overl_areas%elts(edge%mm+1)%a(4)*dom%areas%elts(edge%mm+1)%hex_inv &
          * 0.5_dp * (dscalar(edge%pz+1) - dscalar(edge%mm2+1))
+    val = - sgn * val ! the sum needs - div (h_flux)
   end function coarse_flux
 
   
@@ -1014,7 +1023,7 @@ contains
           nullify (velo)
           if (l < level_end) then
              dscalar => divu_f%data(d)%elts
-             call cpt_or_restr_flux (grid(d), l) ! restrict flux if possible
+             call cpt_or_restr_flux (grid(d), l, 1.0_dp) ! restrict flux if possible
              nullify (dscalar)
           end if
           nullify (h_flux)
