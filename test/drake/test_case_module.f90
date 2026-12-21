@@ -201,7 +201,8 @@ contains
        write (6,'(a,es11.4)') "density perturbation [kg/m^3]  = ", drho
        write (6,'(a,es11.4)') "Brunt-Vaisala freq      [1/s]  = ", bv
        write (6,'(a,es11.4)') "c0 wave speed           [m/s]  = ", wave_speed
-       write (6,'(a,es11.4)') "c1 wave speed           [m/s]  = ", c1
+       write (6,'(a,es11.4)') "c1 linear-stratification est.  = ", c1
+       if (zlevels >= 2) write (6,'(a,es11.4)') "c1 discrete layer mode  [m/s]  = ", layer_mode_speed (2)
        write (6,'(a,es11.4)') "max wind stress       [N/m^2]  = ", tau_0
        write (6,'(a,es11.4)') "bottom friction         [m/s]  = ", bottom_friction_case
        write (6,'(a,es11.4)') "bottom drag decay time    [d]  = ", abs(max_depth)/bottom_friction_case / DAY
@@ -299,8 +300,10 @@ contains
        
        write (6, '(3x, i3, 5x,3(es9.2,1x))') k, bv, c_k, c_k*dt_init/dx_avg(max_level)
     end do
-    write (6,'(/,a,es8.2)') "Maximum internal wave speed [m/s] = ", c1
-    write (6,'(a,es8.2)')   "Maximum baroclinic CFL number     = ", c1*dt_init/dx_avg(max_level)
+    write (6,'(/,a)') "(c1 above: local N at each interface times the full depth / pi, an upper estimate, not a mode speed)"
+    write (6,'(a,2(es10.4,1x))') "Discrete layer modes: external, first baroclinic speed [m/s] = ", &
+         layer_mode_speed (1), layer_mode_speed (2)
+    write (6,'(a,es8.2)')   "First baroclinic CFL number (dt_init) = ", layer_mode_speed (2)*dt_init/dx_avg(max_level)
     write (6,'(A)') &
          '*********************************************************************&
          &*************************************************************'
@@ -629,9 +632,90 @@ contains
     dt_init = cfl_safety * dx_avg(max_level) / (u_wbc + wave_speed)
     dt = dt_init
 
-    C_visc           = C_Drake
-    C_visc(S_DIVU,:) = 0.5_dp
+    ! Diffusion number of one step per type (utils.f90, nu_scale; manual 7.12): accuracy against a run one level finer at
+    ! acceptable cost, with a margin below the measured stability ceiling (J6J8, dt_rule "baroclinic"); the same values
+    ! without mode_split
+    C_visc(S_MASS:S_TEMP,:) = 0.552_dp ! scalars mu and Theta together: a uniform theta stays uniform
+    C_visc(S_DIVU,:)        = 0.5_dp
+    C_visc(S_ROTU,:)        = C_Drake
+
+    ! First baroclinic mode speed of the initial layers (dt_rule "baroclinic")
+    if (zlevels >= 2) then
+       c_baroclinic = layer_mode_speed (2)
+    else
+       c_baroclinic = 0.0_dp
+    end if
   end subroutine initialize_dt_viscosity_case
+
+  real(dp) function layer_mode_speed (m)
+    ! Speed of gravity mode m (1 external, 2 first baroclinic, ...) of the initial layers at the reference column (as
+    ! print_density): c^2 are the eigenvalues of G H, G_ij = g rho_upper(i,j)/ref_density, H = diag(dz) (hydrostatic Boussinesq
+    ! layers), computed from the symmetric H^1/2 G H^1/2 by cyclic Jacobi rotations
+    implicit none
+    integer, intent(in) :: m
+
+    integer                                :: i, j, p, q, sweep
+    real(dp)                               :: a_pq, cs, eta, off, sn, t, tau, z_s
+    real(dp), dimension(1:zlevels)         :: dz, ev, rho
+    real(dp), dimension(0:zlevels)         :: z
+    real(dp), dimension(1:zlevels,1:zlevels) :: A
+    type(Coord)                            :: x_i
+
+    eta = 0.0_dp
+    z_s = max_depth
+    x_i = sph2cart (0.0_dp, 0.0_dp)
+    if (sigma_z) then
+       z = z_coords_case (eta, z_s)
+    else
+       z = a_vert * eta + b_vert * z_s
+    end if
+    dz = z(1:zlevels) - z(0:zlevels-1)
+    do i = 1, zlevels
+       rho(i) = ref_density * (1.0_dp - buoyancy_init (x_i, interp (z(i-1), z(i))))
+    end do
+
+    do j = 1, zlevels
+       do i = 1, zlevels
+          A(i,j) = sqrt (dz(i) * dz(j)) * grav_accel * rho(max (i, j)) / ref_density ! layer zlevels is the top
+       end do
+    end do
+
+    do sweep = 1, 100
+       off = 0.0_dp
+       do q = 2, zlevels
+          do p = 1, q-1
+             off = off + A(p,q)**2
+          end do
+       end do
+       if (off <= 1e-30_dp * sum ([(A(i,i)**2, i = 1, zlevels)])) exit
+       do q = 2, zlevels
+          do p = 1, q-1
+             a_pq = A(p,q)
+             if (a_pq == 0.0_dp) cycle
+             tau = (A(q,q) - A(p,p)) / (2 * a_pq)
+             t   = sign (1.0_dp, tau) / (abs (tau) + sqrt (1 + tau**2))
+             cs  = 1 / sqrt (1 + t**2)
+             sn  = t * cs
+             do i = 1, zlevels ! A <- A J
+                a_pq   = A(i,p)
+                A(i,p) = cs * a_pq - sn * A(i,q)
+                A(i,q) = sn * a_pq + cs * A(i,q)
+             end do
+             do i = 1, zlevels ! A <- J^T A
+                a_pq   = A(p,i)
+                A(p,i) = cs * a_pq - sn * A(q,i)
+                A(q,i) = sn * a_pq + cs * A(q,i)
+             end do
+          end do
+       end do
+    end do
+
+    ev = [(A(i,i), i = 1, zlevels)]
+    do i = 1, m-1 ! drop the m-1 largest
+       ev(maxloc (ev, 1)) = -huge (1.0_dp)
+    end do
+    layer_mode_speed = sqrt (max (maxval (ev), 0.0_dp))
+  end function layer_mode_speed
 
   
   subroutine set_bathymetry (dom, i, j, zlev, offs, dims)

@@ -35,6 +35,14 @@ program Drake
      cfl_safety              = 0.8_dp                            
   end if
 
+  ! Time step rule (shared.f90, dt_rule)
+  if (mode_split) then
+     dt_rule                 = "baroclinic"  ! first baroclinic mode + advection: 1.84 times the edge rule's step (J6J8)
+     cfl_baroclinic          = 0.4_dp
+  else
+     dt_rule                 = "gershgorin"  ! 1.55 times the edge rule's step (J6J8; 1.41 on regular hexagons)
+  end if
+
   ! !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
   !    Earth parameters
   ! !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!

@@ -10,7 +10,7 @@ program climate
        Hdim, Ldim, Mudim, Pdim, Tdim, Tempdim, Thetadim, Udim, &
        adapt_dt, c_g, c_p, c_s, c_v, compressible, default_thresholds, gamma, grav_accel, &
        kappa, level_start, log_min_mass, max_depth, omega, p_0, physics_model, physics_type, R_d, radius, &
-       ref_density, ref_density_air, run_id, time, time_end, uniform, vtk_grid, wave_speed, zlevels
+       ref_density, ref_density_air, run_id, time, time_end, uniform, vtk_grid, wave_speed, zlevels, dt_rule
 
   use adapt_mod,           only : WT_after_step 
   use arch_mod,            only : finalize, init_arch_mod, rank
@@ -39,6 +39,7 @@ program climate
   !Laplace_divu = 1
   adapt_dt                 = .true.                          ! adapt time step
   if (physics_type == "Held_Suarez") adapt_dt = .false.
+  if (adapt_dt) dt_rule     = "gershgorin"                     ! time step rule (shared.f90): 1.53 times the edge rule's step (J5J7)
   compressible             = .true.                           ! compressible equations
   default_thresholds       = .false.                          ! thresholding type
   log_min_mass             = .true.                           ! compute minimum mass at each dt (for checking stability issues)
