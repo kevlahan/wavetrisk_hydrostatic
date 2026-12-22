@@ -26,7 +26,7 @@ module init_mod
 
   private
   public :: Areas, ccentre, ccentre_penta, check_grid, coriolis, cpt_areas, cpt_triarea, init_geometry, init_grid
-  public :: len, lengths, merged_triangle, midpt, pedlen
+  public :: lengths, merged_triangle, midpt
   public :: physics_scalar_flux, physics_velo_source, precompute_geometry, set_level, surf_geopot, u_source
   public :: fun1, fun2, fun5, coord_fun, int2_fun, noarg_sub, physics_fun, set_thresholds, solver, zcoords_fun
   public :: apply_initial_conditions, bottom_buoy_flux, bottom_friction, dump, elliptic_solver, initialize_a_b_vert
@@ -904,71 +904,6 @@ contains
     if (i == PATCH_SIZE .and. j == PATCH_SIZE .and. is_penta (dom, p, IJPLUS-1)) &
        dom%len%elts(EDGE*id+DG+1) = dist (dom%node%elts(idE+1), dom%node%elts(idN+1))
   end subroutine lengths
-  
-
-  subroutine len (dom, p, i, j, zlev, offs, dims)
-    implicit none
-    type(Domain)                   :: dom
-    integer                        :: p, i, j, zlev
-    integer, dimension(N_BDRY+1)   :: offs
-    integer, dimension(2,N_BDRY+1) :: dims
-    
-    integer :: id, idE, idN, idNE
-
-    if (i >= PATCH_SIZE+1 .and. j >= PATCH_SIZE+1) return
-
-    id = idx (i, j, offs, dims)
-    
-    idE  = idx (i+1, j,   offs, dims)
-    idNE = idx (i+1, j+1, offs, dims)
-    idN  = idx (i,   j+1, offs, dims)
-
-    if (j >= PATCH_SIZE+1) then
-       dom%len%elts(EDGE*id+RT+1) = dist (dom%node%elts(id+1), dom%node%elts(idE+1))
-       return
-    end if
-
-    if (i >= PATCH_SIZE+1) then
-       dom%len%elts(EDGE*id+UP+1) = dist (dom%node%elts(id+1), dom%node%elts(idN+1))
-       return
-    end if
-   
-    dom%len%elts(EDGE*id+RT+1) = dist (dom%node%elts(id  +1), dom%node%elts(idE+1))
-    dom%len%elts(EDGE*id+DG+1) = dist (dom%node%elts(idNE+1), dom%node%elts(id +1))
-    dom%len%elts(EDGE*id+UP+1) = dist (dom%node%elts(id  +1), dom%node%elts(idN+1))
-
-    if (i == -1 .and. j == -1 .and. is_penta (dom, p, IJMINUS-1)) &
-         dom%len%elts(EDGE*id+1) = dist (dom%node%elts(idE+1), dom%node%elts(idN+1))
-
-    if (i == PATCH_SIZE .and. j == PATCH_SIZE .and. is_penta (dom, p, IJPLUS-1)) &
-         dom%len%elts(EDGE*id+DG+1) = dist (dom%node%elts(idE+1), dom%node%elts(idN+1))
-  end subroutine len
-  
-
-  subroutine pedlen (dom, p, i, j, zlev, offs, dims)
-    
-    implicit none
-    
-    type(Domain), intent(inout) :: dom
-    integer,      intent(in)    :: p, i, j, zlev
-    integer,      intent(in)    :: offs(N_BDRY+1)
-    integer,      intent(in)    :: dims(2,N_BDRY+1)
-
-    integer :: id, idS, idW
-
-    if (i >= PATCH_SIZE+1 .or. j >= PATCH_SIZE+1) return
-
-    id = idx (i, j, offs, dims)
-
-    idS  = idx (i,   j-1, offs, dims)
-    idW  = idx (i-1, j,   offs, dims)
-
-    dom%pedlen%elts(EDGE*id+RT+1) = dist (dom%ccentre%elts(TRIAG*idS+UPLT+1), dom%ccentre%elts(TRIAG*id +LORT+1))
-    dom%pedlen%elts(EDGE*id+DG+1) = dist (dom%ccentre%elts(TRIAG*id +UPLT+1), dom%ccentre%elts(TRIAG*id +LORT+1))
-    dom%pedlen%elts(EDGE*id+UP+1) = dist (dom%ccentre%elts(TRIAG*id +UPLT+1), dom%ccentre%elts(TRIAG*idW+LORT+1))
-
-    if (i == -1 .and. j == -1 .and. is_penta (dom, p, IJMINUS-1)) dom%pedlen%elts(EDGE*id+DG+1) = 0.0_dp
-  end subroutine pedlen
   
 
   subroutine cpt_triarea (dom, i, j, zlev, offs, dims)
