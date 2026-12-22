@@ -3,11 +3,14 @@ module sso_mod
 
   use kind_mod,   only : dp
   use shared_mod, only : Coord, EDGE, MATH_PI, N_BDRY, S_GAMMA, S_MU, S_SIGMA, S_THETA, S_MASS, S_TEMP, S_VELO, RT, DG, UP, &
-       gamma, radius, topo_max_level, zlevels
+       gamma, radius, topo_file, topo_max_level, zlevels
+
+  use arch_mod,        only : abort_run, glo_id, rank
 
   use diagnostics_mod, only : density_i, N_i
   use domain_mod,      only : Domain, grid, sol, sol_mean, sso_param, topography, topography_data, id_edge, idx
   use geom_mod,        only : cart2sph, direction, dist, inner
+  use patch_mod,       only : PATCH_SIZE
   use utils_mod,       only : dz_i, interp, uvw2zonal_merid
 
   use coord_arithmetic_mod
@@ -217,6 +220,9 @@ contains
   subroutine cal_sso_param (dom, i, j, zlev, offs, dims)
     ! mu (standard deviation) of Subgrid Scale Orography (SSO) compared to Grid Scale Orography (GSO)
     ! Use area-weighted integral including approximate overlapping coarse-fine hexagonal cells for levels < max_level-1
+    ! Stops if the disk of a node of the patch itself (not a halo copy) holds no finest-level topography node: the
+    ! parameters would be 0/0 = NaN and the drag silently zero. This happens when the topography file was made for
+    ! another grid (assign_NCAR_topo stops for that first) or when a node's edge length is not set
 
     implicit none
 
@@ -265,6 +271,13 @@ contains
           total_area = total_area + topo_Area_min
        end if
     end do
+
+    if (total_area == 0.0_dp .and. iand (ior (i, j), -PATCH_SIZE) == 0) then ! empty disk at a node of the patch itself
+       write (0,'(/,3a,i2,a,i6,a,es10.3,a,/)') "ERROR: SSO parameters: topography file ", trim (topo_file), &
+            " has no finest-level node within the cell radius of a node at level ", dom%level%elts(id+1), " of domain ", &
+            glo_id(rank+1,d)+1, " (radius ", dx, " m) ... aborting"
+       call abort_run
+    end if
 
     hx_sq = hx_sq * topo_Area_min / total_area
     hy_sq = hy_sq * topo_Area_min / total_area
