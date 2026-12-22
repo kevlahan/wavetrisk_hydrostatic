@@ -193,6 +193,10 @@ module comm_mpi_mod
   type :: Boundary_Group
      integer :: peer, domain
      type(Int_Array) :: slots(AT_NODE:AT_EDGE)
+     ! The slots as storage indices from 1 (abs (slot) + 1), and, for a received edge list, whether the value arrives with
+     ! the opposite sign (slot < 0): the copy loops of prepare/install_cached_boundary then need no index arithmetic or test
+     type(Int_Array) :: idx(AT_NODE:AT_EDGE)
+     logical, allocatable :: neg(:)
   end type Boundary_Group
 
   ! Storage runs (indices from 1) of one Domain and position, from ibeg to iend, without the halo slots that
@@ -566,6 +570,11 @@ contains
              used = used+1
              work(used)%peer = peer
              work(used)%domain = local
+             do kind = AT_NODE, AT_EDGE
+                work(used)%idx(kind)%length = work(used)%slots(kind)%length
+                work(used)%idx(kind)%elts   = abs(work(used)%slots(kind)%elts(:work(used)%slots(kind)%length)) + 1
+             end do
+             if (.not. outgoing) work(used)%neg = work(used)%slots(AT_EDGE)%elts(:work(used)%slots(AT_EDGE)%length) < 0
              counts(:,peer) = counts(:,peer) + work(used)%slots%length
        end do
        end associate
@@ -671,24 +680,37 @@ contains
   end subroutine copy_local_cached
 
   subroutine prepare_cached_boundary(fields, plan)
+    ! Packs the send buffer: for each outgoing group (Domain pair) in the plan's order, the group's slots of each field in
+    ! turn. The buffer is filled field by field (each field's slots of all groups while the field is in cache), at the
+    ! same places as group by group; the lengths and offsets are those of every rank (zero for a rank that is no peer).
     type(Boundary_Field), intent(in) :: fields(:)
     type(Boundary_Plan), intent(in) :: plan
 
-    integer :: counts(AT_NODE:AT_EDGE), kind, peer, group, f, d, i, n
+    integer :: counts(AT_NODE:AT_EDGE), kind, peer, group, f, n, i, m
+    integer :: before(AT_NODE:AT_EDGE,size(fields)), base(size(plan%outgoing)+1)
 
     counts = 0
     do f = 1, size(fields)
        kind = fields(f)%field%pos
+       before(:,f) = counts ! fields of each kind before field f
        counts(kind) = counts(kind)+1
     end do
 
+    send_lengths = 0
+    recv_lengths = 0
+    do i = 1, size(plan%send_peers)
+       peer = plan%send_peers(i)
+       send_lengths(peer) = counts(AT_NODE)*plan%outgoing_count(AT_NODE,peer) + counts(AT_EDGE)*plan%outgoing_count(AT_EDGE,peer)
+    end do
+    do i = 1, size(plan%recv_peers)
+       peer = plan%recv_peers(i)
+       recv_lengths(peer) = counts(AT_NODE)*plan%incoming_count(AT_NODE,peer) + counts(AT_EDGE)*plan%incoming_count(AT_EDGE,peer)
+    end do
     send_buf%length = 0
     recv_buf%length = 0
     do peer = 1, n_process
        send_offsets(peer) = send_buf%length
        recv_offsets(peer) = recv_buf%length
-       send_lengths(peer) = sum(counts*plan%outgoing_count(:,peer))
-       recv_lengths(peer) = sum(counts*plan%incoming_count(:,peer))
        send_buf%length = send_buf%length + send_lengths(peer)
        recv_buf%length = recv_buf%length + recv_lengths(peer)
     end do
@@ -697,50 +719,97 @@ contains
     end if
     if (.not. allocated(send_buf%elts)) allocate(send_buf%elts(send_buf%length))
 
-    n = 0
+    ! base(group): place before the group's block (its slots of all fields, field by field)
+    base(1) = 0
     do group = 1, size(plan%outgoing)
-       d = plan%outgoing(group)%domain
-       do f = 1, size(fields)
-          kind = fields(f)%field%pos
-          if (plan%outgoing(group)%slots(kind)%length == 0) cycle
-          associate(slots => plan%outgoing(group)%slots(kind), data => fields(f)%field%data(d)%elts)
-            do i = 1, slots%length
-               n = n+1
-               send_buf%elts(n) = data(slots%elts(i)+1)
-            end do
-          end associate
+       base(group+1) = base(group) + sum(counts*plan%outgoing(group)%slots%length)
+    end do
+    do f = 1, size(fields)
+       kind = fields(f)%field%pos
+       do group = 1, size(plan%outgoing)
+          m = plan%outgoing(group)%slots(kind)%length
+          if (m == 0) cycle
+          n = base(group) + sum(before(:,f)*plan%outgoing(group)%slots%length)
+          call gather_slots(fields(f)%field%data(plan%outgoing(group)%domain)%elts, plan%outgoing(group)%idx(kind)%elts, &
+                            send_buf%elts(n+1:n+m), m)
        end do
     end do
-    if (n /= send_buf%length) error stop 'cached boundary send count mismatch'
+    if (base(size(plan%outgoing)+1) /= send_buf%length) error stop 'cached boundary send count mismatch'
   end subroutine prepare_cached_boundary
 
   subroutine install_cached_boundary(fields, plan)
+    ! Unpacks the receive buffer (laid out as prepare_cached_boundary lays out the send buffer), field by field: within a
+    ! field the groups, and the slots of a group, are written in the plan's order, so a slot written twice keeps the last value
     type(Boundary_Field), intent(in) :: fields(:)
     type(Boundary_Plan), intent(in) :: plan
 
-    integer :: group, f, d, kind, i, id, n
+    integer :: counts(AT_NODE:AT_EDGE), group, f, kind, n, m
+    integer :: before(AT_NODE:AT_EDGE,size(fields)), base(size(plan%incoming)+1)
 
-    n = 0
+    counts = 0
+    do f = 1, size(fields)
+       kind = fields(f)%field%pos
+       before(:,f) = counts
+       counts(kind) = counts(kind)+1
+    end do
+    base(1) = 0
     do group = 1, size(plan%incoming)
-       d = plan%incoming(group)%domain
-       do f = 1, size(fields)
-          kind = fields(f)%field%pos
-          if (plan%incoming(group)%slots(kind)%length == 0) cycle
-          associate(slots => plan%incoming(group)%slots(kind), data => fields(f)%field%data(d)%elts)
-            do i = 1, slots%length
-               id = slots%elts(i)
-               n = n+1
-               if (id < 0 .and. kind == AT_EDGE) then
-                  data(abs(id)+1) = -recv_buf%elts(n)
-               else
-                  data(abs(id)+1) = recv_buf%elts(n)
-               end if
-            end do
+       base(group+1) = base(group) + sum(counts*plan%incoming(group)%slots%length)
+    end do
+    do f = 1, size(fields)
+       kind = fields(f)%field%pos
+       do group = 1, size(plan%incoming)
+          m = plan%incoming(group)%slots(kind)%length
+          if (m == 0) cycle
+          n = base(group) + sum(before(:,f)*plan%incoming(group)%slots%length)
+          associate(g => plan%incoming(group))
+            if (kind == AT_EDGE) then
+               call scatter_slots_signed(fields(f)%field%data(g%domain)%elts, g%idx(kind)%elts, g%neg, recv_buf%elts(n+1:n+m), m)
+            else
+               call scatter_slots(fields(f)%field%data(g%domain)%elts, g%idx(kind)%elts, recv_buf%elts(n+1:n+m), m)
+            end if
           end associate
        end do
     end do
-    if (n /= recv_buf%length) error stop 'cached boundary receive count mismatch'
+    if (base(size(plan%incoming)+1) /= recv_buf%length) error stop 'cached boundary receive count mismatch'
   end subroutine install_cached_boundary
+
+  subroutine gather_slots(data, idx, buf, m)
+    ! buf(i) = data(idx(i)): explicit shapes, so the loop is a plain gather
+    integer,  intent(in)  :: m, idx(m)
+    real(dp), intent(in)  :: data(*)
+    real(dp), intent(out) :: buf(m)
+    integer :: i
+
+    do i = 1, m
+       buf(i) = data(idx(i))
+    end do
+  end subroutine gather_slots
+
+  subroutine scatter_slots(data, idx, buf, m)
+    ! data(idx(i)) = buf(i), in order of i
+    integer,  intent(in)    :: m, idx(m)
+    real(dp), intent(inout) :: data(*)
+    real(dp), intent(in)    :: buf(m)
+    integer :: i
+
+    do i = 1, m
+       data(idx(i)) = buf(i)
+    end do
+  end subroutine scatter_slots
+
+  subroutine scatter_slots_signed(data, idx, neg, buf, m)
+    ! data(idx(i)) = -buf(i) where neg(i), else buf(i), in order of i (the sign is flipped exactly, as before)
+    integer,  intent(in)    :: m, idx(m)
+    logical,  intent(in)    :: neg(m)
+    real(dp), intent(inout) :: data(*)
+    real(dp), intent(in)    :: buf(m)
+    integer :: i
+
+    do i = 1, m
+       data(idx(i)) = merge(-buf(i), buf(i), neg(i))
+    end do
+  end subroutine scatter_slots_signed
 
   subroutine post_boundary_exchange(tag, plan)
     ! Size the receive buffer and post all receives, then all sends, in ascending rank order
