@@ -331,6 +331,9 @@ contains
 
   
   subroutine cal_div_topo (dom, i, j, zlev, offs, dims)
+    ! Divergence of the smoothing fluxes nu dt grad(topography), times the area's inverse. The coefficient nu dt of each
+    ! edge depends only on the edge (its two nodes), so both cells see the same flux and the smoothing keeps the area
+    ! integral of the topography
     implicit none
     
     type(Domain), intent(inout) :: dom
@@ -372,7 +375,8 @@ contains
 
       rx_0 = abs (p1 - p2) / (p1 + p2) ! rx_0 at edge
 
-      Area = 1d0 / dom%areas%elts(id+1)%hex_inv
+      ! mean area of the edge's two cells: the same coefficient on both sides of the edge (conservative)
+      Area = (1d0 / dom%areas%elts(id1+1)%hex_inv + 1d0 / dom%areas%elts(id2+1)%hex_inv) / 2
 
       s = r_max/10d0
       fac = ( 2d0 + tanh((rx_0-r_max/2d0)/s) - tanh( - (rx_0-r_max/2d0)/s) ) / 4d0 
