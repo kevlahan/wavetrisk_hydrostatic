@@ -25,7 +25,7 @@ module utils_mod
   public :: z_i, zl_i, zl_e, dz_i, dz_e, dz_SW_e, dz_l
   public :: porous_density, porous_density_edge, phi_node, phi_edge
   public :: pressure_i, dA_i, interp, interp_e, interp_latlon_UVW, latlon2uvw
-  public :: interp_UVW_latlon, uvw2zonal_merid, uvw2zonal_merid_col, vort_triag_to_hex
+  public :: interp_UVW_latlon, uvw2zonal_merid, vort_triag_to_hex
   public :: hex_pedlen, hex_len, hex_dx, hex_perim, hex2tri, hex2tri2, tri_perim
   public :: equals_float_field, nu_scale, smoothing_rbf, wrapij, radial_basis_fun
   public :: cal_rx0_max, cal_rx1_max
@@ -591,68 +591,6 @@ contains
     val(1) = inner (vel, e_zonal)
     val(2) = inner (vel, e_merid)
   end function uvw2zonal_merid
-
-
-  function uvw2zonal_merid_col (dom, i, j, offs, dims) result(val)
-    ! uvw2zonal_merid for every layer 1..zlevels of node (i,j): the hexagon centroid, the edge midpoints relative to it
-    ! and the zonal and meridional directions depend only on the node, so they are computed once for the column. The
-    ! arithmetic of each layer is that of uvw2zonal_merid, in the same order: the results are the same bits
-    implicit none
-
-    type(Domain), intent(inout) :: dom
-    integer,      intent(in)    :: i, j
-    integer,      intent(in)    :: offs(N_BDRY+1)
-    integer,      intent(in)    :: dims(2,N_BDRY+1)
-    real(dp)                    :: val(2,zlevels)
-
-    integer     :: d, id, idS, idSW, idW, k
-    real(dp)    :: lon, lat, u_dual_RT, u_dual_UP, u_dual_DG, u_dual_RT_W, u_dual_UP_S, u_dual_DG_SW
-    type(Coord) :: cent, e_zonal, e_merid, vel
-    type(Coord) :: r_RT, r_DG, r_UP, r_RT_W, r_DG_SW, r_UP_S
-
-    d = dom%id + 1
-
-    id   = idx (i,   j,   offs, dims)
-    idW  = idx (i-1, j,   offs, dims)
-    idSW = idx (i-1, j-1, offs, dims)
-    idS  = idx (i,   j-1, offs, dims)
-
-    cent = centroid (                                                                 &
-         [ dom%ccentre%elts(TRIAG*id+LORT+1),   dom%ccentre%elts(TRIAG*id+UPLT+1),   &
-            dom%ccentre%elts(TRIAG*idW+LORT+1),  dom%ccentre%elts(TRIAG*idSW+UPLT+1), &
-            dom%ccentre%elts(TRIAG*idSW+LORT+1), dom%ccentre%elts(TRIAG*idS+UPLT+1) ], 6)
-
-    r_RT    = dom%midpt%elts(EDGE*id+RT+1)   - cent
-    r_DG    = dom%midpt%elts(EDGE*id+DG+1)   - cent
-    r_UP    = dom%midpt%elts(EDGE*id+UP+1)   - cent
-    r_RT_W  = dom%midpt%elts(EDGE*idW+RT+1)  - cent
-    r_DG_SW = dom%midpt%elts(EDGE*idSW+DG+1) - cent
-    r_UP_S  = dom%midpt%elts(EDGE*idS+UP+1)  - cent
-
-    call cart2sph (dom%node%elts(id+1), lon, lat)
-    e_zonal = Coord (-sin(lon),           cos(lon),               0.0_dp)
-    e_merid = Coord (-cos(lon)*sin(lat), -sin(lon)*sin(lat), cos(lat))
-
-    do k = 1, zlevels
-       u_dual_RT    =  sol(S_VELO,k)%data(d)%elts(EDGE*id+RT+1)   * dom%pedlen%elts(EDGE*id+RT+1)
-       u_dual_DG    = -sol(S_VELO,k)%data(d)%elts(EDGE*id+DG+1)   * dom%pedlen%elts(EDGE*id+DG+1)
-       u_dual_UP    =  sol(S_VELO,k)%data(d)%elts(EDGE*id+UP+1)   * dom%pedlen%elts(EDGE*id+UP+1)
-       u_dual_RT_W  = -sol(S_VELO,k)%data(d)%elts(EDGE*idW+RT+1)  * dom%pedlen%elts(EDGE*idW+RT+1)
-       u_dual_DG_SW =  sol(S_VELO,k)%data(d)%elts(EDGE*idSW+DG+1) * dom%pedlen%elts(EDGE*idSW+DG+1)
-       u_dual_UP_S  = -sol(S_VELO,k)%data(d)%elts(EDGE*idS+UP+1)  * dom%pedlen%elts(EDGE*idS+UP+1)
-
-       vel = dom%areas%elts(id+1)%hex_inv * ( &
-            u_dual_RT    * r_RT    + &
-            u_dual_DG    * r_DG    + &
-            u_dual_UP    * r_UP    + &
-            u_dual_RT_W  * r_RT_W  + &
-            u_dual_DG_SW * r_DG_SW + &
-            u_dual_UP_S  * r_UP_S)
-
-       val(1,k) = inner (vel, e_zonal)
-       val(2,k) = inner (vel, e_merid)
-    end do
-  end function uvw2zonal_merid_col
 
   
   subroutine vort_triag_to_hex (dom, i, j, zlev, offs, dims)
