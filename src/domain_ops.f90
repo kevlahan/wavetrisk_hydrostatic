@@ -256,8 +256,8 @@ contains
 
 
   subroutine apply_no_bdry(routine, zlev)
-    ! Apply routine at all levels, including poles but excluding
-    ! boundary cells.
+    ! Apply routine at all levels, excluding boundary cells, and at each pole in the Domain that owns it only
+    ! (HALO RULES, rule 7): over all Domains every node is visited once, so counts and sums over these nodes are exact.
     implicit none
 
     procedure(sub4)     :: routine
@@ -267,7 +267,7 @@ contains
 
     do l = level_start, level_end
        call apply_onescale(routine, l, zlev, 0, 0)
-       call apply_to_pole2(routine, l, zlev)
+       call apply_to_pole2(routine, l, zlev, .false.)
     end do
   end subroutine apply_no_bdry
 
@@ -911,11 +911,14 @@ contains
   end subroutine apply_to_pole_patch
 
   
-  subroutine apply_to_pole2 (routine, l, zlev)
+  subroutine apply_to_pole2 (routine, l, zlev, to_all)
+    ! Apply routine at the pole slots of level l (all levels if l = NONE). to_all: in all five Domains that hold a pole
+    ! slot (the four copies write halo values); otherwise in the pole's owner only (pole_master), as sums need
     implicit none
 
     procedure(sub4)     :: routine
     integer, intent(in) :: l, zlev
+    logical, intent(in) :: to_all
 
     integer :: c, d, l_cur, p, p_par
     integer :: offs(N_BDRY+1)
@@ -925,6 +928,7 @@ contains
        do c = SOUTHEAST, NORTHWEST, 2
           if (.not. grid(d)%penta(c)) cycle
           if (grid(d)%neigh(c) /= POLE) cycle
+          if (.not. to_all .and. .not. grid(d)%pole_master(c/2-2)) cycle ! a copy
 
           p = 1
 
