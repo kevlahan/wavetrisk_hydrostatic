@@ -5,11 +5,12 @@ module NCAR_topo_mod
   use kind_mod,   only : dp
   use shared_mod, only : N_BDRY, N_GLO_DOMAIN, NONE, max_level, min_level, topo_file, topo_min_level, topo_max_level, z_null
 
-  use arch_mod,       only : barrier, glo_id, n_process, rank
+  use arch_mod,       only : abort_run, barrier, glo_id, n_process, rank
   use comm_mpi_mod,   only : update_bdry
   use domain_mod,     only : Domain, grid, exner_fun, idx, topography, topography_data, mass, scalar, velo1, velo2
   use domain_ops_mod, only : apply_onescale_to_patch
   use geom_mod,       only : dist
+  use patch_mod,      only : PATCH_SIZE
   
   implicit none
 
@@ -18,6 +19,11 @@ module NCAR_topo_mod
 
 
   integer, allocatable :: topo_count(:,:)
+
+  ! Largest distance [m] between a grid node and the nearest node of the topography file at its level. A file made for the
+  ! current grid has the grid's own node positions (to round-off, about 1e-8 m), so a larger distance means the file was
+  ! made for another grid (e.g. before the grid changed in June 2025) and its data would be assigned to the wrong places
+  real(dp), parameter :: topo_dist_max = 1.0_dp
 
   
 contains
@@ -183,7 +189,9 @@ contains
 
   subroutine assign_NCAR_topo (dom, i, j, zlev, offs, dims)
     ! Assign topography data to topography structure for simulation
-    ! Sets topography height and surface pressure
+    ! Sets topography height and surface pressure from the nearest node of the topography file at the node's level.
+    ! Stops if a node of the patch itself (not a halo copy, which the file of this domain need not hold) is farther than
+    ! topo_dist_max from that nearest node: the file does not belong to this grid
 
     implicit none
 
@@ -204,7 +212,22 @@ contains
     do ii = 1, n_topo
        distance(ii) = dist (dom%node%elts(id), topography_data(l,d)%node(ii))
     end do
-    jj = minloc (distance,1) ; deallocate (distance)
+    if (n_topo > 0) jj = minloc (distance,1)
+
+    if (iand (ior (i, j), -PATCH_SIZE) == 0) then ! a node of the patch itself (0 <= i, j < PATCH_SIZE)
+       if (n_topo == 0) then
+          write (0,'(/,3a,i2,a,i6,a,/)') "ERROR: topography file ", trim (topo_file), " has no nodes at level ", l, &
+               " of domain ", glo_id(rank+1,d)+1, ": it was not made for this grid ... aborting"
+          call abort_run
+       else if (distance(jj) > topo_dist_max) then
+          write (0,'(/,3a,i2,a,i6,a,es10.3,a,/,a,/)') "ERROR: topography file ", trim (topo_file), &
+               " does not match the grid: a node at level ", l, " of domain ", glo_id(rank+1,d)+1, " is ", distance(jj), &
+               " m from the nearest topography node.", &
+               "The file was made for another grid; make it again with make_NCAR_topo ... aborting"
+          call abort_run
+       end if
+    end if
+    deallocate (distance)
 
     ii = 4*(jj-1) + 1
     topography%data(d)%elts(id) = topography_data(l,d)%elts(ii)
