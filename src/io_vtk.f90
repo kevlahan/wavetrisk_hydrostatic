@@ -1053,7 +1053,11 @@ contains
        end do
        end if
 
-       call compute_data
+       if (zlev >= 1) then
+          call compute_data
+       else
+          call compute_data_surf
+       end if
        call grow_sp (cell_data_loc, nvar*ncell_loc) ! add to cell data array
        cell_data_loc(nvar*(ncell_loc-1)+1:nvar*ncell_loc) = outv
     end if
@@ -1095,6 +1099,18 @@ contains
       outv(11) = real (dom%press%elts(id+1) / Ps,          kind=sp) ! P/Ps
       outv(12) = real (rho_dz / ref_density,               kind=sp) ! dz
     end subroutine compute_data
+
+    subroutine compute_data_surf
+      ! Surface layer 0 (Simple physics): the surface temperature, as the triangle grid's layer 0; the layer fields of
+      ! the atmosphere (vel_vert, press, ...) have no layer 0
+      implicit none
+
+      outv = 0.0
+      outv(1) = active_level%data(d)%elts(id+1)                                                      ! level
+      outv(2) = real (topography%data(d)%elts(id+1), kind=sp)                                        ! topography
+      outv(3) = real (dom%mask_n%elts(id+1),         kind=sp)                                        ! mask
+      outv(5) = real (sol(S_TEMP,0)%data(d)%elts(id+1) + sol_mean(S_TEMP,0)%data(d)%elts(id+1), kind=sp) ! surface temperature
+    end subroutine compute_data_surf
 
   end subroutine hex_cells
 
