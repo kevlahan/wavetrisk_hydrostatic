@@ -177,19 +177,20 @@ contains
   end function l2_velo_fun
 
 
-  function u_mag_active (dom, i, j, zlev, offs, dims) result(val)
+  function u_mag_active (dom, i, j, zlev, offs, dims, has_active) result(val)
     ! Velocity magnitude at a node from its own three edges, as diagnostics_mod u_mag, but from the active edges only
     ! (mask_e >= ADJZONE). An active node on the rim of the active zone can hold edges that lead to inactive nodes.
     ! Nothing keeps the values there sound, and a wrong one would set the velocity threshold of the whole layer.
     ! The mean over the active edges stands for the cell (0 if the node holds none). With three active edges the result
-    ! is u_mag's, bit for bit
+    ! is u_mag's, bit for bit. has_active (optional) tells whether the node holds an active edge
     implicit none
 
-    type(Domain), intent(inout) :: dom
-    integer,      intent(in)    :: i, j, zlev
-    integer,      intent(in)    :: offs(N_BDRY+1)
-    integer,      intent(in)    :: dims(2,N_BDRY+1)
-    real(dp)                    :: val
+    type(Domain),      intent(inout) :: dom
+    integer,           intent(in)    :: i, j, zlev
+    integer,           intent(in)    :: offs(N_BDRY+1)
+    integer,           intent(in)    :: dims(2,N_BDRY+1)
+    logical, optional, intent(out)   :: has_active
+    real(dp)                         :: val
 
     integer  :: id
     logical  :: active(1:EDGE)
@@ -201,6 +202,8 @@ contains
 
     ! A pentagon's zero-length edge has no weight and is left out as well
     active = dom%mask_e%elts(EDGE*id+RT+1:EDGE*id+UP+1) >= ADJZONE .and. prim_dual > 0.0_dp
+
+    if (present (has_active)) has_active = any (active)
 
     val = 0.0_dp
     if (.not. any (active)) return
@@ -261,7 +264,7 @@ contains
 
 
   subroutine linf_velo (dom, i, j, zlev, offs, dims)
-    use diagnostics_mod, only : u_mag
+    ! Largest velocity magnitude over the active nodes, each from its own active edges (u_mag_active, as the L1 and L2 norms)
     implicit none
 
     type(Domain), intent(inout) :: dom
@@ -275,12 +278,13 @@ contains
 
     ! Norm over the active nodes (mask logic)
     if (dom%mask_n%elts(id+1) >= ADJZONE) &
-         lnorm(S_VELO,zlev) = max (lnorm(S_VELO,zlev), u_mag (dom, i, j, zlev, offs, dims))
+         lnorm(S_VELO,zlev) = max (lnorm(S_VELO,zlev), u_mag_active (dom, i, j, zlev, offs, dims))
   end subroutine linf_velo
 
 
   subroutine lmin_velo (dom, i, j, zlev, offs, dims)
-    use diagnostics_mod, only : u_mag
+    ! Smallest velocity magnitude over the active nodes, each from its own active edges (u_mag_active). A node that holds
+    ! no active edge has no velocity of its own and is left out (u_mag_active would give 0)
     implicit none
 
     type(Domain), intent(inout) :: dom
@@ -288,13 +292,17 @@ contains
     integer,      intent(in)    :: offs(N_BDRY+1)
     integer,      intent(in)    :: dims(2,N_BDRY+1)
     
-    integer :: id
+    integer  :: id
+    logical  :: has_active
+    real(dp) :: val
 
     id = idx(i, j, offs, dims)
 
     ! Norm over the active nodes (mask logic)
-    if (dom%mask_n%elts(id+1) >= ADJZONE) &
-         lnorm(S_VELO,zlev) = min (lnorm(S_VELO,zlev), u_mag (dom, i, j, zlev, offs, dims))
+    if (dom%mask_n%elts(id+1) >= ADJZONE) then
+       val = u_mag_active (dom, i, j, zlev, offs, dims, has_active)
+       if (has_active) lnorm(S_VELO,zlev) = min (lnorm(S_VELO,zlev), val)
+    end if
   end subroutine lmin_velo
 
   
