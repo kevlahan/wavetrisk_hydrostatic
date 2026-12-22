@@ -18,7 +18,8 @@ module init_physics_mod
   private
   public :: init_physics, init_soil_grid, physics_checkpoint_restart, physics_firstcall_flag, physics_initialized
   public :: convecAdj_model, diurnal, radiation_model, soil_model, turbulence_model
-  public :: gas_molarmass, perihelion, aphelion, perihelion_day, obliquity, sea_surf, soil_surf, sea_inertia, soil_emmisive 
+  public :: gas_molarmass, perihelion, aphelion, perihelion_day, obliquity
+  public :: sea_surf, soil_surf, sea_inertia, soil_inertia, sea_emissive, soil_emissive
   public :: min_turbmix, sw_atten, lw_atten, sea_albedo, soil_albedo, Emin_turb
   
   ! !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!! Default values values physics Model Parameters !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
@@ -39,10 +40,10 @@ module init_physics_mod
   real(dp) :: obliquity       = 23.5_dp                           ! planet axial tilt/obliquity
   real(dp) :: sea_surf        = 0.01_dp                           ! sea surface roughness length scale  [m]
   real(dp) :: soil_surf       = 0.01_dp                           ! soil surface roughness length scale [m]
-  real(dp) :: sea_inertia     = 3000_dp                           ! sea thermal  inertia [J/(m^3 K)]
-  real(dp) :: soil_inertia    = 3000_dp                           ! soil thermal inertia [J/(m^3 K)]
+  real(dp) :: sea_inertia     = 3000_dp                           ! sea thermal  inertia [J/(m^2 K s^1/2)]
+  real(dp) :: soil_inertia    = 3000_dp                           ! soil thermal inertia [J/(m^2 K s^1/2)]
   real(dp) :: sea_emissive    = 1.0_dp                            ! sea emissivity
-  real(dp) :: soil_emmisive   = 1.0_dp                            ! soil emissivity
+  real(dp) :: soil_emissive   = 1.0_dp                            ! soil emissivity
   real(dp) :: min_turbmix     = 100_dp                            ! minimum turbulent mixing length [m]
   real(dp) :: sw_atten        = 0.99_dp                           ! attenuation of shortwave radiation coefficient
   real(dp) :: lw_atten        = 0.08_dp                           ! attenuation of longwave radiation coefficient
@@ -151,7 +152,7 @@ contains
     write (file_unit,*) "alb_ter     = ", soil_albedo
     write (file_unit,*) "alb_mer     = ", sea_albedo
     write (file_unit,*) "emi_mer     = ", sea_emissive
-    write (file_unit,*) "emi_ter     = ", soil_emmisive
+    write (file_unit,*) "emi_ter     = ", soil_emissive
     write (file_unit,*) "emin_turb   = ", emin_turb
     write (file_unit,*) "lmixmin     = ", min_turbmix
     write (file_unit,*) "coefvis     = ", sw_atten
