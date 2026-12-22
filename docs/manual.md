@@ -126,6 +126,8 @@ VTK `Eta` (incompressible, [Section 7.11](#markdown-header-711-diagnostic-variab
 `spherical_harmonics` (`spec_type = "sphere"`): the vorticity spectrum file is `run_id_vort_spectrum_sphere_CCCC_KKKK`, checkpoint and layer. It was named with the layer and an unset string.
 
 `spherical_harmonics` (`spec_type = "sphere"`): the least-squares expansion (SHTOOLS `SHExpandLSQ`) receives latitude and longitude in degrees, as SHTOOLS requires; it received radians, so all points were placed within about 1.6° of (0°N, 0°E) and the sphere spectrum was not that of the field.
+
+`spherical_harmonics` (`spec_type = "latlon"`): the velocity magnitude whose spectrum is computed (`cal_umag`) is sqrt(2K), K the TRiSK kinetic energy; it was sqrt(4K), √2 too large, so the `u` spectra were twice their value.
 ##### WAVETRISK 2.5
 The adaptive checkpoint implementation was significantly revised to improve scalability, robustness, and storage efficiency.
 

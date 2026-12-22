@@ -1334,8 +1334,9 @@ contains
 
 
   subroutine cal_umag (dom, i, j, zlev, offs, dims)
-    ! Velocity magnitude: sqrt(2*ke) using approximation to TRiSK formula
-    ! divide out surface area
+    ! Velocity magnitude |u| = sqrt(2 K) divided by the square root of the sphere's area 4 pi R^2 (units 1/s), stored in ke: the
+    ! TRiSK kinetic energy is K = Sum_6 u_e^2 l_e l*_e / (4 A) over the hexagon's six edges, so |u| = sqrt (Sum_6 / (2 A)).
+    ! spectrum_lon_lat multiplies the power by 4 pi R^2, which gives the spectrum of |u| [m^2/s^2]
 
     implicit none
 
@@ -1373,7 +1374,7 @@ contains
 
     ke(id+1) = sqrt( (u_prim_UP   * u_dual_UP   + u_prim_DG    * u_dual_DG    + u_prim_RT   * u_dual_RT + &
          u_prim_UP_S * u_dual_UP_S + u_prim_DG_SW * u_dual_DG_SW + u_prim_RT_W * u_dual_RT_W) &
-         * dom%areas%elts(id+1)%hex_inv/(4.0_dp*MATH_PI*radius**2)) 
+         * dom%areas%elts(id+1)%hex_inv / 2 / (4.0_dp*MATH_PI*radius**2))
   end subroutine cal_umag
 
   
