@@ -6,9 +6,10 @@ module vert_diffusion_mod
   !   one-equation model turbulent kinetic energy closure scheme to compute eddy viscosity Kv and eddy diffusivity Kt if
   !   tke_closure = .true. (as in NEMO 10.1.3), or an analytic profile if tke_closure = .false.
   !
-  !   Flux boundary conditions at bathymetry and free surface. N^2 of the TKE closure uses the total buoyancy, mean plus
-  !   perturbation (sol_mean + sol). The implicit diffusion of buoyancy acts on the perturbation sol(S_TEMP,:) only: a
-  !   buoyancy held in sol_mean(S_TEMP,:) (drake's initial stratification) is not diffused.
+  !   Flux boundary conditions at bathymetry and free surface. N^2 of the TKE closure and the vertical diffusion of
+  !   buoyancy both act on the total buoyancy, mean plus perturbation (sol_mean + sol). The mean sol_mean(S_TEMP,:) is
+  !   time independent: the diffusion of a stratification held there (drake's initial stratification) goes into the
+  !   perturbation sol(S_TEMP,:).
   !
   !   Eddy diffusivity and eddy viscosity may be computed either analytically (tke_closure=.false.) or
   !   using a TKE closure model (tke_closure=.true.).
@@ -360,7 +361,7 @@ contains
     real(dp)                         :: eta, rho_dz
 
     real(dp), dimension(0:zlevels)   :: z
-    real(dp), dimension(1:zlevels)   :: diag, dz, rhs
+    real(dp), dimension(1:zlevels)   :: b, diag, dz, rhs
     real(dp), dimension(1:zlevels-1) :: diag_l, diag_u, dzl
 
     id = idx (i, j, offs, dims) + 1
@@ -386,33 +387,45 @@ contains
        dzl(l) = interp (dz(l), dz(l+1))
     end do
 
+    ! Total buoyancy (mean + perturbation), as in N_sq: the closure mixes the total
+    do k = 1, zlevels
+       b(k) = (sol_mean(S_TEMP,k)%data(d)%elts(id) + sol(S_TEMP,k)%data(d)%elts(id)) &
+            / (sol_mean(S_MASS,k)%data(d)%elts(id) + sol(S_MASS,k)%data(d)%elts(id))
+    end do
+
+    ! Backwards Euler for the increment db of the total buoyancy: (I - dt L) db = dt L b + dt (fluxes), with L the
+    ! vertical Laplacian of Kt (flux boundary conditions). This is (I - dt L) b_new = b + dt (fluxes) solved for
+    ! db = b_new - b, so that the mean stratification never enters in a difference with the much smaller perturbation
+
     ! Bottom layer
     k = 1
     diag_u(k) = - coeff (1) ! super-diagonal
     diag(k)   = 1.0_dp - diag_u(k)
-    rhs(k)    = b() + dt * ( - bottom_buoy_flux (dom, i, j, z_null, offs, dims) + solar_flux ()) / dz(k)
+    rhs(k)    = coeff (1) * (b(k+1) - b(k)) &
+         + dt * ( - bottom_buoy_flux (dom, i, j, z_null, offs, dims) + solar_flux ()) / dz(k)
 
     do k = 2, zlevels-1
        diag_u(k)   = - coeff ( 1) ! super-diagonal
        diag_l(k-1) = - coeff (-1) ! sub-diagonal
        diag(k)     = 1.0_dp - (diag_u(k) + diag_l(k-1))
-       rhs(k)      = b () + dt * solar_flux () / dz(k)
+       rhs(k)      = coeff (1) * (b(k+1) - b(k)) - coeff (-1) * (b(k) - b(k-1)) + dt * solar_flux () / dz(k)
     end do
 
     ! Top layer
     k = zlevels
     diag_l(k-1) = - coeff (-1) ! sub-diagonal
     diag(k)     = 1.0_dp - diag_l(k-1) ! the top layer's own coupling (was diag_u(k-1), the layer below's: not conservative)
-    rhs(k)      = b() + dt * (top_buoy_flux (dom, i, j, z_null, offs, dims) + Q_sr * alpha_k /(ref_density*c_p)) / dz(k)
+    rhs(k)      = - coeff (-1) * (b(k) - b(k-1)) &
+         + dt * (top_buoy_flux (dom, i, j, z_null, offs, dims) + Q_sr * alpha_k /(ref_density*c_p)) / dz(k)
 
-    ! Solve tridiagonal linear system
+    ! Solve tridiagonal linear system for db
     call dgtsv (zlevels, 1, diag_l, diag, diag_u, rhs, zlevels, info)
     if (info /= 0) write (6,'(a,i2)') "Warning: dgtsv failed in vertical diffusion of buoyancy, info = ", info
 
-    ! Backwards Euler step
+    ! The mean sol_mean(S_TEMP,:) is time independent: the perturbation takes the whole increment (mass is not diffused)
     do k = 1, zlevels
        rho_dz = sol_mean(S_MASS,k)%data(d)%elts(id) + sol(S_MASS,k)%data(d)%elts(id)
-       sol(S_TEMP,k)%data(d)%elts(id) = rho_dz * rhs(k)
+       sol(S_TEMP,k)%data(d)%elts(id) = sol(S_TEMP,k)%data(d)%elts(id) + rho_dz * rhs(k)
     end do
     
   contains
@@ -429,19 +442,6 @@ contains
       
       val = dt * Kt(kk)%data(d)%elts(id) / (dzl(kk) * dz(k))
     end function coeff
-
-    function b () result(val)
-      ! Fluctuating buoyancy
-      
-      implicit none
-      
-      real(dp) :: rho_dz
-      real(dp) :: val
-
-      rho_dz = sol_mean(S_MASS,k)%data(d)%elts(id) + sol(S_MASS,k)%data(d)%elts(id)
-      
-      val = sol(S_TEMP,k)%data(d)%elts(id) / rho_dz
-    end function b
 
     function solar_flux () result(val)
       ! Net solar flux in layer 1 <= k < zlevels from NEMO modified for buoyancy
