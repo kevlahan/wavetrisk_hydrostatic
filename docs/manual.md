@@ -104,6 +104,8 @@ Free-surface solver ([Section 6.1](#markdown-header-61-barotropic-baroclinic-mod
 TKE closure ([Section 6.2](#markdown-header-62-vertical-turbulent-diffusion-model-and-surface-fluxes)): N<sup>2</sup> is computed from the total buoyancy. It used the perturbation alone, so in `drake`, whose stratification is held in the mean, the closure saw an almost unstratified ocean (N<sup>2</sup> of 10<sup>-9</sup>–10<sup>-8</sup> s<sup>-2</sup> where it is 10<sup>-5</sup>–10<sup>-4</sup>) and mixed through the pycnocline. `drake` with `tke_closure = .true.` changes: the turbulent layer is about 50 m deep instead of about 650–700 m and the kinetic energy is about 7% higher after 1.2 days (J6–J8, 60 layers); the degrees of freedom first fall by up to 25% and are back to their earlier number after 1.2 days. Runs without the TKE closure, and `climate`, are unchanged.
 
 Pole counts: the time step, the minimum layer mass and the counts of active nodes and edges read each pole once, in the Domain that owns it; all five Domains that meet at a pole counted it. The logged degrees of freedom fall by 8 nodes per active level (two poles) and by the pole slots' edges. NPF-F1-RESULTS
+
+Velocity maximum and minimum norms (`"inf"`, `"min"`) read only active edges (mask ≥ `ADJZONE`), as the L1 and L2 norms do; a node without an active edge is left out of the minimum. `jet`, `upwelling`, `tke1d`, `seamount`, `DCMIP2008c5` and `DCMIP2012c4` set their velocity thresholds from the `"inf"` norm. NPF-F2-RESULTS
 ##### WAVETRISK 2.5
 The adaptive checkpoint implementation was significantly revised to improve scalability, robustness, and storage efficiency.
 
