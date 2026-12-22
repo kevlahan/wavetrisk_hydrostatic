@@ -62,6 +62,7 @@ This update fixes faults that made results depend on the number of tasks, on sav
 | SSO parameters (manual Section 5.3): `cal_sso_param` reads the NCAR topography data with a stride of four values per node (height, its two gradients, surface pressure); it used a stride of three since 40ef03cca (August 2024) added the surface pressure, so beyond the first node mu, theta, gamma and sigma were built from other nodes' values and other quantities. | Runs with `NCAR_topo = .true.` and `sso = .true.`. NPF-C4-RESULTS |
 | `jet` nudging (manual Section 1.6): `nudging_velo` projects the velocity trend on the `DG` edge (NE to the node) and the `UP` edge (node to N); it used the other edge's direction for each, 60° off, since aaac0cab4 (June 2021). | `jet` with `tau_nudge` > 0 (the default). NPF-C5-RESULTS |
 | Free-surface solver (manual Section 6.1): `bicgstab` returns its initial guess when the initial residual is exactly zero (it computed 0/0 and returned NaN), and takes ω = 0 when s = 0. | `mode_split` runs whose elliptic right-hand side is exactly zero (a fluid at rest without forcing). Runs with a nonzero residual are byte-identical. NPF-F7-RESULTS |
+| VTK `OMEGA` includes B **u**·∇p<sub>s</sub>, which nearly cancelled before (half of each hexagon's edges had the wrong sign). | `OMEGA` in the VTK files of compressible runs. The solution is unchanged. |
 
 ### Checkpoints and restarts
 
