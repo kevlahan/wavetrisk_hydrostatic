@@ -65,16 +65,13 @@
         
     integer, parameter :: p1e_method = +100
     integer, parameter :: p3e_method = +101
-    integer, parameter :: p5e_method = +102
 
     integer, parameter :: pcm_method = +200
     integer, parameter :: plm_method = +201
     integer, parameter :: ppm_method = +202
-    integer, parameter :: pqm_method = +203
 
     integer, parameter :: null_limit = +300
     integer, parameter :: mono_limit = +301
-    integer, parameter :: weno_limit = +302
 
     integer, parameter :: bcon_loose = +400
     integer, parameter :: bcon_value = +401
@@ -85,7 +82,6 @@
         integer :: rmap_time
         integer :: edge_time
         integer :: cell_time
-        integer :: oscl_time
     end type rmap_tics
 
     type rcon_opts
@@ -93,7 +89,6 @@
         integer :: edge_meth = p3e_method
         integer :: cell_meth = ppm_method
         integer :: cell_lims = mono_limit
-        integer :: wall_lims = mono_limit
     end type rcon_opts
 
     type rcon_ends
@@ -107,7 +102,6 @@
     !------------------------------- work-space for RCON1D !
         real*8, allocatable  :: edge_func(:,:)
         real*8, allocatable  :: edge_dfdx(:,:)
-        real*8, allocatable  :: cell_oscl(:,:,:)
     contains
         procedure :: init => init_rcon_work
         procedure :: free => free_rcon_work
@@ -156,8 +150,6 @@
         &   edge_func(  nvar,npos), &
         &        this% &
         &   edge_dfdx(  nvar,npos), &
-        &        this% &
-        &   cell_oscl(2,nvar,npos), &
         &   stat=okay)
         
     end subroutine
@@ -193,8 +185,6 @@
         &        this% &
         &   edge_dfdx(  nvar,npos), &
         &        this% &
-        &   cell_oscl(2,nvar,npos), &
-        &        this% &
         &   cell_spac(       npos), &
         &        this% &
         &   cell_func(ndof,nvar,npos) , &
@@ -214,8 +204,7 @@
         class(rcon_work), intent(inout) :: this
 
         deallocate(this%edge_func, &
-        &          this%edge_dfdx, &
-        &          this%cell_oscl)
+        &          this%edge_dfdx)
      
     end subroutine
 
@@ -233,7 +222,6 @@
 
         deallocate(this%edge_func, &
         &          this%edge_dfdx, &
-        &          this%cell_oscl, &
         &          this%cell_func, &
         &          this%cell_spac)
 
@@ -259,8 +247,6 @@
             rdof = +2
         case (p3e_method)
             rdof = +4
-        case (p5e_method)
-            rdof = +6
     !-------------------------------- cell reconstructions !
         case (pcm_method)
             rdof = +1
@@ -268,8 +254,6 @@
             rdof = +2
         case (ppm_method)
             rdof = +3
-        case (pqm_method)
-            rdof = +5
         
         case default 
             rdof = +0
@@ -285,20 +269,6 @@
 #       include "bfun1d.f90"
 
     !------------------------------------------------------!
-    ! UTIL1D : one-dimensional grid manip. utilities .     !
-    !------------------------------------------------------!
-    
-#       include "util1d.f90"
-
-    !------------------------------------------------------!
-    ! WENO1D : "essentially" non-oscillatory limiter .     !
-    !------------------------------------------------------!
-
-#       include "weno1d.f90"
-
-#       include "oscl1d.f90"
-
-    !------------------------------------------------------!
     ! RCON1D : one-dimensional poly. reconstructions .     !
     !------------------------------------------------------!
 
@@ -309,27 +279,16 @@
 #       include "pbc.f90"
 #       include "p1e.f90"
 #       include "p3e.f90"
-#       include "p5e.f90"
 
-#       include "root1d.f90"
-    
 #       include "pcm.f90"
 #       include "plm.f90"
 #       include "ppm.f90"
-#       include "pqm.f90"
     
     !------------------------------------------------------!
     ! RMAP1D : one-dimensional conservative "re-map" .     !
     !------------------------------------------------------!
        
 #       include "rmap1d.f90"
-
-    !------------------------------------------------------!
-    ! FFSL1D : one-dimensional FFSL scalar transport .     !
-    !------------------------------------------------------!
-    
-#       include "ffsl1d.f90"
-
 
     !------------------------------------------ end ppr_1d !
       

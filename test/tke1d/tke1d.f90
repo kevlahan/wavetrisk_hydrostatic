@@ -34,8 +34,6 @@ program tke1d
   remap              = .false.  
   adapt_dt           = .false.                        ! adapt time step
   penalize           = .false.                        ! penalize land regions
-  remapscalar_type   = "PPR"                          ! optimal remapping scheme
-  remapvelo_type     = "PPR"                          ! optimal remapping scheme
   vert_diffuse       = .true.                         ! include vertical diffusion
   tke_closure        = .true.                         ! use TKE closure to determine eddy viscosity and eddy diffusion
 

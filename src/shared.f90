@@ -403,9 +403,7 @@ module shared_mod
   integer  :: Laplace_rotu            = 2                                       ! rot u 
   integer  :: n_diffuse               = 1                                       ! include diffusion every n_diffuse steps
 
-  character(255) :: remap_type        = "PPR"                                   ! remapping scheme for scalars
-  character(255) :: remapscalar_type  = "PPR"                                   ! remapping scheme for scalars
-  character(255) :: remapvelo_type    = "PPR"                                   ! remapping scheme for velocity
+  character(255) :: remap_type        = "PPR"                                   ! vertical remapping scheme (see remap.f90)
 
   character(255) :: timeint_type      = "RK4"                                   ! time integration scheme
   real(dp)       :: r_adv             = 2 * sqrt (2.0_dp)                       ! advective stability constant

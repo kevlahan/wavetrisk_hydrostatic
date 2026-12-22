@@ -49,8 +49,6 @@ program jet
   porosity           = 1d-2                            ! porosity used in penalization
   npts_penal         = 4.5d0                           ! number of points to smooth over in penalization
   compressible       = .false.                         ! always run with incompressible equations
-  remapscalar_type   = "PPR"                           ! optimal remapping scheme
-  remapvelo_type     = "PPR"                           ! optimal remapping scheme
   irebalance         = 4                              ! rebalance interval using charm++/AMPI
   
   ! Time stepping parameters

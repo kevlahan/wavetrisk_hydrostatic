@@ -42,8 +42,8 @@
     !
 
     pure subroutine ppm(npos,nvar,ndof,delx, &
-        &               fdat,fhat,edge,oscl, &
-        &               dmin,ilim,wlim,halo)
+        &               fdat,fhat,edge,dmin, &
+        &               ilim)
 
     !
     ! NPOS  no. edges over grid.
@@ -57,12 +57,8 @@
     !       SIZE = MDOF-by-NVAR-by-NPOS-1 .
     ! EDGE  edge-centred interp. for function-value. EDGE
     !       is an array with SIZE = NVAR-by-NPOS .
-    ! OSCL  grid-cell oscil. dof.'s. OSCL is an array with
-    !       SIZE = +2  -by-NVAR-by-NPOS-1 .
     ! DMIN  min. grid-cell spacing thresh . 
     ! ILIM  cell slope-limiting selection .
-    ! WLIM  wall slope-limiting selection .
-    ! HALO  width of re-con. stencil, symmetric about mid. .
     !
 
         implicit none
@@ -71,11 +67,10 @@
         integer, intent(in)  :: npos,nvar,ndof
         real*8 , intent(in)  :: dmin
         real*8 , intent(out) :: fhat(:,:,:)
-        real*8 , intent(in)  :: oscl(:,:,:)
         real*8 , intent(in)  :: delx(:)
         real*8 , intent(in)  :: fdat(:,:,:)
         real*8 , intent(in)  :: edge(:,:)
-        integer, intent(in)  :: ilim,wlim,halo
+        integer, intent(in)  :: ilim
 
     !------------------------------------------- variables !
         integer :: ipos,ivar,iill,iirr,head,tail
@@ -83,7 +78,6 @@
         integer :: mono
         real*8  :: fell,ferr
         real*8  :: dfds(-1:+1)
-        real*8  :: wval(+1:+2)
         real*8  :: uhat(+1:+3)
         real*8  :: lhat(+1:+3)
 
@@ -142,72 +136,28 @@
             end if
 
     !----------------------------- calc. cell-wise profile !
-    
-            select case(ilim)
-            case (null_limit)
 
-    !----------------------------- calc. unlimited profile !   
-               
             call ppmfn(ff00,ffll,ffrr, &
     &                  fell,ferr,dfds, &
     &                  uhat,lhat,mono)
-            
+
+            if (ilim.eq.null_limit) then
+
     !----------------------------- pref. unlimited profile !
 
-            wval(1) = +1.d+0
-            wval(2) = +0.d+0
-            
-            case (mono_limit)
-            
-    !----------------------------- calc. monotonic profile ! 
-             
-            call ppmfn(ff00,ffll,ffrr, &
-    &                  fell,ferr,dfds, &
-    &                  uhat,lhat,mono)
-            
+            fhat(1,ivar,ipos) = uhat(1)
+            fhat(2,ivar,ipos) = uhat(2)
+            fhat(3,ivar,ipos) = uhat(3)
+
+            else
+
     !----------------------------- pref. monotonic profile !
 
-            wval(1) = +0.d+0
-            wval(2) = +1.d+0
-            
-            case (weno_limit)
+            fhat(1,ivar,ipos) = lhat(1)
+            fhat(2,ivar,ipos) = lhat(2)
+            fhat(3,ivar,ipos) = lhat(3)
 
-    !----------------------------- calc. unlimited profile !  
-            
-            call ppmfn(ff00,ffll,ffrr, &
-    &                  fell,ferr,dfds, &
-    &                  uhat,lhat,mono)
-
-            if (mono.gt.+0) then
-  
-    !----------------------------- calc. WENO-type weights ! 
-     
-            call wenoi(npos,delx,oscl, &
-    &                  ipos,ivar,halo, &
-    &                  wlim,wval)
-            
-            else
-                
-    !----------------------------- pref. unlimited profile !
-
-            wval(1) = +1.d+0
-            wval(2) = +0.d+0
-            
             end if
-            
-            end select
- 
-    !----------------------------- blend "null" and "mono" !
-               
-            fhat(1,ivar,ipos) = &
-    &       wval(1) * uhat(1) + &
-    &       wval(2) * lhat(1)
-            fhat(2,ivar,ipos) = &
-    &       wval(1) * uhat(2) + &
-    &       wval(2) * lhat(2)
-            fhat(3,ivar,ipos) = &
-    &       wval(1) * uhat(3) + &
-    &       wval(2) * lhat(3)
 
         end do
 

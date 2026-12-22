@@ -259,8 +259,6 @@ contains
        write (6,'(A,i5)')     "PATCH_LEVEL                    = ", PATCH_LEVEL
        write (6,'(A,i3)')     "zlevels                        = ", zlevels
        write (6,'(A,L1)')     "remap                          = ", remap
-       write (6,'(a,a)')      "remapscalar_type               = ", trim (remapscalar_type)
-       write (6,'(a,a)')      "remapvelo_type                 = ", trim (remapvelo_type)
        write (6,'(a,i3)')     "iremap                         = ", iremap
        write (6,'(A,es8.2)')  "theta1                         = ", theta1
        write (6,'(A,es8.2)')  "theta2                         = ", theta2

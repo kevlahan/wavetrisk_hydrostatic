@@ -176,14 +176,6 @@
         &           work%cell_func, &
         &           fdat,fnew,xtol)
 
-        case(pqm_method)
-    !------------------------------------ 5th-order method !
-        call imap1d(npos,nnew,nvar, &
-        &           ndof,  +5,      &
-        &           xpos,xnew,      &
-        &           work%cell_func, &
-        &           fdat,fnew,xtol)
-        
         end select
         
         __TOC__(tCPU,rmap_time)
@@ -244,8 +236,6 @@
         integer :: kmax(  +1:nvar)
         
         integer, parameter :: INTB = -1   ! integral basis
-
-        fnew = 0.0d0
 
         vvlo = 0.0d0
         vvhi = 0.0d0

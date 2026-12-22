@@ -51,8 +51,6 @@ program Seamount
   compressible       = .false.                               ! always run with incompressible equations
   default_thresholds = .true.                                ! always use default threshold
   adapt_dt           = .true.                                ! always adapt time steps
-  remapscalar_type   = "PPR"                                 ! optimal remapping scheme
-  remapvelo_type     = "PPR"                                 ! optimal remapping scheme
 
   Laplace_sclr = 1
   Laplace_divu = 1
