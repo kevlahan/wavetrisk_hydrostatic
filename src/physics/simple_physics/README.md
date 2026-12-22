@@ -5,6 +5,6 @@ vertical diffusion, dry convective adjustment and a multi-layer soil. The source
 (https://gitlab.in2p3.fr/ipsl/projets/dynamico/simple_physics), reduced to the modules WAVETRISK calls and with a
 single-column interface (`single_column_mod.F90`).
 
-The package is written in default real and is compiled in double precision into `build/simple_physics/libphyparam.a`
+The package is written in default real and is compiled in double precision into `build/simple_physics`
 by `src/physics/Makefile.inc`. WAVETRISK calls it from `src/physics/physics_simple.f90` and sets its parameters in
 `src/physics/init_physics_module.f90`. See the manual, Section 5.1.

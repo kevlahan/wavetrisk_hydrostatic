@@ -3,7 +3,7 @@
 # Two sets of sources:
 #   src/physics/*.f90                 the interface to WAVETRISK and the Held-Suarez model, compiled with the model's flags
 #   src/physics/simple_physics/*.F90  the Simple Physics package (dry physics of Hourdin 1992, from DYNAMICO's phyparam),
-#                                     compiled apart into $(PHYS_LIB) because it is written in default real
+#                                     compiled apart (objects $(PHYS_OBJ)) because it is written in default real
 
 SRC += init_physics_module.f90 physics_simple.f90 physics_Held_Suarez.f90
 vpath %.f90 $(SRC_DIR)/physics
@@ -13,16 +13,16 @@ vpath %.f90 $(SRC_DIR)/physics
 # ---------------------------------------------------------------------------
 PHYS_SRC_DIR := $(SRC_DIR)/physics/simple_physics
 PHYS_BUILD   := $(BUILD_DIR)/simple_physics
-PHYS_LIB     := $(PHYS_BUILD)/libphyparam.a
 
-# Optimized without floating-point contraction, so that the arithmetic does not depend on inlining or loop structure.
-PHYS_F90FLAGS ?= -std=f2003 -O2 -g -march=native -ffp-contract=off
+# The code-generation flags of the model (FOPT in the top Makefile: optimization, link-time optimization, and the checks
+# and traps of the debug builds), without its warnings.
+PHYS_F90FLAGS ?= -std=f2003 $(FOPT)
 
 # The package is written in default real: compile it in double precision, the precision of the model
 # (physics_simple.f90 passes real(dp)). Kept apart from PHYS_F90FLAGS so that it is always set.
 PHYS_REAL8 := -fdefault-real-8 -fdefault-double-8
 
-PHYS_FC := $(MPIF90) -fPIC $(PHYS_F90FLAGS) $(PHYS_REAL8)
+PHYS_FC := $(MPIF90) $(PHYS_F90FLAGS) $(PHYS_REAL8)
 
 # Modules in an order that compiles (each after the modules it uses)
 PHYS_NAMES := phys_const callkeys comgeomfi planet logging read_param_mod astronomy solar soil_mod turbulence \
@@ -31,9 +31,12 @@ PHYS_NAMES := phys_const callkeys comgeomfi planet logging read_param_mod astron
 PHYS_OBJ := $(addprefix $(PHYS_BUILD)/,$(addsuffix .o,$(PHYS_NAMES)))
 
 CPPFLAGS += -I$(PHYS_BUILD)
-LDLIBS   += $(PHYS_LIB)
 
-phys_package: $(PHYS_LIB)
+# Linked as objects, not as a library, so that link-time optimization treats them like the model's own objects
+LDLIBS   += $(PHYS_OBJ)
+$(PREFIX)/$(BIN_DIR)/$(TEST_CASE): $(PHYS_OBJ)
+
+phys_package: $(PHYS_OBJ)
 
 $(PHYS_BUILD): | $(BUILD_DIR)
 	mkdir -p $@
@@ -52,11 +55,6 @@ FORCE:
 $(PHYS_BUILD)/%.o: $(PHYS_SRC_DIR)/%.F90 $(PHYS_STAMP)
 	$(PHYS_FC) -J$(PHYS_BUILD) -c $< -o $@
 
-# "ar crs" on the full list: members that are no longer in PHYS_OBJ would stay in an old archive, so it is made anew
-$(PHYS_LIB): $(PHYS_OBJ)
-	$(RM) $@
-	ar crs $@ $(PHYS_OBJ)
-
 # Modules used by each module of the package (use statements and use_logging.h)
 P := $(PHYS_BUILD)
 $(P)/read_param_mod.o:    $(P)/logging.o $(PHYS_SRC_DIR)/use_logging.h
@@ -73,4 +71,4 @@ $(P)/iniphyparam_mod.o:   $(P)/logging.o $(PHYS_SRC_DIR)/use_logging.h $(P)/read
 $(P)/single_column_mod.o: $(P)/comgeomfi.o $(P)/callkeys.o $(P)/phyparam_mod.o $(P)/soil_mod.o
 
 # The model's sources that use modules of the package
-$(BUILD_DIR)/init_physics_module.o $(BUILD_DIR)/physics_simple.o $(BUILD_DIR)/main.o: $(PHYS_LIB)
+$(BUILD_DIR)/init_physics_module.o $(BUILD_DIR)/physics_simple.o $(BUILD_DIR)/main.o: $(PHYS_OBJ)
