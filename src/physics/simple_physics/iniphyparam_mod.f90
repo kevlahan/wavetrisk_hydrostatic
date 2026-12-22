@@ -2,12 +2,11 @@ module iniphyparam_mod
 #include "use_logging.h"
   implicit none
   private
-  real, parameter :: perfect_gas_const = 8314.46261815324 ! nb using g instead of kg for mass
   public          :: iniphyparam
 contains
   subroutine read_params () bind(c, name='phyparam_setup')
     USE read_param_mod
-    USE phys_const, only : planet_rad, g, r, Cpp, rCp, dtPhys, Emin_turb, Unjours, mugaz
+    USE phys_const, only : planet_rad, g, Emin_turb, Unjours
     USE astronomy
     USE planet,     only : CoefIR, CoefVis
     USE turbulence, only : LmixMin
@@ -16,11 +15,6 @@ contains
 
     call read_param ('planet_rad', 6.4e6, planet_rad,'planet_rad')
     call read_param ('g',           9.8,  g,          'g')
-    call read_param ('cpp',      1004.0,  Cpp,        'Cpp')
-    call read_param ('mugaz',      28.0,  mugaz,      'mugaz')
-
-    r = perfect_gas_const / mugaz
-    rCp = r / Cpp
 
     call read_param ('unjours', 86400.0,  unjours,   'Unjours')
     call read_param ('year_day',  360.0,  year_day,  'year_day')
@@ -61,6 +55,12 @@ contains
 
     call read_params
 
+    ! The gas constant and the specific heat at constant pressure are the model's own (R_d and c_p), so that the
+    ! package and the model convert between temperature and potential temperature with the same exponent
+    r   = pR
+    Cpp = pCpp
+    rCp = r / Cpp
+
     ! Frequency of computation of radiation
     ! if (diurnal) then
     !    iradia = nint (Unjours / (20.0 * pTimestep))
@@ -75,8 +75,6 @@ contains
     call check_mismatch ('day length (s)',         pUnjours,    Unjours)
     call check_mismatch ('planetary radius (km)',  pRad/1000.0, planet_rad/1000.0)
     call check_mismatch ('gravity',                pg,          g)
-    call check_mismatch ('specific r',             pR,          r)
-    call check_mismatch ('specific heat capacity', pCpp,        Cpp)
     LOG_WARN ('iniphyparam')
 
     ! WRITELOG (*,'(a)')        'Activation de la physique:'
@@ -98,8 +96,10 @@ contains
     character(*), intent(in) :: name
     real,         intent(in) :: a, b
 
-    if (a /= b) then
-       !       WRITELOG (*,*) 'phys/dyn mismatch for ', name, ' : ', a, b
+    ! The package's value was read from the parameter file the model wrote: it may differ from the model's by rounding only
+    if (abs (a - b) > 1e-12 * max (abs (a), abs (b))) then
+       write (6,'(3a,2(es23.16,1x))') 'Simple Physics: the package and the model differ in ', name, ': ', a, b
+       stop 1
     end if
   end subroutine check_mismatch
 end module iniphyparam_mod

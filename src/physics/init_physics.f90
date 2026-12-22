@@ -18,7 +18,7 @@ module init_physics_mod
   private
   public :: init_physics, init_soil_grid, physics_checkpoint_restart, physics_firstcall_flag, physics_initialized
   public :: convecAdj_model, diurnal, radiation_model, soil_model, turbulence_model
-  public :: gas_molarmass, perihelion, aphelion, perihelion_day, obliquity
+  public :: perihelion, aphelion, perihelion_day, obliquity
   public :: sea_surf, soil_surf, sea_inertia, soil_inertia, sea_emissive, soil_emissive
   public :: min_turbmix, sw_atten, lw_atten, sea_albedo, soil_albedo, Emin_turb
   
@@ -33,7 +33,6 @@ module init_physics_mod
 
   ! Physics Package planet test case parameters: set to Earth values by default
   integer  :: param_unit                                          ! unit of the parameter file the package reads
-  real(dp) :: gas_molarmass   = 28.9702532_dp                     ! molar mass of main gain (used to set ideal gas const in pacakage)
   real(dp) :: perihelion      = 150_dp                            ! planet perihelion distance [MMkm]
   real(dp) :: aphelion        = 150_dp                            ! planet aphelion distance   [MMkm]
   real(dp) :: perihelion_day  = 0.0_dp                            ! perihelion day
@@ -113,8 +112,8 @@ contains
     !                package during initialization by each rank.
     !
     !   Notes: Takes into account if mpi is being used, so file_params contains
-    !           the file name that differs. Note that `mugaz` variable does not matter
-    !           as set R manually to 278 in the initialization.
+    !           the file name that differs. The gas constant R_d and the specific heat c_p
+    !           are passed to iniphyparam directly.
     !
     !   Used in: init_physics subroutine
     !
@@ -137,8 +136,6 @@ contains
     ! Write physics parameters for reading by physics package
     write (file_unit,*) "planet_rad  = ", radius
     write (file_unit,*) "g           = ", grav_accel
-    write (file_unit,*) "cpp         = ", c_p
-    write (file_unit,*) "mugaz       = ", gas_molarmass 
     write (file_unit,*) "unjours     = ", DAY
     write (file_unit,*) "year_day    = ", int (YEAR / DAY)
     write (file_unit,*) "periheli    = ", perihelion

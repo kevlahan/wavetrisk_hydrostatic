@@ -549,6 +549,7 @@ Each sub-model of Simple Physics can be turned on or off individually using the 
 </pre>
 All submodels are turned on by default. The vertical diffusion module uses layer heights above the ground.
 The package computes in double precision (the Makefile always compiles it with `-fdefault-real-8 -fdefault-double-8`); WaveTRISK adds only its increments to the state.
+The package takes the gas constant and the specific heat at constant pressure from the model (`R_d` and `c_p`), so both convert between temperature and potential temperature with the same exponent `kappa`; a run stops at start-up if the package's day length, radius or gravity differ from the model's.
 The surface albedo and the emissivity are each applied once to the surface radiation, so the surface energy budget closes (unlike the reference package, DYNAMICO's phyparam, which applies the albedo twice).
 Its parameters are module variables of `init_physics_mod` set in the test case (for example `obliquity`, `diurnal` and `soil_model` in `test/climate/climate.f90`), passed to the package at start-up. Every column is land: the `soil_*` parameters (`soil_surf`, `soil_inertia`, `soil_albedo`, `soil_emissive`) act and the `sea_*` parameters have no effect, so the surface albedo is set with `soil_albedo`.
 More physics models could be added to the physics module directory. When using the Simple Physics model the code must be compiled with the flag
