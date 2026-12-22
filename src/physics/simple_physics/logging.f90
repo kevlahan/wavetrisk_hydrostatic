@@ -69,7 +69,7 @@ CONTAINS
     IF(.NOT.ASSOCIATED(flush_plugin)) THEN
        flush_plugin => default_flush_plugin
        WRITE(*,*) 'WARNING : plugin flush_plugin not provided by the driver program'
-       WRITE(*,*) '        see logging.F90'
+       WRITE(*,*) '        see logging.f90'
     END IF
     IF(logging_lineno>0 .AND. lev<=max_log_level) &
          CALL flush_plugin(lev, LEN(tag), TRIM(tag), linesize, logging_lineno, logging_buf)
@@ -98,7 +98,7 @@ CONTAINS
     IF(.NOT.ASSOCIATED(log_gridpoint_plugin)) THEN
        log_gridpoint_plugin => default_log_gridpoint
        WRITE(*,*) 'WARNING : plugin log_gridpoint_plugin not provided by the driver program'
-       WRITE(*,*) '        see logging.F90'
+       WRITE(*,*) '        see logging.f90'
     END IF
     CALL log_gridpoint_plugin(index, linesize, logging_buf(logging_lineno))
   END SUBROUTINE log_gridpoint
