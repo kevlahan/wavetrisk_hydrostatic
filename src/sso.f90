@@ -250,7 +250,7 @@ contains
     do ii = 1, n_topo
        distance = dist (dom%node%elts(id+1), topography_data(topo_max_level,d)%node(ii))
        if (distance <= dx) then
-          jj = 3*(ii-1) + 1
+          jj = 4*(ii-1) + 1 ! four values per node: h, dh/dx, dh/dy, surface pressure (NCAR_topo_mod load_topo)
 
           h  = topography_data(topo_max_level,d)%elts(jj) - topography%data(d)%elts(id+1)
 
