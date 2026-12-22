@@ -14,9 +14,10 @@ vpath %.f90 $(SRC_DIR)/physics
 PHYS_SRC_DIR := $(SRC_DIR)/physics/simple_physics
 PHYS_BUILD   := $(BUILD_DIR)/simple_physics
 
-# The code-generation flags of the model (FOPT in the top Makefile: optimization, link-time optimization, and the checks
-# and traps of the debug builds), without its warnings.
-PHYS_F90FLAGS ?= -std=f2003 $(FOPT)
+# The code-generation flags of the model (FOPT in the top Makefile: optimization, and the checks and traps of the debug
+# builds), without its warnings and without link-time optimization: with -flto=auto the results of Simple Physics are
+# not byte-identical to those of the package compiled on its own.
+PHYS_F90FLAGS ?= -std=f2003 $(filter-out -flto=auto,$(FOPT))
 
 # The package is written in default real: compile it in double precision, the precision of the model
 # (physics_simple.f90 passes real(dp)). Kept apart from PHYS_F90FLAGS so that it is always set.
@@ -32,7 +33,7 @@ PHYS_OBJ := $(addprefix $(PHYS_BUILD)/,$(addsuffix .o,$(PHYS_NAMES)))
 
 CPPFLAGS += -I$(PHYS_BUILD)
 
-# Linked as objects, not as a library, so that link-time optimization treats them like the model's own objects
+# Linked as objects: no library is needed
 LDLIBS   += $(PHYS_OBJ)
 $(PREFIX)/$(BIN_DIR)/$(TEST_CASE): $(PHYS_OBJ)
 
