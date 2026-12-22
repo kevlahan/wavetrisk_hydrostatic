@@ -34,8 +34,7 @@ module vert_diffusion_mod
   use diagnostics_mod, only : free_surface
   use domain_ops_mod,  only : compute_onescale, compute_onescale_to_patch, compute_owned_onescale_to_patch, computed_node
   use init_mod,        only : bottom_buoy_flux, bottom_friction, tau_mag, top_buoy_flux, wind_flux
-  use utils_mod,       only : dz_e, dz_i, interp, interp_e, phi_edge, phi_node, porous_density, &
-       uvw2zonal_merid_col
+  use utils_mod,       only : dz_e, dz_i, interp, interp_e, phi_edge, phi_node, porous_density
 
   use domain_mod, only : Domain, Float_Field, grid, Kv, Kt, dtemp, dmass, dvelo, mass, temp, velo, mean_m, mean_t, &
        sol, sol_mean, tke, topography, id_edge, idx
@@ -139,11 +138,27 @@ contains
     ! split_scalar_end keeps the increments of those columns)
     ! turbulent_diffusion also runs at the halo nodes of the (0,1) range and reads tke there: make its halos current
     ! (inverse_scalar_transform_1 leaves them stale)
-    if (tke_closure) call update_bdry (tke, NONE, 983)
+    if (tke_closure) then
+       call update_bdry (tke, NONE, 983)
+       ! The shear production of a column reads Kv at the far ends of its six edges (NEMO zdf_sh2): first Kv from the
+       ! current tke at every node, then exchanged, so that every halo slot holds its owner's Kv
+       do l = level_end, level_start, -1
+          call compute_onescale (tke_viscosity, l, z_null, 0, 1)
+       end do
+       Kv%bdry_uptodate = .false.
+       call update_bdry (Kv(1:zlevels-1), NONE, 985)
+    end if
 
+    ! The TKE solve of each column writes tke and Kt from the new tke. It reads the Kv of the neighbouring columns, so
+    ! the new Kv follows in a second pass (tke_viscosity), once every column is solved
     do l = level_end, level_start, -1
        call compute_onescale (turbulent_diffusion, l, z_null, 0, 1)
     end do
+    if (tke_closure) then
+       do l = level_end, level_start, -1
+          call compute_onescale (tke_viscosity, l, z_null, 0, 1)
+       end do
+    end if
     Kv%bdry_uptodate = .false.
     Kt%bdry_uptodate = .false.
     if (tke_closure) tke%bdry_uptodate = .false.
@@ -172,10 +187,9 @@ contains
     integer,      intent(in)    :: dims(2,N_BDRY+1)
 
     integer                          :: d, id, info, l
-    real(dp)                         :: diag_b, diag_t, eta, turb, z
-    real(dp), dimension(0:zlevels)   :: e, l_eps, l_k, Nsq,  dUdZ2
+    real(dp)                         :: diag_b, diag_t, eta, tau, turb, z
+    real(dp), dimension(0:zlevels)   :: e, Kt_c, l_eps, l_k, Nsq, P_sh, sh2
     real(dp), dimension(1:zlevels)   :: dz
-    real(dp), dimension(2,1:zlevels) :: uv
     real(dp), dimension(1:zlevels-1) :: dzl, diag, rhs, S1, S2
     real(dp), dimension(1:zlevels-2) :: diag_l, diag_u
     type(Coord)                      :: p
@@ -195,10 +209,10 @@ contains
              turb = C_eps * sqrt (e(l)) / l_eps(l)
           end if
 
-          S1(l) = Kv(l)%data(d)%elts(id) * dUdZ2(l) - Kt(l)%data(d)%elts(id) * Nsq(l)
+          S1(l) = P_sh(l) - Kt_c(l) * Nsq(l)
           if (patankar .and. S1(l) <= 0.0_dp) then ! Patankar "trick"
-             S1(l) = Kv(l)%data(d)%elts(id) * dUdZ2(l)
-             S2(l) = - turb - Kt(l)%data(d)%elts(id) * Nsq(l) / e(l)
+             S1(l) = P_sh(l)
+             S2(l) = - turb - Kt_c(l) * Nsq(l) / e(l)
           else
              S2(l) = - turb 
           end if
@@ -207,7 +221,7 @@ contains
        ! Dirichlet boundary conditions at the bottom (interface 0) and the free surface (interface zlevels), at the new
        ! time level: they enter the first and last rows of the system (couplings diag_b, diag_t)
        e(0)       = e_0
-       e(zlevels) = max (C_srf * tau_mag (p) / ref_density, e_min_srf)
+       e(zlevels) = max (C_srf * tau / ref_density, e_min_srf)
 
        ! Tridiagonal matrix and rhs entries for linear system (one row per interior interface 1 .. zlevels-1)
        if (zlevels == 2) then ! a single interior interface: one row, coupled to both boundary values
@@ -247,7 +261,15 @@ contains
           if (.not. patankar) e(l) = max (rhs(l), e_min)               ! ensure TKE is non-negative
        end do
 
-       call update_Kv_Kt
+       ! New tke, and Kt from it (the new Kv follows in tke_viscosity, once every column is solved)
+       do l = 1, zlevels
+          e(l) = max (e(l), e_min)
+          tke(l)%data(d)%elts(id) = e(l)
+       end do
+       call l_scales (dz, Nsq, tau, e, l_eps, l_k)
+       do l = 0, zlevels
+          Kt(l)%data(d)%elts(id) = Kt_tke (Kv_tke (e(l), l_k(l), Nsq(l)), Nsq(l), Richardson (Nsq(l), sh2(l)))
+       end do
     else ! analytic eddy diffusivity and eddy viscosity
        if (mode_split) then
           eta = sol(S_MASS,zlevels+1)%data(d)%elts(id) / phi_node (d, id, zlevels) ! the stored value is phi eta
@@ -268,88 +290,39 @@ contains
   contains
     
     subroutine init_diffuse
-      ! Initializations
-      
+      ! Initializations: layer thicknesses, N^2, tke, length scales, the squared shear and the shear production
+      ! Kv |du_h/dz|^2 at the interfaces from the edges (edge_shear, with Kv as tke_viscosity left it), and Kt for the
+      ! buoyancy sink of the TKE equation
+
       implicit none
-      
+
       integer  :: k, l
-      real(dp) :: Ri
 
       do k = 1, zlevels
          dz(k) = dz_i (dom, i, j, k, offs, dims, sol)
       end do
-      uv = uvw2zonal_merid_col (dom, i, j, offs, dims) ! horizontal velocity at the node in each layer (Perot)
 
       do l = 1, zlevels-1
          dzl(l) = interp (dz(l), dz(l+1))
       end do
 
-      do l = 0, zlevels
-         dUdZ2(l) = dUdZ_sq (l)
-      end do
-
-      do l = 0, zlevels
-         Nsq(l) = N_sq (dom, i, j, l, offs, dims, dz)
-      end do
+      Nsq = N_sq (dom, i, j, offs, dims, dz)
 
       e(0) = e_0
       do l = 1, zlevels
          e(l) = max (tke(l)%data(d)%elts(id), e_min)
       end do
 
-      call l_scales (dz, Nsq, tau_mag (p), e, l_eps, l_k)
+      tau = tau_mag (p)
+      call l_scales (dz, Nsq, tau, e, l_eps, l_k)
 
-      ! Eddy viscosity and eddy diffusivity for the TKE equation, from the current tke and stratification. Computed at
-      ! every step (formerly only at istep == 1, after a restart): nothing but tke is carried from step to step, so a
-      ! save keeps the closure's state exactly
-      do l = 0, zlevels
-         Ri = Richardson (Nsq(l), dUdZ2(l))
-         Kv(l)%data(d)%elts(id) = Kv_tke (e(l), l_k(l), Nsq(l))
-         Kt(l)%data(d)%elts(id) = Kt_tke (Kv(l)%data(d)%elts(id), Nsq(l), Ri)
+      call edge_shear (dom, i, j, offs, dims, dz, sh2, P_sh)
+
+      do l = 1, zlevels-1
+         Kt_c(l) = Kt_tke (Kv(l)%data(d)%elts(id), Nsq(l), Richardson (Nsq(l), sh2(l)))
       end do
-      
     end subroutine init_diffuse
-    
 
-    function dUdZ_sq (l) result(val)
-      ! ||du_h/dz||^2 = (du/dz)^2 + (dv/dz)^2 at interfaces 0 <= l <= zlevels, from the zonal and meridional velocity
-      ! reconstructed at the node (Perot) in each layer: the vector shear, as NEMO, so that a turning of the velocity
-      ! with depth counts (the difference of the speeds |u_h| does not see it). Zero at the bottom and the free surface
-      
-      implicit none
-      
-      integer, intent(in) :: l
-      real(dp)            :: val
-
-      if (l == 0 .or. l == zlevels) then
-         val = 0.0_dp
-      else
-         val = ( (uv(1,l+1) - uv(1,l))**2 + (uv(2,l+1) - uv(2,l))**2 ) / dzl(l)**2
-      end if
-    end function dUdZ_sq
-
-    subroutine update_Kv_Kt
-      ! Update eddy diffusivity and eddy viscosity
-      
-      implicit none
-      
-      real(dp) :: Ri ! Richardson number
-
-      ! Length scales
-      call l_scales (dz, Nsq, tau_mag (p), e, l_eps, l_k)
-
-      ! Eddy viscosity and eddy diffusivity at interfaces
-      do l = 0, zlevels
-         Ri = Richardson (Nsq(l), dUdZ2(l))
-         Kv(l)%data(d)%elts(id) = Kv_tke (e(l), l_k(l), Nsq(l))
-         Kt(l)%data(d)%elts(id) = Kt_tke (Kv(l)%data(d)%elts(id), Nsq(l), Ri)
-      end do
-
-      ! Assign tke
-      do l = 1, zlevels
-         tke(l)%data(d)%elts(id) = max (e(l), e_min)
-      end do
-    end subroutine update_Kv_Kt
     
 
     function coeff (dz, Kv) result(val)
@@ -364,6 +337,102 @@ contains
       val = dt * C_e * Kv / (dzl(l) * dz)
     end function coeff
   end subroutine turbulent_diffusion
+
+
+  subroutine tke_viscosity (dom, i, j, z_null, offs, dims)
+    ! Eddy viscosity Kv at the interfaces of node (i,j) from its stored tke and the state (as the TKE solve computes it)
+    implicit none
+
+    type(Domain), intent(inout) :: dom
+    integer,      intent(in)    :: i, j, z_null
+    integer,      intent(in)    :: offs(N_BDRY+1)
+    integer,      intent(in)    :: dims(2,N_BDRY+1)
+
+    integer                        :: d, id, k, l
+    real(dp), dimension(0:zlevels) :: e, l_eps, l_k, Nsq
+    real(dp), dimension(1:zlevels) :: dz
+
+    id = idx (i, j, offs, dims) + 1
+    d = dom%id + 1
+
+    do k = 1, zlevels
+       dz(k) = dz_i (dom, i, j, k, offs, dims, sol)
+    end do
+    Nsq = N_sq (dom, i, j, offs, dims, dz)
+    e(0) = e_0
+    do l = 1, zlevels
+       e(l) = max (tke(l)%data(d)%elts(id), e_min)
+    end do
+    call l_scales (dz, Nsq, tau_mag (dom%node%elts(id)), e, l_eps, l_k)
+
+    do l = 0, zlevels
+       Kv(l)%data(d)%elts(id) = Kv_tke (e(l), l_k(l), Nsq(l))
+    end do
+  end subroutine tke_viscosity
+
+
+  subroutine edge_shear (dom, i, j, offs, dims, dz, sh2, P_sh)
+    ! Squared vertical shear sh2 and shear production P_sh at the interfaces 0..zlevels of node (i,j), from the normal
+    ! velocities of its six edges weighted as the TRiSK kinetic energy (sum_e len_e pedlen_e u_e^2/(4 A) = |u_h|^2/2):
+    ! sh2 = sum_e w_e (du_e/dz)^2 with w_e = len_e pedlen_e/(2 A), the vector shear |du_h/dz|^2 on the C-grid, and
+    ! P_sh = sum_e w_e Kv_e (du_e/dz)^2 with Kv_e the edge Kv of the velocity solve (mean of the two end nodes, the
+    ! node's own where the far end is not computed): the shear production avm |du_h/dz|^2 of NEMO zdf_sh2, which
+    ! averages avm (du/dz)^2 over the faces of the cell. dz: the layer thicknesses of node (i,j). Zero at the bottom
+    ! and at the free surface
+    implicit none
+
+    type(Domain), intent(in)  :: dom
+    integer,      intent(in)  :: i, j
+    integer,      intent(in)  :: offs(N_BDRY+1)
+    integer,      intent(in)  :: dims(2,N_BDRY+1)
+    real(dp),     intent(in)  :: dz(1:zlevels)
+    real(dp),     intent(out) :: sh2(0:zlevels), P_sh(0:zlevels)
+
+    integer  :: d, e, eid, id, k, l
+    integer  :: idf(6), ifar(6), jfar(6)
+    logical  :: far_computed
+    real(dp) :: Kv_e, sq, w
+    real(dp) :: dze(1:zlevels), u(1:zlevels)
+
+    d  = dom%id + 1
+    id = idx (i, j, offs, dims)
+
+    ! The six edges: RT, DG, UP of node id (far ends E, NE, N) and those of W, SW, S that end at node id
+    ifar = [i+1, i+1, i, i-1, i-1, i  ]
+    jfar = [j,   j+1, j+1, j, j-1, j-1]
+    do e = 1, 6
+       idf(e) = idx (ifar(e), jfar(e), offs, dims)
+    end do
+
+    sh2  = 0.0_dp
+    P_sh = 0.0_dp
+    do e = 1, 6
+       select case (e)
+       case (1); eid = EDGE*id     + RT + 1
+       case (2); eid = EDGE*id     + DG + 1
+       case (3); eid = EDGE*id     + UP + 1
+       case (4); eid = EDGE*idf(4) + RT + 1
+       case (5); eid = EDGE*idf(5) + DG + 1
+       case (6); eid = EDGE*idf(6) + UP + 1
+       end select
+       w = dom%len%elts(eid) * dom%pedlen%elts(eid) * dom%areas%elts(id+1)%hex_inv / 2
+       do k = 1, zlevels
+          dze(k) = interp (dz(k), dz_i (dom, ifar(e), jfar(e), k, offs, dims, sol))
+          u(k)   = sol(S_VELO,k)%data(d)%elts(eid)
+       end do
+       far_computed = computed_node (dom, idf(e))
+       do l = 1, zlevels-1
+          if (far_computed) then
+             Kv_e = interp (Kv(l)%data(d)%elts(id+1), Kv(l)%data(d)%elts(idf(e)+1))
+          else
+             Kv_e = Kv(l)%data(d)%elts(id+1)
+          end if
+          sq = ((u(l+1) - u(l)) / interp (dze(l), dze(l+1)))**2
+          sh2(l)  = sh2(l)  + w * sq
+          P_sh(l) = P_sh(l) + w * Kv_e * sq
+       end do
+    end do
+  end subroutine edge_shear
   
 
   subroutine backwards_euler_temp (dom, i, j, z_null, offs, dims)
@@ -597,54 +666,34 @@ contains
   end subroutine backwards_euler_velo
   
 
-  function N_sq  (dom, i, j, l, offs, dims, dz) result(val)
-    ! Brunt-Vaisala number N^2 = -g drho/dz / rho0 at interface 0 <= l <= zlevels
-    
+  function N_sq (dom, i, j, offs, dims, dz) result(val)
+    ! Brunt-Vaisala frequency squared N^2 = -g drho/dz / rho0 at the interfaces 0..zlevels of node (i,j) from the total
+    ! buoyancy (mean + perturbation); at the bottom and the free surface the value of the nearest interior interface
     implicit none
-    
-    type(Domain), intent(inout) :: dom
-    integer,      intent(in)    :: i, j, l
-    integer,      intent(in)    :: offs(N_BDRY+1)
-    integer,      intent(in)    :: dims(2,N_BDRY+1)
-    real(dp),     intent(in)    :: dz(1:zlevels)
-    real(dp)                    :: val
 
-    val = 0.0_dp
-    if (l < zlevels .and. l > 0) then
-       val = eval (l)
-    elseif (l == 0) then
-       val = eval (1)
-    elseif (l == zlevels) then
-       val = eval(zlevels-1)
-    end if
-  contains
-    real(dp) function eval (l)
-      implicit none
-      integer, intent(in) :: l
+    type(Domain), intent(in) :: dom
+    integer,      intent(in) :: i, j
+    integer,      intent(in) :: offs(N_BDRY+1)
+    integer,      intent(in) :: dims(2,N_BDRY+1)
+    real(dp),     intent(in) :: dz(1:zlevels)
+    real(dp)                 :: val(0:zlevels)
 
-      real(dp) :: dzl
-      real(dp) :: b_above, b_below ! buoyancy above and below interface l
+    integer  :: d, id, k, l
+    real(dp) :: b(1:zlevels)
 
-      b_below = b (l)
-      b_above = b (l+1)
-      dzl = interp (dz(l), dz(l+1))
+    d = dom%id + 1
+    id = idx (i, j, offs, dims) + 1
 
-      eval = grav_accel * (b_above - b_below) / dzl ! - g drho/dz / rho0
-    end function eval
+    do k = 1, zlevels
+       b(k) = (sol_mean(S_TEMP,k)%data(d)%elts(id) + sol(S_TEMP,k)%data(d)%elts(id)) &
+            / (sol_mean(S_MASS,k)%data(d)%elts(id) + sol(S_MASS,k)%data(d)%elts(id))
+    end do
 
-    real(dp) function b (k)
-      ! Total buoyancy (mean + perturbation) of layer k
-      implicit none
-      integer, intent(in) :: k
-
-      integer :: d, id
-
-      d = dom%id + 1
-      id = idx (i, j, offs, dims) + 1
-
-      b = (sol_mean(S_TEMP,k)%data(d)%elts(id) + sol(S_TEMP,k)%data(d)%elts(id)) &
-           / (sol_mean(S_MASS,k)%data(d)%elts(id) + sol(S_MASS,k)%data(d)%elts(id))
-    end function b
+    do l = 1, zlevels-1
+       val(l) = grav_accel * (b(l+1) - b(l)) / interp (dz(l), dz(l+1)) ! - g drho/dz / rho0
+    end do
+    val(0)       = val(1)
+    val(zlevels) = val(zlevels-1)
   end function N_sq
 
   
