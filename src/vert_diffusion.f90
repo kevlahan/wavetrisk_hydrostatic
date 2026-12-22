@@ -32,10 +32,10 @@ module vert_diffusion_mod
 
   use arch_mod,        only : rank
   use comm_mpi_mod,    only : update_bdry
-  use diagnostics_mod, only : free_surface, kinetic_energy
+  use diagnostics_mod, only : free_surface
   use domain_ops_mod,  only : compute_onescale, compute_onescale_to_patch, compute_owned_onescale_to_patch
   use init_mod,        only : bottom_buoy_flux, bottom_friction, tau_mag, top_buoy_flux, wind_flux
-  use utils_mod,       only : dz_e, dz_i, interp, interp_e, phi_edge, porous_density
+  use utils_mod,       only : dz_e, dz_i, interp, interp_e, phi_edge, porous_density, uvw2zonal_merid
 
   use domain_mod, only : Domain, Float_Field, grid, Kv, Kt, dtemp, dmass, dvelo, mass, temp, velo, mean_m, mean_t, &
        sol, sol_mean, tke, topography, id_edge, idx
@@ -165,7 +165,8 @@ contains
     integer                          :: d, id, info, l
     real(dp)                         :: diag_b, diag_t, eta, turb, z
     real(dp), dimension(0:zlevels)   :: e, l_eps, l_k, Nsq,  dUdZ2
-    real(dp), dimension(1:zlevels)   :: dz, Umag
+    real(dp), dimension(1:zlevels)   :: dz
+    real(dp), dimension(2,1:zlevels) :: uv
     real(dp), dimension(1:zlevels-1) :: dzl, diag, rhs, S1, S2
     real(dp), dimension(1:zlevels-2) :: diag_l, diag_u
     type(Coord)                      :: p
@@ -259,7 +260,7 @@ contains
 
       do k = 1, zlevels
          dz(k) = dz_i (dom, i, j, k, offs, dims, sol)
-         Umag(k) = sqrt (2 * kinetic_energy (dom, i, j, k, offs, dims))
+         uv(:,k) = uvw2zonal_merid (dom, i, j, k, offs, dims) ! horizontal velocity at the node (Perot)
       end do
 
       do l = 1, zlevels-1
@@ -294,8 +295,9 @@ contains
     
 
     function dUdZ_sq (l) result(val)
-      ! ||du_h/dz||^2 at interfaces 0 <= l <= zlevels
-      ! (computed from twice TRiSK form of kinetic energy to use data from only a single colum)
+      ! ||du_h/dz||^2 = (du/dz)^2 + (dv/dz)^2 at interfaces 0 <= l <= zlevels, from the zonal and meridional velocity
+      ! reconstructed at the node (Perot) in each layer: the vector shear, as NEMO, so that a turning of the velocity
+      ! with depth counts (the difference of the speeds |u_h| does not see it). Zero at the bottom and the free surface
       
       implicit none
       
@@ -305,7 +307,7 @@ contains
       if (l == 0 .or. l == zlevels) then
          val = 0.0_dp
       else
-         val = ( (Umag(l+1) - Umag(l)) / dzl(l) )**2
+         val = ( (uv(1,l+1) - uv(1,l))**2 + (uv(2,l+1) - uv(2,l))**2 ) / dzl(l)**2
       end if
     end function dUdZ_sq
 
