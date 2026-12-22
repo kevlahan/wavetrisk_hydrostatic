@@ -321,14 +321,7 @@ SRC = kind.f90 \
 # =========================
 ifeq ($(PHYSICS),true)
 
-SIMPLEPHYSMODPATH := $(SRC_DIR)/physics/simple_physics/phyparam/include
-PHYSLIB_PATH      := $(SRC_DIR)/physics/simple_physics/phyparam/driver
-
-CPPFLAGS += -I$(SIMPLEPHYSMODPATH)
-LDFLAGS  += -L$(PHYSLIB_PATH)
-LDLIBS   += -lphyparam
-
--include $(SRC_DIR)/physics/Makefile.inc
+include $(SRC_DIR)/physics/Makefile.inc
 
 endif
 
@@ -345,7 +338,7 @@ EXE := $(PREFIX)/$(BIN_DIR)/$(TEST_CASE)
 
 .DEFAULT_GOAL := all
 
-.PHONY: all clean phys_package topography dirs
+.PHONY: all clean phys_package topography dirs FORCE
 
 all: $(EXE)
 
@@ -382,32 +375,7 @@ $(BUILD_DIR)/test.o: $(TEST_SRC)
 # =========================
 # Optional helper targets
 # =========================
-# The physics package was built with its own default flags (-std=f2003, i.e. unoptimized).
-# Optimize it without floating-point contraction, so that its arithmetic matches the
-# unoptimized build exactly.
-PHYS_F90FLAGS ?= -std=f2003 -O2 -g -march=native -ffp-contract=off
-
-# The package is written in default real: compile it in double precision, the precision of the
-# model (physics_simple.f90 passes real(dp)). Kept apart from PHYS_F90FLAGS so that it is always set.
-PHYS_REAL8 := -fdefault-real-8 -fdefault-double-8
-
-# A package built with other flags (e.g. the earlier single-precision build) is rebuilt from scratch:
-# its objects and module files would not match.
-PHYS_DIR   := $(SRC_DIR)/physics/simple_physics/phyparam
-PHYS_STAMP := $(PHYS_DIR)/obj/.f90flags
-
-phys_package:
-	@if [ -d $(PHYS_DIR)/obj ] && [ "$$(cat $(PHYS_STAMP) 2>/dev/null)" != "$(MPIF90) $(PHYS_F90FLAGS) $(PHYS_REAL8)" ]; then \
-		echo "Physics package flags changed: rebuilding it"; \
-		rm -f $(PHYS_DIR)/obj/*.o $(PHYS_DIR)/include/*.mod $(PHYS_DIR)/lib/libphyparam.so; fi
-	$(MAKE) -C $(PHYS_DIR) F90=$(MPIF90) F90FLAGS="$(PHYS_F90FLAGS) $(PHYS_REAL8)"
-	@echo "$(MPIF90) $(PHYS_F90FLAGS) $(PHYS_REAL8)" > $(PHYS_STAMP)
-
 clean:
 	rm -rf $(BUILD_DIR) \
 	       $(SRC_DIR)/test_case_module.f90 \
 	       $(SRC_DIR)/test.f90
-
-ifeq ($(PHYSICS),true)
-	$(MAKE) -C $(SRC_DIR)/physics/simple_physics/phyparam clean
-endif
