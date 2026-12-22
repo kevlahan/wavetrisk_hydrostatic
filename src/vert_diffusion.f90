@@ -208,25 +208,33 @@ contains
        e(0)       = e_0
        e(zlevels) = max (C_srf * tau_mag (p) / ref_density, e_min_srf)
 
-       ! Tridiagonal matrix and rhs entries for linear system
-       l = 1
-       diag_b    = - coeff (dz(l),   interp (Kv(l)%data(d)%elts(id), Kv(l-1)%data(d)%elts(id)))      ! coupling to e(0)
-       diag_u(l) = - coeff (dz(l+1), interp (Kv(l)%data(d)%elts(id), Kv(l+1)%data(d)%elts(id)))      ! super-diagonal
-       diag(l)   = 1.0_dp - diag_u(l) - diag_b - dt * S2(l)
-       rhs(l)    = e(l) + dt * S1(l) - diag_b * e(0)
+       ! Tridiagonal matrix and rhs entries for linear system (one row per interior interface 1 .. zlevels-1)
+       if (zlevels == 2) then ! a single interior interface: one row, coupled to both boundary values
+          l = 1
+          diag_b  = - coeff (dz(l),   interp (Kv(l)%data(d)%elts(id), Kv(l-1)%data(d)%elts(id)))      ! coupling to e(0)
+          diag_t  = - coeff (dz(l+1), interp (Kv(l)%data(d)%elts(id), Kv(l+1)%data(d)%elts(id)))      ! coupling to e(2)
+          diag(l) = 1.0_dp - diag_b - diag_t - dt * S2(l)
+          rhs(l)  = e(l) + dt * S1(l) - diag_b * e(0) - diag_t * e(zlevels)
+       else
+          l = 1
+          diag_b    = - coeff (dz(l),   interp (Kv(l)%data(d)%elts(id), Kv(l-1)%data(d)%elts(id)))      ! coupling to e(0)
+          diag_u(l) = - coeff (dz(l+1), interp (Kv(l)%data(d)%elts(id), Kv(l+1)%data(d)%elts(id)))      ! super-diagonal
+          diag(l)   = 1.0_dp - diag_u(l) - diag_b - dt * S2(l)
+          rhs(l)    = e(l) + dt * S1(l) - diag_b * e(0)
 
-       do l = 2, zlevels-2
-          diag_u(l)   = - coeff (dz(l+1), interp (Kv(l)%data(d)%elts(id), Kv(l+1)%data(d)%elts(id))) ! super-diagonal
-          diag_l(l-1) = - coeff (dz(l),   interp (Kv(l)%data(d)%elts(id), Kv(l-1)%data(d)%elts(id))) ! sub-diagonal
-          diag(l)     = 1.0_dp - (diag_u(l) + diag_l(l-1)) - dt * S2(l)
-          rhs(l)      = e(l) + dt * S1(l)
-       end do
+          do l = 2, zlevels-2
+             diag_u(l)   = - coeff (dz(l+1), interp (Kv(l)%data(d)%elts(id), Kv(l+1)%data(d)%elts(id))) ! super-diagonal
+             diag_l(l-1) = - coeff (dz(l),   interp (Kv(l)%data(d)%elts(id), Kv(l-1)%data(d)%elts(id))) ! sub-diagonal
+             diag(l)     = 1.0_dp - (diag_u(l) + diag_l(l-1)) - dt * S2(l)
+             rhs(l)      = e(l) + dt * S1(l)
+          end do
 
-       l = zlevels-1
-       diag_l(l-1) = - coeff (dz(l), interp (Kv(l)%data(d)%elts(id), Kv(l-1)%data(d)%elts(id)))      ! sub-diagonal
-       diag_t      = - coeff (dz(l+1), interp (Kv(l)%data(d)%elts(id), Kv(l+1)%data(d)%elts(id)))    ! coupling to e(zlevels)
-       diag(l)     = 1.0_dp - diag_l(l-1) - diag_t - dt * S2(l)
-       rhs(l)      = e(l) + dt * S1(l) - diag_t * e(zlevels)
+          l = zlevels-1
+          diag_l(l-1) = - coeff (dz(l), interp (Kv(l)%data(d)%elts(id), Kv(l-1)%data(d)%elts(id)))      ! sub-diagonal
+          diag_t      = - coeff (dz(l+1), interp (Kv(l)%data(d)%elts(id), Kv(l+1)%data(d)%elts(id)))    ! coupling to e(zlevels)
+          diag(l)     = 1.0_dp - diag_l(l-1) - diag_t - dt * S2(l)
+          rhs(l)      = e(l) + dt * S1(l) - diag_t * e(zlevels)
+       end if
 
        ! Solve tridiagonal linear system
        call dgtsv (zlevels-1, 1, diag_l, diag, diag_u, rhs, zlevels-1, info)
