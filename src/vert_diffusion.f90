@@ -35,7 +35,8 @@ module vert_diffusion_mod
   use diagnostics_mod, only : free_surface
   use domain_ops_mod,  only : compute_onescale, compute_onescale_to_patch, compute_owned_onescale_to_patch, computed_node
   use init_mod,        only : bottom_buoy_flux, bottom_friction, tau_mag, top_buoy_flux, wind_flux
-  use utils_mod,       only : dz_e, dz_i, interp, interp_e, phi_edge, porous_density, uvw2zonal_merid
+  use utils_mod,       only : dz_e, dz_i, interp, interp_e, phi_edge, phi_node, porous_density, &
+       uvw2zonal_merid
 
   use domain_mod, only : Domain, Float_Field, grid, Kv, Kt, dtemp, dmass, dvelo, mass, temp, velo, mean_m, mean_t, &
        sol, sol_mean, tke, topography, id_edge, idx
@@ -250,7 +251,7 @@ contains
        call update_Kv_Kt
     else ! analytic eddy diffusivity and eddy viscosity
        if (mode_split) then
-          eta = sol(S_MASS,zlevels+1)%data(d)%elts(id)
+          eta = sol(S_MASS,zlevels+1)%data(d)%elts(id) / phi_node (d, id, zlevels) ! the stored value is phi eta
        else
           eta = free_surface (dom, i, j, z_null, offs, dims, sol)
        end if
@@ -390,7 +391,7 @@ contains
     if (.not. split_col (dom, i, j, offs, dims)) return
 
     if (mode_split) then
-       eta = sol(S_MASS,zlevels+1)%data(d)%elts(id)
+       eta = sol(S_MASS,zlevels+1)%data(d)%elts(id) / phi_node (d, id, zlevels) ! the stored value is phi eta
     else
        eta = free_surface (dom, i, j, z_null, offs, dims, sol)
     end if
