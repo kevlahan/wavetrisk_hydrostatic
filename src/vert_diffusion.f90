@@ -36,7 +36,7 @@ module vert_diffusion_mod
   use domain_ops_mod,  only : compute_onescale, compute_onescale_to_patch, compute_owned_onescale_to_patch, computed_node
   use init_mod,        only : bottom_buoy_flux, bottom_friction, tau_mag, top_buoy_flux, wind_flux
   use utils_mod,       only : dz_e, dz_i, interp, interp_e, phi_edge, phi_node, porous_density, &
-       uvw2zonal_merid
+       uvw2zonal_merid_col
 
   use domain_mod, only : Domain, Float_Field, grid, Kv, Kt, dtemp, dmass, dvelo, mass, temp, velo, mean_m, mean_t, &
        sol, sol_mean, tke, topography, id_edge, idx
@@ -278,8 +278,8 @@ contains
 
       do k = 1, zlevels
          dz(k) = dz_i (dom, i, j, k, offs, dims, sol)
-         uv(:,k) = uvw2zonal_merid (dom, i, j, k, offs, dims) ! horizontal velocity at the node (Perot)
       end do
+      uv = uvw2zonal_merid_col (dom, i, j, offs, dims) ! horizontal velocity at the node in each layer (Perot)
 
       do l = 1, zlevels-1
          dzl(l) = interp (dz(l), dz(l+1))
