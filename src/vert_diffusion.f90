@@ -50,7 +50,7 @@ module vert_diffusion_mod
 
   
   ! Parameters for TKE closure 
-  logical :: enhance_diff = .false.              ! enhanced vertical diffusion in unstable regions with very small Nsq < Nsq_min 
+  logical :: enhance_diff = .false.              ! enhanced vertical diffusion in unstable regions, Nsq <= Nsq_min 
   logical :: patankar     = .false.              ! ensure positivity of TKE using "Patankar trick" if shear is weak and stratification is strong (T)
                                                  ! or enforce minimum value e_0 of TKE (F) (can produce noisy solutions if velocity is very small)
   real(dp) :: C_e         = 1.0_dp               
@@ -66,7 +66,7 @@ module vert_diffusion_mod
   real(dp) :: eps_s       = 1.0e-20_dp           ! background shear
   real(dp) :: kappa_VK    = 4.0e-1_dp            ! von Karman constant
 
-  real(dp) :: Kt_enh      = 1.0_dp               ! enhanced eddy diffusion for Nsq < Nsq_min
+  real(dp) :: Kt_enh      = 1.0_dp               ! enhanced eddy diffusion for Nsq <= Nsq_min
   real(dp) :: Kt_max      = 1.0e-2_dp            ! maximum eddy diffusion
   real(dp) :: Kt_min      = 1.2e-5_dp            ! minimum/initial eddy diffusion 
   real(dp) :: Kt_mol      = 1.0e-7_dp            ! molecular diffusivity of seawater (not used)
@@ -81,7 +81,7 @@ module vert_diffusion_mod
   real(dp) :: l_min       = 1.0e-2 * METRE       ! minimum mixing length: Kv_mol/(C_k sqrt(e_min)) 
 
   real(dp) :: Neps_sq     = 1.0e-20_dp           ! background shear
-  real(dp) :: Nsq_min     = 1.0e-12_dp           ! threshold for enhanced diffusion
+  real(dp) :: Nsq_min     = -1.0e-12_dp          ! threshold for enhanced diffusion: unstable N^2 (NEMO zdfevd: N^2 <= -1e-12)
 
   real(dp) :: rb_0        = 4.0e-4_dp            ! bottom friction
   real(dp) :: z_0         = 1.0e-1_dp            ! roughness parameter of free surface
