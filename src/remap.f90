@@ -12,6 +12,7 @@ module remap_mod
   use domain_mod,      only : Domain, Float_Field, sol, sol_mean, tke, topography, idx
   use domain_ops_mod,  only : apply_no_bdry2
   use init_mod,        only : z_coords 
+  use ppr_1d,          only : bcon_loose, mono_limit, p3e_method, ppm_method, rcon_ends, rmap_opts, rmap_work, rmap1d
   use utils_mod,       only :  phi_node, porous_density
   use vert_diffusion_mod, only : e_0, e_min
   
@@ -25,6 +26,11 @@ module remap_mod
   real(dp), parameter :: eps_r = 1e-8_dp
   
   type(Float_Field), allocatable, target :: old_mass(:)
+
+  ! PPR remap (remapPPR): method, end conditions and workspace, set once per remap in remap_vertical_coordinates
+  type(rmap_opts)               :: ppr_opts
+  type(rmap_work)               :: ppr_work
+  type(rcon_ends), dimension(1) :: ppr_bc_l, ppr_bc_r
 
   
   abstract interface
@@ -63,7 +69,7 @@ contains
     ! remap2W   = parabolic WENO reconstruction
     ! remap4    = parabolic WENO reconstruction enhanced by quartic power-law reconciliation step
     !                  (ensures continuity of both value and first derivative at each interface)
-    ! remapPPR = a selection of piecewise polynomial reconstructions written by Darren Engwirda (the options are specified in subroutine)
+    ! remapPPR  = piecewise parabolic reconstruction from Darren Engwirda's PPR library (see remapPPR)
 
     select case (remap_type)
     case ("0")
@@ -84,6 +90,13 @@ contains
        interpolate => remap4
     case ("PPR")
        interpolate => remapPPR
+
+       ppr_opts%edge_meth = p3e_method  ! edge values: cubic through the four adjacent layers
+       ppr_opts%cell_meth = ppm_method  ! layer profile: parabola
+       ppr_opts%cell_lims = mono_limit  ! monotone limiter
+       ppr_bc_l%bcopt     = bcon_loose  ! column ends: values extrapolated from the interior
+       ppr_bc_r%bcopt     = bcon_loose
+       call ppr_work%init (zlevels+1, 1, ppr_opts)
     case default
        if (rank == 0) write (6,'(a)') "Invalid remapping choice ... aborting"
        call abort_run
@@ -103,6 +116,7 @@ contains
 
     nullify (interpolate)
     deallocate (old_mass)
+    if (allocated (ppr_work%cell_func)) call ppr_work%free
   end subroutine remap_vertical_coordinates
   
 
@@ -1061,10 +1075,11 @@ contains
   
 
   subroutine remapPPR (N, var_new, z_new, var_old, z_old)
-    ! PPR remapping using Engwirda and Kelley (2016) algorithms
-    
-    use ppr_1d
-    
+    ! Conservative remap of the layer means var_old on the layers with edges z_old (increasing) to the layers with edges z_new,
+    ! with the PPR library of Engwirda and Kelley (2016, arXiv:1606.08188): edge values from the cubic through the four adjacent
+    ! layers (p3e), a parabola in each layer (ppm) made monotone by the Colella-Woodward limiter, exact integration over the
+    ! overlaps and a column correction that conserves the integral to round-off.
+    ! Method, end conditions and workspace (for N = zlevels layers) are set in remap_vertical_coordinates.
     implicit none
     
     integer,                  intent(in)  :: N
@@ -1072,60 +1087,11 @@ contains
     real(dp), dimension(0:N), intent(in)  :: z_old, z_new
     real(dp), dimension(1:N), intent(out) :: var_new
 
-    ! PPR and limiter type
-    integer,      parameter          :: order   = 2
-    character(*), parameter          :: limiter = "mono"
-    
-    integer, parameter               :: nvar = 1 ! number of variables to remap
-    integer, parameter               :: ndof = 1 ! number of finite volume degrees of freedom per cell (1 for finite volume)
-    real(dp), dimension(ndof,nvar,N) :: f_old, f_new
-    type(rmap_work)                  :: work
-    type(rmap_opts)                  :: opts
-    type(rcon_ends), dimension(nvar) :: bc_l, bc_r
+    real(dp), dimension(1,1,N) :: f_old, f_new ! (degrees of freedom per layer, variables, layers)
 
-    ! Order of edge interpolation: p1e (linear), p3e (cubic), p5e (quintic)
-    ! PPR method in cells: pcm (piecewise constant), plm (piecewise linear), ppm (piecewise parabolic), pqm (slope-limited piecewise quartic)
-    select case (order)
-    case (0)
-       opts%edge_meth = p1e_method
-       opts%cell_meth = pcm_method
-    case (1)
-       opts%edge_meth = p1e_method
-       opts%cell_meth = plm_method
-    case (2)
-       opts%edge_meth = p3e_method
-       opts%cell_meth = ppm_method
-    case (4)
-       opts%edge_meth = p5e_method
-       opts%cell_meth = pqm_method
-    end select
-
-    ! Slope limiter (null, mono, weno)
-    select case (limiter)
-    case ("null")
-       opts%cell_lims = null_limit
-    case ("mono")
-       opts%cell_lims = mono_limit
-    case ("weno")
-       opts%cell_lims = weno_limit
-    end select
-
-    ! Set boundary conditions at endpoints: loose (extrapolate), value (Dirichlet), slope (Neumann)
-    bc_l%bcopt = bcon_loose
-    bc_r%bcopt = bcon_loose
-
-    ! Initialize method workspace
-    call work%init (N+1, nvar, opts)
-    
-    ! Remap
-    f_old = 0.0_dp
-    f_new = 0.0_dp
-    f_old(ndof,nvar,:) = var_old
-    call rmap1d (N+1, N+1, nvar, ndof, z_old, z_new, f_old, f_new, bc_l, bc_r, work, opts)
-    var_new = f_new(ndof,nvar,:)
-
-    ! Clear method workspace
-    call work%free
+    f_old(1,1,:) = var_old
+    call rmap1d (N+1, N+1, 1, 1, z_old, z_new, f_old, f_new, ppr_bc_l, ppr_bc_r, ppr_work, ppr_opts)
+    var_new = f_new(1,1,:)
   end subroutine remapPPR
 
   

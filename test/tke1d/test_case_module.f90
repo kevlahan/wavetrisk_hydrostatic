@@ -145,8 +145,6 @@ contains
        write (6,'(A,i3)')     "zlevels                        = ", zlevels
        write (6,'(A,L1)')     "remap                          = ", remap
        write (6,'(A,L1)')     "sigma_z                        = ", sigma_z
-       write (6,'(a,a)')      "remapscalar_type               = ", trim (remapscalar_type)
-       write (6,'(a,a)')      "remapvelo_type                 = ", trim (remapvelo_type)
        write (6,'(a,i3)')     "iremap                         = ", iremap
        write (6,'(A,L1)')     "default_thresholds             = ", default_thresholds
        write (6,'(A,es10.4)') "tolerance                      = ", tol

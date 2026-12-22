@@ -71,7 +71,7 @@
         &   intent(inout) , optional :: tCPU
 
     !------------------------------------------- variables !
-        integer :: halo,ipos
+        integer :: ipos
         real*8  :: dmin,dmid
 
 #       ifdef __PPR_DOTIMER__
@@ -103,13 +103,11 @@
 
         __TIC__
 
-        if ( (opts%cell_meth.eq.ppm_method) &
-    &  .or.  (opts%cell_meth.eq.pqm_method) ) then
+        if (opts%cell_meth.eq.ppm_method) then
 
         select case (opts%edge_meth)
             case(p1e_method)
     !------------------------------------ 2nd-order method !
-            halo = +1
             call p1e(npos,nvar,ndof, &
             &        delx,fdat,      &
             &        bclo,bchi,      &
@@ -119,18 +117,7 @@
 
             case(p3e_method)
     !------------------------------------ 4th-order method !           
-            halo = +2
             call p3e(npos,nvar,ndof, &
-            &        delx,fdat,      &
-            &        bclo,bchi,      &
-            &        work%edge_func, &
-            &        work%edge_dfdx, &
-            &        opts,dmin)
-
-            case(p5e_method)
-    !------------------------------------ 6th-order method !           
-            halo = +3
-            call p5e(npos,nvar,ndof, &
             &        delx,fdat,      &
             &        bclo,bchi,      &
             &        work%edge_func, &
@@ -142,21 +129,6 @@
         end if
         
         __TOC__(tCPU,edge_time)
-
-    !-------------------------- compute oscil. derivatives !
-
-        __TIC__
-
-        if (opts%cell_lims.eq.weno_limit) then
-    
-            call oscli(npos,nvar,ndof, &
-            &          delx,fdat, &
-            &          work%cell_oscl, &
-            &          dmin)
-     
-        end if
-    
-        __TOC__(tCPU,oscl_time)
 
     !-------------------------- compute grid-cell profiles !
 
@@ -180,23 +152,8 @@
             call ppm(npos,nvar,ndof, &
             &        delx,fdat,fhat, &
             &        work%edge_func, &
-            &        work%cell_oscl, &
             &        dmin,&
-            &        opts%cell_lims, &
-            &        opts%wall_lims, &
-            &        halo )
-
-            case(pqm_method)
-    !------------------------------------ 5th-order method !
-            call pqm(npos,nvar,ndof, &
-            &        delx,fdat,fhat, &
-            &        work%edge_func, &
-            &        work%edge_dfdx, &
-            &        work%cell_oscl, &
-            &        dmin,&
-            &        opts%cell_lims, &
-            &        opts%wall_lims, &
-            &        halo )
+            &        opts%cell_lims)
 
         end select
 

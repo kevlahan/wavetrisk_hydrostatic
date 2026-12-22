@@ -33,8 +33,6 @@ program upwelling
   npts_penal         = 2                             ! number of points to smooth over in penalization
   timeint_type       = "RK3"                         ! always use RK4
   compressible       = .false.                       ! always run with incompressible equations
-  remapscalar_type   = "PPR"                         ! optimal remapping scheme
-  remapvelo_type     = "PPR"                         ! optimal remapping scheme
   
   Laplace_sclr = 1
   Laplace_divu = 1
