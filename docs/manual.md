@@ -126,6 +126,8 @@ VTK `Eta` (incompressible, [Section 7.11](#markdown-header-711-diagnostic-variab
 `spherical_harmonics` (`spec_type = "sphere"`): the least-squares expansion (SHTOOLS `SHExpandLSQ`) receives latitude and longitude in degrees, as SHTOOLS requires; it received radians, so all points were placed within about 1.6° of (0°N, 0°E) and the sphere spectrum was not that of the field.
 
 `spherical_harmonics` (`spec_type = "latlon"`): the velocity magnitude whose spectrum is computed (`cal_umag`) is sqrt(2K), K the TRiSK kinetic energy; it was sqrt(4K), √2 too large, so the `u` spectra were twice their value.
+
+`make_NCAR_topo` Laplacian smoothing (`nsmth_Laplace` > 0, [Section 5.2](#markdown-header-52-ncar-topography)): each edge's diffusion coefficient uses the mean area of its two cells, so both cells see the same flux and the area integral of the topography is conserved; it used the area of the cell being updated. Files made with `nsmth_Laplace = 0` are unchanged.
 ##### WAVETRISK 2.5
 The adaptive checkpoint implementation was significantly revised to improve scalability, robustness, and storage efficiency.
 
@@ -656,6 +658,8 @@ It is helpful to add symbolic links to the required data files and executables:
     ln -s ~/wavetrisk_hydrostatic/bin/cube_to_target
 </code>
 </pre>
+With `nsmth_Laplace` > 0 each level's topography is smoothed by that many explicit diffusion steps whose coefficient grows with the steepness r<sub>x0</sub> of each edge; the coefficient depends only on the edge, so the smoothing conserves the area integral of the topography.
+
 Note that `make_NCAR_topo` must be run on a single core.
 
 This generates the following topography data file (example for min_level=6, max_level=8 and 30 km smoothing):
