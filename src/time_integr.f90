@@ -494,6 +494,11 @@ contains
     ! Does not require extra solution variables.
     !
     ! This version implements the explicit-implicit free surface method used in the MITgcm.
+    ! The stages (RK_split) advance the baroclinic velocity with only the explicit part (1 - theta1) of the external
+    ! pressure gradient, at eta^n (u_star removes theta1 g grad eta^n from the trend): as in Kevlahan and Lemarie (2022,
+    ! sec. 3.1, Algorithm 2) the substeps neglect its implicit part, which enters once per step, after eta_update, as
+    ! - theta1 dt g grad eta^(n+1) in u_update (backward Euler correction, eq. 17). The same holds for the other *_split
+    ! schemes below
     
     implicit none
     
