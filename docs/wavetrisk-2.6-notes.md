@@ -65,6 +65,7 @@ This update fixes faults that made results depend on the number of tasks, on sav
 | VTK `OMEGA` includes B **u**·∇p<sub>s</sub>, which nearly cancelled before (half of each hexagon's edges had the wrong sign). | `OMEGA` in the VTK files of compressible runs. The solution is unchanged. |
 | VTK `Velocity_Vertical` (incompressible) is the layer's material vertical velocity, including the free-surface tendency, with the full **u**·∇z (it had half). | `Velocity_Vertical` in the VTK files of incompressible runs. The solution is unchanged. |
 | VTK `Eta` (incompressible) is the free-surface height: it was φη in the penalized region with `mode_split` and the layer-1 mass perturbation without. | `Eta` in the VTK files of incompressible runs. The solution is unchanged. |
+| The `spherical_harmonics` sphere spectrum file is named `run_id_vort_spectrum_sphere_CCCC_KKKK` (checkpoint, layer); the checkpoint number was overwritten by the layer and the second field was unset. | `spherical_harmonics` file names. |
 
 ### Checkpoints and restarts
 

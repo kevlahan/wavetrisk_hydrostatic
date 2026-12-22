@@ -122,6 +122,8 @@ VTK `OMEGA` ([Section 7.11](#markdown-header-711-diagnostic-variables)): the ter
 VTK `Velocity_Vertical` (incompressible, [Section 7.11](#markdown-header-711-diagnostic-variables)): w is the layer's material vertical velocity, its height tendency from the mass divergence of the layers below plus **u**·∇z. It was −`OMEGA`/(ρ<sub>0</sub>g) plus the mean of the six edges' slopes times velocity: the first part measured from the top, so it lacked the free-surface tendency, and the six-edge mean is half of **u**·∇z. The solution is unchanged. NPF-C7-RESULTS
 
 VTK `Eta` (incompressible, [Section 7.11](#markdown-header-711-diagnostic-variables)) is the free-surface height. With `mode_split` it was the barotropic variable φη, which is η times the porosity φ in the penalized (land) region; without `mode_split` it was the mass perturbation of layer 1. The solution is unchanged. NPF-C13-RESULTS
+
+`spherical_harmonics` (`spec_type = "sphere"`): the vorticity spectrum file is `run_id_vort_spectrum_sphere_CCCC_KKKK`, checkpoint and layer. It was named with the layer and an unset string.
 ##### WAVETRISK 2.5
 The adaptive checkpoint implementation was significantly revised to improve scalability, robustness, and storage efficiency.
 

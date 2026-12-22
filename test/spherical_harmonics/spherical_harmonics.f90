@@ -817,7 +817,7 @@ contains
     if (ierr /= 0) write(6,'(a,i1,a)') "Error status = ", ierr, " for routine SHPowerSpectrum"
 
     write (var_file1, '(i4.4)') cp_idx
-    write (var_file1, '(i4.4)') k
+    write (var_file2, '(i4.4)') k
     open (unit=10, file=trim(run_id)//'_vort_spectrum_sphere_'//var_file1//'_'//var_file2, &
          form="FORMATTED", status="REPLACE")
     do j = 1, lmax+1
