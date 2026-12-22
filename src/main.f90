@@ -60,7 +60,8 @@ module main_mod
 
 #ifdef PHYSICS
   use init_physics_mod,  only : init_physics, init_soil_grid, physics_initialized
-  use physics_trend_mod, only : physics_simple_step, trend_physics_Held_Suarez  
+  use physics_simple_mod,      only : physics_simple_step
+  use physics_Held_Suarez_mod, only : trend_physics_Held_Suarez
   use callkeys, only : lverbose
 #endif
 
