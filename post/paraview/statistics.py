@@ -40,6 +40,8 @@
 # --nproc N processes N snapshots at a time (about 16 GB each at J8Z60); results do not depend on N.
 #
 # All averages and rms values are weighted by the spherical areas of the cells.
+# --penalization-max 0.01 (default) also leaves out land in the other statistics (avg and rms);
+# their output starts with two header lines beginning with %.
 # Use lat1 = -90, lat2 = 90 for the entire sphere.
 
 # Output organization: 12 columns for each layer (includes time mean and std deviation for each quantity)  
@@ -259,60 +261,6 @@ def write_energy_diagnostics(output, run, k1, k2, t1, t2, lat1, lat2, options):
                      " ".join(f"{x:.10e}" for x in numbers) + "\n")
 
 
-def spherical_areas(data):
-    """Areas on the unit sphere of the cells of a lon-lat (degrees) polygonal mesh.
-
-    Each polygon is split into a fan of spherical triangles, whose areas are their
-    spherical excesses. Cells that collapse on the sphere (map edge at a pole) get 0.
-    """
-    lon, lat = np.deg2rad(vtk_to_numpy(data.GetPoints().GetData())[:, :2].astype(float)).T
-    xyz = np.column_stack((np.cos(lat) * np.cos(lon), np.cos(lat) * np.sin(lon), np.sin(lat)))
-    offsets = vtk_to_numpy(data.GetPolys().GetOffsetsArray())
-    points = vtk_to_numpy(data.GetPolys().GetConnectivityArray())
-    start, size = offsets[:-1], np.diff(offsets)
-    def dot(p, q):
-        return np.einsum("ij,ij->i", p, q)
-    area = np.zeros(len(size))
-    for j in range(1, size.max(initial=0) - 1):
-        cell = np.flatnonzero(size > j + 1)
-        a, b, c = (xyz[points[start[cell] + n]] for n in (0, j, j + 1))
-        area[cell] += 2 * np.arctan2(dot(a, np.cross(b, c)), 1 + dot(a, b) + dot(b, c) + dot(c, a))
-    area = np.abs(area)
-    area[area < 1e-14] = 0.0
-    return area
-
-
-def extract_band_with_area(data, lat1, lat2):
-    """Cells between latitudes lat1 and lat2, with their spherical areas as cell data "Area"."""
-    # --- normalize zonal region ---
-    if lat1 > lat2:
-        lat1, lat2 = lat2, lat1
-
-    # --- extract zonal region ---
-    xmin, xmax, ymin, ymax, zmin, zmax = data.GetBounds()
-    lo, hi = max(lat1, ymin), min(lat2, ymax)
-
-    box = vtk.vtkBox()
-    box.SetBounds(xmin, xmax, lo, hi, zmin, zmax)
-
-    ext = vtk.vtkExtractPolyDataGeometry()
-    ext.SetInputData(data)
-    ext.SetImplicitFunction(box)
-    ext.ExtractInsideOn()
-    ext.ExtractBoundaryCellsOn()
-    ext.Update()
-    band = ext.GetOutput()
-
-    # --- add per-cell spherical areas (works for polygonal polydata) ---
-    if band.GetNumberOfPolys() != band.GetNumberOfCells():
-        raise ValueError("Expected only polygonal cells")
-    area = numpy_to_vtk(spherical_areas(band), deep=True)
-    area.SetName("Area")
-    band.GetCellData().AddArray(area)
-
-    return band
-
-
 def vertical_profile_derivative(flux, heights):
     """Differentiate in physical z, allowing either layer ordering."""
     flux = np.asarray(flux, dtype=float)
@@ -333,6 +281,7 @@ def compute_avg (data, field, lat1, lat2) :
     band_with_area = extract_band_with_area(data, lat1, lat2)
 
     area_arr = band_with_area.GetCellData().GetArray("Area")
+    penal    = band_with_area.GetCellData().GetArray("Penalization")   # land mask, if present
 
     if field_type == "Scalar":
         scalar = band_with_area.GetCellData().GetArray(field)
@@ -357,6 +306,8 @@ def compute_avg (data, field, lat1, lat2) :
         A = area_arr.GetTuple1(i)
         if A <= 0.0:
             continue
+        if penal is not None and not penal.GetTuple1(i) < penalization_max:
+            continue   # land
         den += A
         
         theta = math.radians(ctrs.GetPoint(i)[0]) # longitude 
@@ -376,13 +327,13 @@ def compute_avg (data, field, lat1, lat2) :
             u     = zonal.GetTuple1(i)
             v     = meridional.GetTuple1(i)
             
-            num += 0.5 * math.sqrt(u * u + v * v) * A
+            num += 0.5 * (u * u + v * v) * A
         elif field_type == "DeltaSM":
             u     = zonal.GetTuple1(i)
             v     = meridional.GetTuple1(i)
             f     = 2.0 * Omega_planet * math.sin(phi)
             
-            num +=  math.sqrt(u * u + v * v) / f * A
+            num +=  math.sqrt(u * u + v * v) / abs(f) * A
         elif field_type == "DeltaI":
             u     = zonal.GetTuple1(i)
             v     = meridional.GetTuple1(i)
@@ -406,6 +357,7 @@ def compute_rms (data, field, lat1, lat2) :
     band_with_area = extract_band_with_area(data, lat1, lat2)
 
     area_arr = band_with_area.GetCellData().GetArray("Area")
+    penal    = band_with_area.GetCellData().GetArray("Penalization")   # land mask, if present
     
     if field_type == "Scalar":
         scalar = band_with_area.GetCellData().GetArray(field)
@@ -430,6 +382,8 @@ def compute_rms (data, field, lat1, lat2) :
         A = area_arr.GetTuple1(i)
         if A <= 0.0:
             continue
+        if penal is not None and not penal.GetTuple1(i) < penalization_max:
+            continue   # land
         den += A
         
         theta = math.radians(ctrs.GetPoint(i)[0]) # longitude 
@@ -445,25 +399,25 @@ def compute_rms (data, field, lat1, lat2) :
             Ro    = omega / f
             
             num += (Ro * Ro) * A
-        elif stat_type == "KE":
+        elif field_type == "KE":
             u     = zonal.GetTuple1(i)
             v     = meridional.GetTuple1(i)
             KE    = 0.5 * (u * u + v * v)
 
             num += (KE * KE) * A
-        elif stat_type == "DeltaSM":
+        elif field_type == "DeltaSM":
             u     = zonal.GetTuple1(i)
             v     = meridional.GetTuple1(i)
             f     = 2.0 * Omega_planet * math.sin(phi)
             
             num +=  (u * u + v * v) / (f * f) * A
-        elif stat_type == "DeltaI":
+        elif field_type == "DeltaI":
             u     = zonal.GetTuple1(i)
             v     = meridional.GetTuple1(i)
             beta  = 2.0 * Omega_planet * math.cos(phi) / Radius_planet
             
             num +=  math.sqrt(u * u + v * v) / beta * A
-        elif avg_type == "VertFluxKE":
+        elif field_type == "VertFluxKE":
             u     = zonal.GetTuple1(i)
             v     = meridional.GetTuple1(i)
             w     = vertical.GetTuple1(i)
@@ -559,8 +513,24 @@ if field_type == "EnergyDiagnostics":
         sys.exit("ERROR: nproc must be at least 1")
     print("EnergyDiagnostics assumes the requested layers span the complete water column.", flush=True)
 
+# f = 2 Omega sin(lat) vanishes at the equator and beta = 2 Omega cos(lat) / a at the poles,
+# so the band must not cross them (cells next to them would dominate the statistic).
+if field_type in ("Rossby", "DeltaSM") and min(lat1, lat2) < 0 < max(lat1, lat2):
+    sys.exit("ERROR: " + field_type + " divides by f, which is zero at the equator: use a band on one side of it")
+if field_type == "DeltaI" and max(abs(lat1), abs(lat2)) >= 90:
+    sys.exit("ERROR: DeltaI divides by beta, which is zero at the poles: use a band with |lat| < 90")
+
 if field_type == "Scalar":
     field = sys.argv[13] 
+
+# Options of the other statistics (EnergyDiagnostics has its own above)
+if field_type != "EnergyDiagnostics":
+    parser = argparse.ArgumentParser(description="Area-weighted band averages or rms")
+    parser.add_argument("--penalization-max", type=float, default=0.01, help="use only cells with Penalization below this value (inf: include land)")
+    stat_options = parser.parse_args(sys.argv[14:] if field_type == "Scalar" else sys.argv[13:])
+    penalization_max = stat_options.penalization_max
+    if not penalization_max > 0:
+        sys.exit("ERROR: penalization-max must be positive")
 
 if field_type == "Scalar":
     outfile = run+"_"+field+"_"+stat_type+".txt"
@@ -583,6 +553,9 @@ if field_type == "EnergyDiagnostics":
         sys.exit(f"ERROR: {error}")
 
 else:
+    # MATLAB load and numpy.loadtxt(comments="%") skip this header
+    f.write(f"% {field or field_type} {stat_type}: weighted by spherical cell areas; cells with Penalization < {penalization_max} (land left out), if the field is present\n")
+    f.write(f"% Latitudes {min(lat1, lat2)} to {max(lat1, lat2)} degrees; snapshots {t1} to {t2}; layers {k1} to {k2}. Columns: layer, time mean, time std\n")
     for k in range(k1, k2+1):
         ntime = 0
         mean  = 0.0      # running mean

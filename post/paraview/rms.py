@@ -1,4 +1,5 @@
 # Computes area integrated rms of either specified scalar or Rossby number in a zonal band  from longitude-latitude vtp files
+# Cells are weighted by their spherical areas (land included).
 # Usage: python rms.py base_vtk_file k1 k2 t1 t2 dt lat1 lat2 scl_Omega scl_radius rms_type field
 # rms_type = Scalar, Rossby, KE, DeltaSM, DeltaI, VertFluxKE
 # field    = Field to analyze:
@@ -26,33 +27,8 @@ from pathlib import Path
 def compute_rms (data, field, lat1, lat2) :
     # Integrated zonal rms statistics between latitudes lat1 and lat2
 
-    # --- normalize zonal region ---
-    if lat1 > lat2:
-        lat1, lat2 = lat2, lat1
-
-    # --- extract zonal region ---
-    xmin, xmax, ymin, ymax, zmin, zmax = data.GetBounds()
-    lo, hi = max(lat1, ymin), min(lat2, ymax)
-
-    box = vtk.vtkBox()
-    box.SetBounds(xmin, xmax, lo, hi, zmin, zmax)
-
-    ext = vtk.vtkExtractPolyDataGeometry()
-    ext.SetInputData(data)
-    ext.SetImplicitFunction(box)
-    ext.ExtractInsideOn()
-    ext.ExtractBoundaryCellsOn()
-    ext.Update()
-    band = ext.GetOutput()
-
-    # --- compute per-cell areas (works for polygonal polydata) ---
-    cellsz = vtk.vtkCellSizeFilter()
-    cellsz.SetInputData(band)
-    cellsz.SetComputeArea(True)
-    cellsz.SetComputeVolume(False)
-    cellsz.SetComputeLength(False)
-    cellsz.Update()
-    band_with_area = cellsz.GetOutput()
+    # --- zonal band, with the spherical areas of its cells as "Area" ---
+    band_with_area = extract_band_with_area(data, lat1, lat2)
 
     area_arr = band_with_area.GetCellData().GetArray("Area")
     
@@ -172,6 +148,13 @@ lat2       = float(sys.argv[8])
 scl_Omega  = float(sys.argv[9])
 scl_radius = float(sys.argv[10])
 rms_type   = sys.argv[11]
+# f = 2 Omega sin(lat) vanishes at the equator and beta = 2 Omega cos(lat) / a at the poles,
+# so the band must not cross them (cells next to them would dominate the statistic).
+if rms_type in ("Rossby", "DeltaSM") and min(lat1, lat2) < 0 < max(lat1, lat2):
+    sys.exit("ERROR: " + rms_type + " divides by f, which is zero at the equator: use a band on one side of it")
+if rms_type == "DeltaI" and max(abs(lat1), abs(lat2)) >= 90:
+    sys.exit("ERROR: DeltaI divides by beta, which is zero at the poles: use a band with |lat| < 90")
+
 if rms_type == "Scalar":
     field = sys.argv[12] 
 
