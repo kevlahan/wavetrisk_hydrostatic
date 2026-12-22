@@ -893,6 +893,13 @@ contains
     idS  = idx (i,   j-1, offs, dims)
     idW  = idx (i-1, j,   offs, dims)
 
+    ! Dual lengths from the circumcentres of the two triangles beside each edge. At a pentagon corner the outer edge of the
+    ! merged triangle has no true dual length here, since one of its two triangles is the merged half and the other uses a
+    ! phantom or second-ring corner slot: RT(-1,-1) at IJMINUS, RT(PATCH_SIZE-1,-1) at IPLUSJMINUS and UP(-1,PATCH_SIZE-1)
+    ! at IMINUSJPLUS get the value of these formulas, and RT(PATCH_SIZE,PATCH_SIZE+1) at IJPLUS is never set (0). None of
+    ! the four is read: no flux is computed on these halo edges (step1), Qperp reads only the hexagons of patch nodes and of
+    ! the halo-row ends, and KE, divergence and theta_max read them only at halo nodes off the patch (checked by setting
+    ! the four to NaN: results unchanged, NPF 21 Dec 2026)
     dom%pedlen%elts(EDGE*id+RT+1) = dist (dom%ccentre%elts(TRIAG*idS+UPLT+1), dom%ccentre%elts(TRIAG*id +LORT+1))
     dom%pedlen%elts(EDGE*id+DG+1) = dist (dom%ccentre%elts(TRIAG*id +UPLT+1), dom%ccentre%elts(TRIAG*id +LORT+1))
     dom%pedlen%elts(EDGE*id+UP+1) = dist (dom%ccentre%elts(TRIAG*id +UPLT+1), dom%ccentre%elts(TRIAG*idW+LORT+1))
