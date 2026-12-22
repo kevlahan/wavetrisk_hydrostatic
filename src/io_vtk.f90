@@ -16,7 +16,7 @@ module io_vtk_mod
   use integrate_mod,      only : active_level, pre_levelout, post_levelout, save_tri
   use ops_mod,            only : step1
   use multi_level_mod,    only : cpt_or_restr_flux, PLUS_DIV
-  use utils_mod,          only : interp_UVW_latlon, hex2tri2, interp, porous_density, z_i, zero_float
+  use utils_mod,          only : interp_UVW_latlon, hex2tri2, interp, phi_node, porous_density, z_i, zero_float
   
   implicit none
 
@@ -698,11 +698,7 @@ contains
       if (compressible) then
          outv(4) = Ps       
       else                                                                                 
-         if (mode_split) then                                                                           ! free surface perturbation
-            outv(4) = hex2tri2 (real(sol(S_MASS,zlevels+1)%data(d)%elts(neigh_id),kind=sp), hex_area, tri_area, t) 
-         else
-            outv(4) = hex2tri2 (real(sol(S_MASS,1)%data(d)%elts(neigh_id),kind=sp),         hex_area, tri_area, t) 
-         end if
+         outv(4) = hex2tri2 (real(eta_node (d, neigh_id), kind=sp), hex_area, tri_area, t)               ! free surface eta
       end if
       outv(5)  = hex2tri2 (temperature,                                           hex_area, tri_area, t) ! temperature (compressible) or density (incompressible)
       outv(6)  = hex2tri2 (real(dom%u_zonal%elts(neigh_id),             kind=sp), hex_area, tri_area, t) ! zonal velocity
@@ -843,11 +839,7 @@ contains
       if (compressible) then
          outv(4) = Ps      
       else                                                                                 
-         if (mode_split) then                                       ! free surface perturbation
-            outv(4) = real (sol(S_MASS,zlevels+1)%data(d)%elts(id+1), kind=sp)
-         else
-            outv(4) = real (sol(S_MASS,1)%data(d)%elts(id+1), kind=sp)
-         end if
+         outv(4:4) = real (eta_node (d, [id+1]), kind=sp)             ! free surface eta
       end if
       outv(5)  = temperature                                        ! temperature (compressible) or density (incompressible)
       outv(6)  = real (dom%u_zonal%elts(id+1),             kind=sp) ! zonal velocity
@@ -889,6 +881,31 @@ contains
          dom%areas%elts(id+1)%part(6) * dom%vort%elts(TRIAG*idS +UPLT+1) &
          ) * dom%areas%elts(id+1)%hex_inv, kind=sp)
   end function vorticity
+
+  function eta_node (d, id_i) result(eta)
+    ! Free surface height eta [m] above the mean sea level at nodes id_i of Domain d (incompressible). With mode_split it is
+    ! the barotropic variable sol(S_MASS,zlevels+1) = phi eta divided by the porosity phi (as barotropic_2d reads it);
+    ! without, the layers' total thickness plus the topography (diagnostics_mod free_surface)
+    implicit none
+
+    integer, intent(in) :: d, id_i(:)
+    real(dp)            :: eta(size(id_i))
+
+    integer :: k, n
+
+    do n = 1, size(id_i)
+       if (mode_split) then
+          eta(n) = sol(S_MASS,zlevels+1)%data(d)%elts(id_i(n)) / phi_node (d, id_i(n), zlevels)
+       else
+          eta(n) = topography%data(d)%elts(id_i(n))
+          do k = 1, zlevels
+             eta(n) = eta(n) + (sol_mean(S_MASS,k)%data(d)%elts(id_i(n)) + sol(S_MASS,k)%data(d)%elts(id_i(n))) &
+                  / porous_density (d, id_i(n), k)
+          end do
+       end if
+    end do
+  end function eta_node
+
 
   subroutine omega_velocity
     ! Computes vertical velocity in pressure coordinates D_t P = OMEGA [Pa/s] (compressible), stored in vel_vert
