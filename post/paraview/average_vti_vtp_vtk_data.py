@@ -1,32 +1,76 @@
-# Average all .vtk, .vti, or .vtp files in current directory.
+# Average all .vtk, .vti, or .vtp files in current directory, or all WaveTRISK exports in it.
 # Automatically averages both point-data and cell-data arrays.
 #
 # Assumptions:
-#   - directory contains only one of: .vtk, .vti, .vtp
+#   - directory contains only one of: .vtk, .vti, .vtp, WaveTRISK exports
 #   - all files have identical geometry/topology
 #   - all files have identical point-data and cell-data arrays
 #   - array shapes/components match across files
+#
+# WaveTRISK exports (<run>_<tttt>_tri.vtp or <run>_<tttt>_hex.vtu, one file per export with every layer, read with
+# wt_vtk.py):
+#   average_vti_vtp_vtk_data.py              averages every layer's arrays -> average.vtp (or average.vtu)
+#   average_vti_vtp_vtk_data.py --layer K    averages layer K under the plain array names (Temperature, ...) ->
+#                                            average.vtk, as averaging the per-layer files <run>_tri_<kkk>_<tttt>.vtk
+# --layer K also reads old exports (<run>_tri_<tttt>.vtk.tgz archives).
 
+import argparse
 import glob
+import os
+import sys
 import numpy as np
 import vtk
 from vtk.util import numpy_support
+
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))   # wt_vtk.py, also when this script is linked
+from wt_vtk import open_export, parse_export
+
+ap = argparse.ArgumentParser(description="Average the .vtk, .vti or .vtp files, or the WaveTRISK exports, of the "
+                                         "current directory.")
+ap.add_argument("--layer", type=int, help="WaveTRISK exports: average layer K only, written as average.vtk")
+args = ap.parse_args()
 
 
 # ------------------------------------------------------------
 # Detect file type
 # ------------------------------------------------------------
 
+export_files = sorted(f for f in glob.glob("*.vtp") + glob.glob("*.vtu") + glob.glob("*.vtk.tgz") if parse_export(f))
+new_exports = [f for f in export_files if not f.endswith(".vtk.tgz")]
+
 vtk_files = sorted(glob.glob("*.vtk"))
 vti_files = sorted(glob.glob("*.vti"))
-vtp_files = sorted(glob.glob("*.vtp"))
+vtp_files = sorted(f for f in glob.glob("*.vtp") if f not in export_files)
+
+if args.layer is not None:
+    if not export_files:
+        raise FileNotFoundError("--layer: no WaveTRISK export (<run>_<tttt>_tri.vtp, _hex.vtu or .vtk.tgz) found.")
+    if len({parse_export(f)[2] for f in export_files}) > 1:
+        raise RuntimeError("Found exports of both grids (tri and hex). Keep only one.")
+    vtk_files, vti_files, vtp_files = [], [], []
+elif new_exports:
+    if vtk_files or vti_files or vtp_files or len({parse_export(f)[2] for f in new_exports}) > 1:
+        raise RuntimeError("Found WaveTRISK exports and other files (or exports of both grids). Keep only one type.")
 
 types_present = sum(bool(x) for x in (vtk_files, vti_files, vtp_files))
 
 if types_present > 1:
     raise RuntimeError("Found more than one file type among .vtk, .vti, .vtp. Keep only one type.")
 
-if vti_files:
+if args.layer is not None:
+    files = export_files
+    Writer = vtk.vtkDataSetWriter
+    output_name = "average.vtk"
+    filetype = "layer"
+
+elif new_exports:
+    files = new_exports
+    hex_grid = files[0].endswith(".vtu")
+    Writer = vtk.vtkXMLUnstructuredGridWriter if hex_grid else vtk.vtkXMLPolyDataWriter
+    output_name = "average.vtu" if hex_grid else "average.vtp"
+    filetype = "export"
+
+elif vti_files:
     files = vti_files
     Reader = vtk.vtkXMLImageDataReader
     Writer = vtk.vtkXMLImageDataWriter
@@ -52,6 +96,11 @@ else:
 
 
 def read_dataset(filename):
+    if filetype == "layer":
+        return open_export(filename).layer(args.layer)
+    if filetype == "export":
+        return open_export(filename).all_layers()
+
     reader = Reader()
     reader.SetFileName(filename)
 
@@ -162,7 +211,8 @@ ncells = first.GetNumberOfCells()
 point_sums = initialize_sums(first.GetPointData())
 cell_sums  = initialize_sums(first.GetCellData())
 
-print(f"Detected file type: .{filetype}")
+print(f"Detected file type: {filetype if filetype in ('layer', 'export') else '.' + filetype}"
+      + (f" {args.layer}" if filetype == "layer" else ""))
 print(f"Found {len(files)} files")
 print(f"Number of points: {npoints}")
 print(f"Number of cells:  {ncells}")
@@ -210,7 +260,7 @@ writer = Writer()
 writer.SetFileName(output_name)
 writer.SetInputData(output)
 
-if filetype == "vtk":
+if filetype in ("vtk", "layer"):
     writer.SetFileTypeToBinary()
     # For debugging legacy VTK output, you can instead use:
     # writer.SetFileTypeToASCII()

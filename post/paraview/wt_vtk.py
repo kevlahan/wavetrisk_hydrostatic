@@ -17,6 +17,8 @@ written for the old per-layer files reads both.
     e = Export("SimpleJ5Z30", 12)          # finds <run>_0012_tri.vtp, else the old archive or files
     e.layers                                # [0, 1, ..., 30] or [1, ..., 30]
     data = e.layer(5)                       # vtkPolyData of layer 5: Level, ..., P/Ps, dz
+    every = e.all_layers()                  # vtkPolyData of the whole export (current format only)
+    e = open_export("SimpleJ5Z30_0012_tri.vtp")   # the same, from a file name
     u, pps = e.arrays(5, ["Velocity_Zonal", "P/Ps"])   # numpy arrays of layer 5 only
 """
 import re
@@ -47,6 +49,31 @@ def old_archive_path(run, t, grid="tri", directory="."):
 
 def old_layer_name(run, k, t, grid="tri"):
     return f"{run}_{grid}_{k:03d}_{t:04d}.vtk"
+
+
+EXPORT_RE = re.compile(r"^(?P<run>.+)_(?P<t>\d{4})_(?P<grid>tri|hex)\.(vtp|vtu)$")
+OLD_ARCHIVE_RE = re.compile(r"^(?P<run>.+)_(?P<grid>tri|hex)_(?P<t>\d{4})\.vtk\.tgz$")
+
+
+def parse_export(path):
+    """(run, t, grid) of an export's file name, current format or old archive; None if the name is not an export's"""
+    name = Path(path).name
+    m = EXPORT_RE.match(name)
+    if m and (m["grid"] == "tri") == name.endswith(".vtp"):
+        return m["run"], int(m["t"]), m["grid"]
+    m = OLD_ARCHIVE_RE.match(name)
+    if m:
+        return m["run"], int(m["t"]), m["grid"]
+    return None
+
+
+def open_export(path):
+    """Export of a file name <run>_<tttt>_tri.vtp, <run>_<tttt>_hex.vtu or an old archive <run>_tri_<tttt>.vtk.tgz"""
+    parsed = parse_export(path)
+    if parsed is None:
+        raise ValueError(f"{path} is not a WaveTRISK export")
+    run, t, grid = parsed
+    return Export(run, t, grid, Path(path).parent)
 
 
 def header_counts(path):
@@ -123,6 +150,7 @@ class Export:
         out = (vtkPolyData if self.grid == "tri" else vtkUnstructuredGrid)()
         out.DeepCopy(r.GetOutput())
         out.GetFieldData().Initialize()   # Layers and TimeValue describe the export, not a layer
+        (out.GetPolys() if self.grid == "tri" else out.GetCells()).ConvertTo64BitStorage()   # as the legacy reader
         return out
 
     def _xml_names(self, k):
@@ -189,6 +217,12 @@ class Export:
                 a.SetName(o)
             cd.AddArray(a)
         return self._surface_layer(data) if k == 0 else data
+
+    def all_layers(self):
+        """The whole current-format export as one dataset (every layer's arrays under their file names, no field data)"""
+        if self.format != "xml":
+            raise ValueError(f"{self.run} export {self.t}: an old-format export is read one layer at a time")
+        return self._read(self.names)
 
     def arrays(self, k, names):
         """numpy arrays (one value per cell) of fields names (old names) of layer k"""

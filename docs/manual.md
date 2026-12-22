@@ -427,7 +427,7 @@ The grid is the same in every layer, so the file holds it once: the points (vert
 | `Temperature_kkk` or `Density_kkk`, `Velocity_Zonal_kkk`, `Velocity_Meridional_kkk`, `OMEGA_kkk` or `Velocity_Vertical_kkk`, `Vorticity_kkk`, `Geopot_Height_kkk`, `P/Ps_kkk`, `dz_kkk` | layer `kkk` = `001` ... | the layer's fields ([Section 7.11](#markdown-header-711-diagnostic-variables)) |
 | `Temperature_000` | surface | surface temperature (Simple physics only) |
 
-The field data holds `Layers` (the layer numbers in the file) and `TimeValue` (time in days). Every array is compressed with zlib in VTK's block format, so `paraview` opens the file directly (choose the layer's array to colour by), and a reader loads only the arrays it selects: one layer of a 60-layer drake export is read without reading the other 59. The file is written by rank 0 as the layers are computed; the grid and the layer-independent fields are found and gathered once, not once per layer.
+The field data holds `Layers` (the layer numbers in the file) and `TimeValue` (time in days). Every array is compressed with zlib in VTK's block format, so `paraview` opens the file directly (choose the layer's array to colour by), and a reader loads only the arrays it selects: one layer of a 60-layer drake export is read without reading the other 59. The file is written by rank 0 as the layers are computed; the grid and the layer-independent fields are found and gathered once, not once per layer. The compression uses the zlib library, linked with `-lz` (in the `Makefile`; zlib is part of Linux, macOS and the cluster software stacks).
 
 Why this form: in a file per layer the grid and the layer-independent fields were repeated in every file (55 % of the bytes), and writing and archiving the repeated data cost about as many seconds as 15 drake time steps. One file with the grid once, compressed per array, is about half the size of the archive of per-layer files (drake J6 60 layers: 0.6 GB instead of 1.07 GB per export) and is written about ten times faster, without an archive step, and VTK and ParaView still read it without any conversion.
 
@@ -528,8 +528,10 @@ Other scripts in `~/post/paraview`:
     lonlat_to_pressure_level.py   : Time-averaged lon-lat fields interpolated to a pressure level.
     native_zonal_statistics.py    : Zonal climatologies computed directly from the spherical triangular layers.
     plot_zonal_statistics.py      : Plots pooled zonal statistics from a vti file or statistics archive.
-    average_vti_vtp_vtk_data.py   : Averages all .vtk, .vti or .vtp files in a directory.
-    diff_vti_vtp_vtk_data.py      : Difference of two .vtk, .vti or .vtp data sets.
+    average_vti_vtp_vtk_data.py   : Averages all .vtk, .vti or .vtp files in a directory, or all exports (every layer,
+                                    or one layer with --layer K, written as average.vtk).
+    diff_vti_vtp_vtk_data.py      : Difference of two .vtk, .vti or .vtp data sets, or of two exports (every layer,
+                                    or one layer with --layer K).
     integrate_vti_vert.py         : Vertical integration of .vti data.
     vtp2vti.py                    : Converts .vtp data to .vti image data.
     count_triangles.py            : Counts the triangular cells of the exports (from the file headers).
@@ -1440,3 +1442,5 @@ To load a saved state:
 <a id="markdown-header-9-VTK-data-analysis"></a>
 ## 9. VTK data analysis
 An extensive set of python codes are provided in `~/post/paraview` for performing various conversions (e.g., from `vtk` to `vti` or `vtp` format), for constructing a 3D data set from the layer data and performing statistical analysis using the `vtk` data files. For example, `xyz2lonlat.py` computes the longitude-latitude projection from the spherical data, while `xyz2lonlat_layers.py` is a parallel version to do the conversion for all layers. The scripts are listed in [Section 4.2](#markdown-header-42-data-analysis-of-vtk-files-using-python-scripts).
+
+The scripts that read the exports themselves (`run_tttt_tri.vtp`, [Section 4.1](#markdown-header-41-viewing-spherical-data-with-paraview)) do so through `wt_vtk.py`, one layer at a time and with the plain field names: `xyz2lonlat.py`, `xyz2lonlat_layers.py`, `native_zonal_statistics.py`, `average_vti_vtp_vtk_data.py`, `diff_vti_vtp_vtk_data.py` and `count_triangles.py` (which reads only the file header). They also read the per-layer archives of earlier versions. The other scripts read the longitude-latitude files `run_tri_lonlat_zzz_tttt.vtp` written by `xyz2lonlat.py`, or the `.vti` images made from them, whose arrays have the plain field names layer by layer (`Penalization` is that layer's mask), so ParaView state files and scripts written for them are unchanged. A tool that needs one legacy file per layer gets it from `wt_vtk_expand.py`.
