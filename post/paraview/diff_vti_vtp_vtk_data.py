@@ -1,4 +1,10 @@
 #!/usr/bin/env pvpython
+# A - B of the matching arrays of two .vtk, .vti or .vtp files, or of two WaveTRISK exports
+# (<run>_<tttt>_tri.vtp or <run>_<tttt>_hex.vtu, read with wt_vtk.py):
+#   diff_vti_vtp_vtk_data.py A.vtp B.vtp out.vtp              every layer's arrays
+#   diff_vti_vtp_vtk_data.py A.vtp B.vtp out.vtk --layer K    layer K under the plain array names (Temperature, ...),
+#                                                             as the per-layer files <run>_tri_<kkk>_<tttt>.vtk
+# --layer K also reads old exports (<run>_tri_<tttt>.vtk.tgz archives).
 
 import argparse
 import sys
@@ -11,9 +17,14 @@ from vtkmodules.vtkIOXML import (
     vtkXMLImageDataWriter,
     vtkXMLPolyDataReader,
     vtkXMLPolyDataWriter,
+    vtkXMLUnstructuredGridReader,
+    vtkXMLUnstructuredGridWriter,
 )
 from vtkmodules.vtkIOLegacy import vtkDataSetReader, vtkDataSetWriter
 from vtkmodules.util.numpy_support import vtk_to_numpy, numpy_to_vtk
+
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))   # wt_vtk.py, also when this script is linked
+from wt_vtk import open_export, parse_export
 
 
 def dataset_type_from_extension(path):
@@ -23,13 +34,20 @@ def dataset_type_from_extension(path):
         return "vti", vtkXMLImageDataReader, vtkXMLImageDataWriter
     if ext == ".vtp":
         return "vtp", vtkXMLPolyDataReader, vtkXMLPolyDataWriter
+    if ext == ".vtu":
+        return "vtu", vtkXMLUnstructuredGridReader, vtkXMLUnstructuredGridWriter
     if ext == ".vtk":
         return "vtk", vtkDataSetReader, vtkDataSetWriter
 
-    raise ValueError(f"Unsupported extension {ext!r}; expected .vti, .vtp, or .vtk")
+    raise ValueError(f"Unsupported extension {ext!r}; expected .vti, .vtp, .vtu or .vtk")
 
 
-def read_dataset(path, Reader, dtype):
+def read_dataset(path, Reader, dtype, layer=None):
+    if layer is not None:
+        return open_export(path).layer(layer)
+    if parse_export(path) and not path.endswith(".vtk.tgz"):
+        return open_export(path).all_layers()
+
     r = Reader()
     r.SetFileName(path)
 
@@ -305,6 +323,8 @@ def main():
     ap.add_argument("--strict", action="store_true")
     ap.add_argument("--list", action="store_true")
     ap.add_argument("--strict-dupes", action="store_true")
+    ap.add_argument("--layer", type=int,
+                    help="A and B are WaveTRISK exports: difference of layer K, written as .vtk")
     ap.add_argument(
         "--ascii",
         action="store_true",
@@ -313,8 +333,15 @@ def main():
 
     args = ap.parse_args()
 
-    dtypeA, ReaderA, _ = dataset_type_from_extension(args.A)
-    dtypeB, ReaderB, _ = dataset_type_from_extension(args.B)
+    if args.layer is not None:
+        for path in (args.A, args.B):
+            if not parse_export(path):
+                raise RuntimeError(f"--layer: {path} is not a WaveTRISK export")
+        dtypeA = dtypeB = "vtk"   # one layer of an export is an old per-layer .vtk dataset
+        ReaderA = ReaderB = None
+    else:
+        dtypeA, ReaderA, _ = dataset_type_from_extension(args.A)
+        dtypeB, ReaderB, _ = dataset_type_from_extension(args.B)
     dtypeO, _, WriterO = dataset_type_from_extension(args.out)
 
     if dtypeA != dtypeB:
@@ -327,8 +354,8 @@ def main():
             f"Output extension must match input type: expected .{dtypeA}"
         )
 
-    A = read_dataset(args.A, ReaderA, dtypeA)
-    B = read_dataset(args.B, ReaderB, dtypeB)
+    A = read_dataset(args.A, ReaderA, dtypeA, args.layer)
+    B = read_dataset(args.B, ReaderB, dtypeB, args.layer)
 
     if dtypeA == "vti" and args.mode in ("point", "cell", "all"):
         A, B = average_fine_vti(A, B)
