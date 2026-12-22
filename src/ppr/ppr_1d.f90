@@ -90,10 +90,10 @@
 
     type rcon_opts
     !------------------------------- parameters for RCON1D !
-        integer :: edge_meth
-        integer :: cell_meth
-        integer :: cell_lims
-        integer :: wall_lims
+        integer :: edge_meth = p3e_method
+        integer :: cell_meth = ppm_method
+        integer :: cell_lims = mono_limit
+        integer :: wall_lims = mono_limit
     end type rcon_opts
 
     type rcon_ends

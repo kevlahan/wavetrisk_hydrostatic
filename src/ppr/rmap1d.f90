@@ -83,7 +83,7 @@
         real*8  :: delx(1)
         logical :: uniform
         
-#       ifdef __PPR_TIMER__
+#       ifdef __PPR_DOTIMER__
         integer(kind=8) :: ttic,ttoc,rate
 #       endif
 
@@ -252,7 +252,7 @@
 
     !------------- remap FDAT from XPOS to XNEW using FHAT !
 
-        kmin = +1 ; kmax = +1
+        kmin = +0 ; kmax = +0
         pos0 = +1 ; pos1 = +1
 
         do  kpos = +1, nnew-1
@@ -283,7 +283,38 @@
 
             khat = xnew(kpos+1) &
             &    - xnew(kpos+0)
-            khat = max (khat , XTOL)
+
+            if (khat .le. XTOL) then
+
+    !------ a new cell of zero (or negligible) thickness holds no !
+    !------ integral: give it the value of the profile at its     !
+    !------ position, and keep it out of the defect correction    !
+
+                ipos = min(pos0,npos-1)
+
+                xmid = xpos(ipos+1) * .5d0 &
+            &        + xpos(ipos+0) * .5d0    
+                xhat = xpos(ipos+1) * .5d0 &
+            &        - xpos(ipos+0) * .5d0
+
+                sslo = &
+            &  (xnew(kpos)-xmid) / max(xhat,XTOL)
+                sslo = max(-1.d0,min(+1.d0,sslo))
+
+                call bfun1d(+0,mdof,sslo,vvlo)
+
+                do  ivar = +1, nvar
+
+                fnew(  +1,ivar,kpos) = &
+            &       dot_product (  &
+            &       vvlo(+1:mdof),  &
+            &   fhat(+1:mdof,ivar,ipos-0) )
+
+                end do
+
+                cycle
+
+            end if
 
             do  idof = +1,ndof
             do  ivar = +1,nvar
@@ -353,7 +384,14 @@
                 vmax =    kmax(ivar)
                 vmin =    kmin(ivar)
 
-                if(fnew(1,ivar,kpos) &
+                if (vmax .eq. 0) then
+
+    !------------------------- first cell of finite thickness !
+                kmax(ivar) =   kpos
+                kmin(ivar) =   kpos
+
+                else &
+            &   if(fnew(1,ivar,kpos) &
             &  .gt.fnew(1,ivar,vmax) ) then
                 
                 kmax(ivar) =   kpos
@@ -451,6 +489,8 @@
     !   near extrema...
     
         do  ivar = +1, nvar-0
+
+            if (kmin(ivar) .eq. 0) cycle  ! no cell of finite thickness
 
             if (serr(ivar) .gt. 0.d0) then
 

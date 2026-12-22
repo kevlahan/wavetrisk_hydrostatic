@@ -336,10 +336,22 @@
 
     !---------------------------- calc. ll//rr edge values !
 
+    !---------------------------- (two adjacent cells of zero  !
+    !---------------------------- thickness: the plain mean)   !
+
+            if (hhll+hh00 .gt. 0.0d+0) then
             fell = (hh00*ffll+hhll*ff00) & 
-        &        / (hhll+hh00)        
+        &        / (hhll+hh00)
+            else
+            fell = (ffll+ff00) * .5d+0
+            end if
+
+            if (hh00+hhrr .gt. 0.0d+0) then
             ferr = (hhrr*ff00+hh00*ffrr) &
         &        / (hh00+hhrr)
+            else
+            ferr = (ff00+ffrr) * .5d+0
+            end if
 
     !---------------------------- calc. centred derivative !
             
@@ -366,10 +378,19 @@
         
     !---------------------------- scale onto local co-ord. !
         
+        if (hhll+hh00 .gt. 0.0d+0) then
         dfds(-1) = dfds(-1) &
         &       / (hhll + hh00) * hh00
+        else
+        dfds(-1) = 0.0d+0
+        end if
+
+        if (hh00+hhrr .gt. 0.0d+0) then
         dfds(+1) = dfds(+1) &
         &       / (hh00 + hhrr) * hh00
+        else
+        dfds(+1) = 0.0d+0
+        end if
 
         return
 

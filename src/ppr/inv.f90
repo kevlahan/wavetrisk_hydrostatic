@@ -530,7 +530,7 @@
 
         call inv_2x2(smat,LDIM,sinv,LDIM,sdet)
 
-        okay = (abs(adet) .gt. fEPS)
+        okay = (abs(sdet) .gt. fEPS)
         
         if (okay.eqv..false.) return
 
@@ -686,7 +686,7 @@
 
         call inv_3x3(smat,LDIM,sinv,LDIM,sdet)
 
-        okay = (abs(adet) .gt. fEPS)
+        okay = (abs(sdet) .gt. fEPS)
         
         if (okay.eqv..false.) return
 
