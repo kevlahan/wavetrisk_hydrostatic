@@ -67,6 +67,8 @@ endif
 # =========================
 # Build flags
 # =========================
+# FOPT holds the flags that decide the generated code (optimization, checks, traps). The Simple Physics package is
+# compiled with the same FOPT (src/physics/Makefile.inc), so the two never differ; FFLAGS adds the warnings.
 ifeq ($(DEBUG),asan)
 
 ifeq ($(UNAME_S),Darwin)
@@ -77,20 +79,31 @@ endif
 # export ASAN_OPTIONS=abort_on_error=1:detect_leaks=0
 SANFLAGS := -fsanitize=address,undefined -fno-omit-frame-pointer
 
-FFLAGS += -O0 -g2 \
+FOPT := -O0 -g2 \
+        -fcheck=all \
+        $(SANFLAGS)
+
+FFLAGS += $(FOPT) \
           -Wall \
           -Wextra \
           -Wno-unused-dummy-argument \
           -Wline-truncation \
-          -Wtrampolines \
-          -fcheck=all \
-          $(SANFLAGS)
+          -Wtrampolines
 
 LDFLAGS += $(SANFLAGS) -Wl,-undefined,error
 
 else ifeq ($(DEBUG),check)
 
-FFLAGS += -O0 -g \
+FOPT := -O0 -g \
+        -fcheck=all \
+        -finit-real=snan \
+        -finit-integer=-999999 \
+        -finit-logical=true \
+        -ffpe-trap=invalid,zero,overflow \
+        -ftrapping-math \
+        -fbacktrace
+
+FFLAGS += $(FOPT) \
           -Wall \
           -Wextra \
           -Wno-unused-dummy-argument \
@@ -98,26 +111,22 @@ FFLAGS += -O0 -g \
           -Wimplicit-interface \
           -Wtrampolines \
           -Werror \
-          -fmax-errors=10 \
-          -fcheck=all \
-          -finit-real=snan \
-          -finit-integer=-999999 \
-          -finit-logical=true \
-          -ffpe-trap=invalid,zero,overflow \
-          -ftrapping-math \
-          -fbacktrace
+          -fmax-errors=10
 
 else ifeq ($(DEBUG),false)
 
-FFLAGS += -O2 -g \
-              -Wall \
-              -Wextra \
-              -Wline-truncation \
-              -Wno-unused-dummy-argument \
-              -Wtrampolines \
-              -fbacktrace \
-              -march=native \
-              -ffp-contract=off
+FOPT := -O2 -g \
+        -fbacktrace \
+        -march=native \
+        -ffp-contract=off \
+        -flto=auto
+
+FFLAGS += $(FOPT) \
+          -Wall \
+          -Wextra \
+          -Wline-truncation \
+          -Wno-unused-dummy-argument \
+          -Wtrampolines
 
 # -ffp-contract=off stops the compiler from fusing multiplies and adds.
 # Without it, results depend on inlining and loop structure, so builds of
@@ -126,7 +135,6 @@ FFLAGS += -O2 -g \
 # Link-time optimization lets the compiler inline the index helpers in
 # domain.f90 into callers in other files. The link step repeats the
 # optimization flags because code generation happens there.
-FFLAGS  += -flto=auto
 LDFLAGS += -flto=auto -O2 -march=native -ffp-contract=off
 
 else
@@ -252,7 +260,7 @@ LDFLAGS  += -L/usr/local/lib
 endif
 
 LDLIBS += -lSHTOOLS -lfftw3 -lm
-FFLAGS += -fPIC
+FOPT   += -fPIC
 
 endif
 
