@@ -466,6 +466,15 @@ contains
 
     rho  = dot_product_ff (res0, res, l)
 
+    ! An initial residual of exactly zero (rho = (res, res) = 0: e.g. a fluid at rest without forcing) makes the first step
+    ! 0/0: u already solves the system. The sums are exact, so this tests res = 0 on every rank alike
+    ! (rho >= 0, so <= tests rho = 0 exactly, and a NaN rho still goes on into the iteration)
+    if (rho <= 0.0_dp) then
+       if (present(err_out))  err_out  = 0.0_dp
+       if (present(iter_out)) iter_out = 0
+       return
+    end if
+
     err = 1.0e16_dp
     do iter = 1, iter_max
        alph = rho / dot_product_ff (Ap, res0, l)
@@ -474,7 +483,12 @@ contains
        As = Lu (s, l)
 
        call dot_products2 (As, s, As, As, l, sums)
-       omga = sums(1) / sums(2) ! (As, s) / (As, As)
+       ! (As, As) = 0 only if s = 0: the step alph p has solved the system, and omga = 0 leaves res = s = 0 (exit below)
+       if (sums(2) <= 0.0_dp) then ! (As, As) >= 0: tests exactly 0
+          omga = 0.0_dp
+       else
+          omga = sums(1) / sums(2) ! (As, s) / (As, As)
+       end if
 
        call lc (corr, alph, p, omga, s, l)
        call lc (u, 1.0_dp, u, 1.0_dp, corr, l)
