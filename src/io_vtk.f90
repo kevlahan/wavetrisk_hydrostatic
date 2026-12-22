@@ -16,7 +16,7 @@ module io_vtk_mod
   use integrate_mod,      only : active_level, pre_levelout, post_levelout, save_tri
   use ops_mod,            only : step1
   use multi_level_mod,    only : cpt_or_restr_flux, PLUS_DIV
-  use utils_mod,          only : interp_UVW_latlon, hex2tri2, interp, z_i, zero_float
+  use utils_mod,          only : interp_UVW_latlon, hex2tri2, interp, porous_density, z_i, zero_float
   
   implicit none
 
@@ -707,7 +707,7 @@ contains
       outv(5)  = hex2tri2 (temperature,                                           hex_area, tri_area, t) ! temperature (compressible) or density (incompressible)
       outv(6)  = hex2tri2 (real(dom%u_zonal%elts(neigh_id),             kind=sp), hex_area, tri_area, t) ! zonal velocity
       outv(7)  = hex2tri2 (real(dom%v_merid%elts(neigh_id),             kind=sp), hex_area, tri_area, t) ! meridional velocity
-      outv(8)  = hex2tri2 (real(vel_vert(zlev)%data(d)%elts(neigh_id),  kind=sp), hex_area, tri_area, t) ! vertical velocity OMEGA 
+      outv(8)  = hex2tri2 (real(vel_vert(zlev)%data(d)%elts(neigh_id),  kind=sp), hex_area, tri_area, t) ! OMEGA [Pa/s] (compressible) or w [m/s] (incompressible)
       outv(9)  = vort_tri (t)                                                                            ! vorticity (hexagon equivalant)
       outv(10) = hex2tri2 (real(dom%geopot%elts(neigh_id) / grav_accel, kind=sp), hex_area, tri_area, t) ! geopotential height
       outv(11) = hex2tri2 (real(dom%press%elts(neigh_id) / Ps,          kind=sp), hex_area, tri_area, t) ! P/Ps
@@ -852,7 +852,7 @@ contains
       outv(5)  = temperature                                        ! temperature (compressible) or density (incompressible)
       outv(6)  = real (dom%u_zonal%elts(id+1),             kind=sp) ! zonal velocity
       outv(7)  = real (dom%v_merid%elts(id+1),             kind=sp) ! meridional velocity
-      outv(8)  = real (vel_vert(zlev)%data(d)%elts(id+1),  kind=sp) ! vertical velocity OMEGA 
+      outv(8)  = real (vel_vert(zlev)%data(d)%elts(id+1),  kind=sp) ! OMEGA [Pa/s] (compressible) or w [m/s] (incompressible)
       outv(9)  = vorticity (dom, i, j, offs, dims)                  ! vorticity
       outv(10) = real (dom%geopot%elts(id+1) / grav_accel, kind=sp) ! geopotential height
       outv(11) = real (dom%press%elts(id+1) / Ps,          kind=sp) ! P/Ps
@@ -1020,12 +1020,17 @@ contains
 
 
   subroutine vertical_velocity
-    ! Computes vertical velocity w [m/s]
-    ! stored in trend(S_TEMP,1:zlevels)
-
+    ! Computes vertical velocity w [m/s] (incompressible), stored in vel_vert. The layers are material between remaps, so
+    ! the height z_k of layer k moves with d z_k/dt = - Sum_{j below k} div(mu_j u_j)/rho_j (layer value: mean of its two
+    ! interfaces; rho_j the porous density, as z_i), and
+    !    w_k = d z_k/dt + u_k.grad(z_k)
+    ! w = 0 at a flat bottom at rest, and w at the top layer includes the free-surface tendency
     implicit none
 
-    call omega_velocity
+    call update_bdry (sol, NONE, 912)
+
+    ! trend(S_MASS,k) = + div(mu u) of each layer
+    call layer_mass_divergence
 
     call apply_bdry (cal_w, z_null, 0, 1)
 
@@ -1035,7 +1040,7 @@ contains
 
 
   subroutine cal_w (dom, i, j, zlev, offs, dims)
-    ! Vertical velocity w = - OMEGA / (rho_0 g) + (vertical projection of horizontal velocity)
+    ! Vertical velocity w = - Sum_below div(mu u)/rho + u.grad(z)
 
     implicit none
 
@@ -1045,30 +1050,32 @@ contains
     integer(4),   intent(in)    :: dims(2,N_BDRY+1)
 
     integer(4) :: d, id, k
+    real(dp)   :: dz_dt(0:zlevels)
 
     d   = dom%id + 1
     id  = idx (i, j, offs, dims)
 
+    ! Vertically integrate - div(mass flux)/rho from the bottom up (results at interfaces)
+    dz_dt(0) = 0.0_dp ! the bottom does not move
     do k = 1, zlevels
-       vel_vert(k)%data(d)%elts(id+1) = - vel_vert(k)%data(d)%elts(id+1) / (ref_density * grav_accel) + proj_vel_vert () 
+       dz_dt(k) = dz_dt(k-1) - trend(S_MASS,k)%data(d)%elts(id+1) / porous_density (d, id+1, k)
+    end do
+
+    do k = 1, zlevels
+       vel_vert(k)%data(d)%elts(id+1) = interp (dz_dt(k-1), dz_dt(k)) + u_grad_z ()
     end do
 
   contains
 
-    function proj_vel_vert () result(val)
-      ! Computes grad_zonal(z) * u_zonal + grad_merid(z) * u_merid at hexagon centres for vertical velocity computation.
-      ! Uses Perot formula as also used for kinetic energy:
-      ! u = sum ( u.edge_normal * hexagon_edge_length * (edge_midpoint-hexagon_center) ) / cell_area
+    function u_grad_z () result(val)
+      ! u.grad(z) of layer k at the node: (1/2A) Sum_6 (z_head - z_tail) u_e pedlen_e over the hexagon's six edges, the
+      ! node value of u.grad(z) on the C-grid (same form as div(z_e u) - z div(u)); z = z_i, the layer's mid height
 
       implicit none
 
       real(dp) :: val
 
-      integer(4) :: idE, idN, idNE, idS, idSW, idW
-
-      idE  = idx (i+1, j,   offs, dims)
-      idNE = idx (i+1, j+1, offs, dims)
-      idN  = idx (i,   j+1, offs, dims)
+      integer(4) :: idS, idSW, idW
 
       idW  = idx (i-1, j,   offs, dims)
       idSW = idx (i-1, j-1, offs, dims)
@@ -1076,28 +1083,26 @@ contains
 
       velo => sol(S_VELO,k)%data(d)%elts
 
-      val =  &
-           (vert_vel (i,j,i+1,j,EDGE*id +RT+1) + vert_vel (i+1,j+1,i,j,EDGE*id  +DG+1) + vert_vel (i,j,i,j+1,EDGE*id +UP+1) + &
-           (vert_vel (i-1,j,i,j,EDGE*idW+RT+1) + vert_vel (i,j,i-1,j-1,EDGE*idSW+DG+1) + vert_vel (i,j-1,i,j,EDGE*idS+UP+1))) / 6
+      ! each term: (z at the head - z at the tail) * u_e * pedlen_e, the edge pointing from (i1,j1) to (i2,j2)
+      val = (dz_u (i,   j,   i+1, j,   EDGE*id  +RT+1) + dz_u (i+1, j+1, i,   j,   EDGE*id  +DG+1) &
+           + dz_u (i,   j,   i,   j+1, EDGE*id  +UP+1) + dz_u (i-1, j,   i,   j,   EDGE*idW +RT+1) &
+           + dz_u (i,   j,   i-1, j-1, EDGE*idSW+DG+1) + dz_u (i,   j-1, i,   j,   EDGE*idS +UP+1)) &
+           * dom%areas%elts(id+1)%hex_inv / 2
 
       nullify (velo)
-    end function proj_vel_vert
+    end function u_grad_z
 
-    function vert_vel (i1, j1, i2, j2, id_e) result(val)
+    function dz_u (i1, j1, i2, j2, id_e) result(val)
 
       implicit none
 
       integer(4), intent(in) :: i1, j1, i2, j2, id_e
       real(dp)               :: val
 
-      real(dp) :: dl, dz
-
       ! sol(:,1:): q(:,:) is re-based to 1, and sol starts at zmin (< 1 with soil levels)
-      dz =  z_i (dom, i2, j2, k, offs, dims, sol(:,1:)) - z_i (dom, i1, j1, k, offs, dims, sol(:,1:))
-      dl = dom%len%elts(id_e)
-
-      val = dz / sqrt (dl**2 + dz**2) * velo(id_e)
-    end function vert_vel
+      val = (z_i (dom, i2, j2, k, offs, dims, sol(:,1:)) - z_i (dom, i1, j1, k, offs, dims, sol(:,1:))) &
+           * velo(id_e) * dom%pedlen%elts(id_e)
+    end function dz_u
   end subroutine cal_w
 
   
