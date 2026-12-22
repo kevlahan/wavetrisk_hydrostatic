@@ -1571,8 +1571,9 @@ contains
     idN  = idx (i,   j+1, offs, dims)
 
     dvelo(EDGE*id+RT+1) = proj_nudge (vel_nudge, zlev, dom%node%elts(id+1),  dom%node%elts(idE+1))
-    dvelo(EDGE*id+DG+1) = proj_nudge (vel_nudge, zlev, dom%node%elts(idN+1), dom%node%elts(id+1))
-    dvelo(EDGE*id+UP+1) = proj_nudge (vel_nudge, zlev, dom%node%elts(id+1),  dom%node%elts(idNE+1))
+    ! Each edge's trend is the projection on that edge's own direction: RT id -> E, DG NE -> id, UP id -> N
+    dvelo(EDGE*id+DG+1) = proj_nudge (vel_nudge, zlev, dom%node%elts(idNE+1), dom%node%elts(id+1))
+    dvelo(EDGE*id+UP+1) = proj_nudge (vel_nudge, zlev, dom%node%elts(id+1),   dom%node%elts(idN+1))
   end subroutine nudging_velo
 
   subroutine vel_nudge (lon_i, lat_i, k, u, v)

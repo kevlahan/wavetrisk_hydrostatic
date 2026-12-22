@@ -110,6 +110,8 @@ Velocity maximum and minimum norms (`"inf"`, `"min"`) read only active edges (ma
 Held-Suarez with SSO ([Section 5.3](#markdown-header-53-subgrid-scale-orography)): each layer receives its own drag; every layer received the drag summed over the column. NPF-C3-RESULTS
 
 SSO parameters ([Section 5.3](#markdown-header-53-subgrid-scale-orography)): `cal_sso_param` reads the four values of each node of the NCAR topography data; it read them with a stride of three, so mu, theta, gamma and sigma mixed values of different nodes and quantities. NPF-C4-RESULTS
+
+`jet` nudging ([Section 1.6](#markdown-header-16-jet)): the velocity trend of the `DG` and `UP` edges is projected on each edge's own direction; each used the direction of the other. NPF-C5-RESULTS
 ##### WAVETRISK 2.5
 The adaptive checkpoint implementation was significantly revised to improve scalability, robustness, and storage efficiency.
 
@@ -267,7 +269,7 @@ With dynamic thresholds (`default_thresholds = .false.`) each variable's thresho
 No longer included. Use the python scripts that process the vtk data files instead (see [Section 4.2](#markdown-header-42-data-analysis-of-vtk-files-using-python-scripts)).
 <a id="markdown-header-16-jet"></a>
 ### 1.6 jet  
-Baroclinic jet test case based on the beta plane configuration in Soufflet et al (Ocean Modelling 98, 36-50, 2016). Used in [Kevlahan and Lemarié (2022)](http:doi.org/10.5194/gmd-15-6521-2022).   
+Baroclinic jet test case based on the beta plane configuration in Soufflet et al (Ocean Modelling 98, 36-50, 2016). Used in [Kevlahan and Lemarié (2022)](http:doi.org/10.5194/gmd-15-6521-2022). With `tau_nudge` > 0 the zonal means of buoyancy and velocity are nudged towards their initial values; each edge's velocity trend is the projection of the zonal and meridional trend on that edge's own direction.
 <a id="markdown-header-17-make-ncar-topo"></a>
 ### 1.7 make NCAR topo
 Computes and saves NCAR topography data (see [Section 5.2](#markdown-header-52-ncar-topography)). 
