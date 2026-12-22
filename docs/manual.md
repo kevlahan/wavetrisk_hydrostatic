@@ -128,6 +128,8 @@ VTK `Eta` (incompressible, [Section 7.11](#markdown-header-711-diagnostic-variab
 `spherical_harmonics` (`spec_type = "latlon"`): the velocity magnitude whose spectrum is computed (`cal_umag`) is sqrt(2K), K the TRiSK kinetic energy; it was sqrt(4K), √2 too large, so the `u` spectra were twice their value.
 
 `make_NCAR_topo` Laplacian smoothing (`nsmth_Laplace` > 0, [Section 5.2](#markdown-header-52-ncar-topography)): each edge's diffusion coefficient uses the mean area of its two cells, so both cells see the same flux and the area integral of the topography is conserved; it used the area of the cell being updated. Files made with `nsmth_Laplace = 0` are unchanged.
+
+`climate` default thresholds (`default_thresholds = .true.`, [Section 1.1](#markdown-header-11-climate)): the potential-temperature thresholds use the initial profile, the Held-Suarez equilibrium (a constant temperature with `topo_test`), which is the initial state for every physics type. For Simple Physics they used the constant-temperature profile, a different one. Only Simple Physics runs with `default_thresholds = .true.` change: their temperature thresholds are multiplied by 1.107 at the ground, decreasing upwards to 0.702 above the tropopause (30 layers). Runs with dynamic thresholds (`default_thresholds = .false.`, production `climate`) and Held-Suarez runs are unchanged. NPF-C16-RESULTS
 ##### WAVETRISK 2.5
 The adaptive checkpoint implementation was significantly revised to improve scalability, robustness, and storage efficiency.
 

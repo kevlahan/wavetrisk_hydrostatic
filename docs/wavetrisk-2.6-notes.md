@@ -69,6 +69,7 @@ This update fixes faults that made results depend on the number of tasks, on sav
 | The `spherical_harmonics` sphere spectrum passes latitude and longitude to `SHExpandLSQ` in degrees; it passed radians. | `spherical_harmonics` sphere spectra. |
 | The `spherical_harmonics` velocity-magnitude spectrum (`u`) is that of sqrt(2K); it was that of sqrt(4K), twice too large. | `spherical_harmonics` `u` spectra (halved). |
 | `make_NCAR_topo` Laplacian smoothing (`nsmth_Laplace` > 0) conserves the area integral of the topography (edge coefficient from both cells). | Topography files made with `nsmth_Laplace` > 0. |
+| `climate` default thresholds follow the initial potential temperature (Held-Suarez equilibrium) for every physics type. | Simple Physics with `default_thresholds = .true.`: temperature thresholds ×1.107 at the ground to ×0.702 above the tropopause (30 layers). Dynamic thresholds and Held-Suarez unchanged. |
 
 ### Checkpoints and restarts
 

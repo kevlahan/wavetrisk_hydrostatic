@@ -231,7 +231,7 @@ contains
     integer,      intent(in)    :: dims(2,N_BDRY+1)
 
     integer  :: id, d, k
-    real(dp) :: k_T, lat, lon, p, P_s, theta_init
+    real(dp) :: lat, lon, p, P_s, pot_temp
     
     d   = dom%id+1
     id  = idx (i, j, offs, dims)
@@ -251,14 +251,10 @@ contains
           sol(S_MASS,k)%data(d)%elts(id+1) = 0.0_dp
           sol(S_TEMP,k)%data(d)%elts(id+1) = 0.0_dp
        else
-          if (topo_test) then
-             theta_init = T_0 * (p/p_0)**(-kappa)             ! constant temperature atmosphere
-          else
-             call cal_theta_eq (p, P_s, lat, theta_init, k_T) ! Held-Suarez equilibrium potential temperature
-          end if
+          pot_temp = theta_init (p, P_s, lat)
 
           sol(S_MASS,k)%data(d)%elts(id+1) = a_vert_mass(k) + b_vert_mass(k) * P_s / grav_accel
-          sol(S_TEMP,k)%data(d)%elts(id+1) = sol(S_MASS,k)%data(d)%elts(id+1) * theta_init
+          sol(S_TEMP,k)%data(d)%elts(id+1) = sol(S_MASS,k)%data(d)%elts(id+1) * pot_temp
        end if
        sol(S_VELO,k)%data(d)%elts(id_edge(id)) = 0.0_dp
     end do
@@ -275,7 +271,7 @@ contains
     integer,      intent(in)    :: dims(2,N_BDRY+1)
 
     integer :: id, d, k
-    real(dp) :: k_T, lat, lon, p, P_s, theta_init
+    real(dp) :: lat, lon, p, P_s, pot_temp
     
     d  = dom%id+1
     id = idx (i, j, offs, dims)
@@ -292,14 +288,10 @@ contains
        p = 0.5 * (a_vert(k-1) + a_vert(k) + (b_vert(k-1) + b_vert(k)) * P_s) ! pressure at level k
 
        if (split_mean_perturbation) then
-          if (topo_test) then
-             theta_init = T_0 * (p/p_0)**(-kappa)             ! constant temperature atmosphere
-          else
-             call cal_theta_eq (p, P_s, lat, theta_init, k_T) ! Held-Suarez equilibrium potential temperature
-          end if
+          pot_temp = theta_init (p, P_s, lat)
 
           sol_mean(S_MASS,k)%data(d)%elts(id+1) = a_vert_mass(k) + b_vert_mass(k) * P_s / grav_accel
-          sol_mean(S_TEMP,k)%data(d)%elts(id+1) = sol_mean(S_MASS,k)%data(d)%elts(id+1) * theta_init
+          sol_mean(S_TEMP,k)%data(d)%elts(id+1) = sol_mean(S_MASS,k)%data(d)%elts(id+1) * pot_temp
        else
           sol_mean(S_MASS,k)%data(d)%elts(id+1) = 0.0_dp
           sol_mean(S_TEMP,k)%data(d)%elts(id+1) = 0.0_dp
@@ -309,29 +301,21 @@ contains
   end subroutine init_mean
   
   
-  subroutine  theta_init (p, P_s, lat, theta_equil, k_T)
-    ! Initial potential temperature profile
+  real(dp) function theta_init (p, P_s, lat)
+    ! Initial potential temperature at pressure p, surface pressure P_s and latitude lat, for every physics type: the
+    ! Held-Suarez equilibrium (cal_theta_eq), or a constant temperature T_0 for topo_test. init_sol, init_mean and the
+    ! default thresholds (initialize_thresholds_case) all take it
     implicit none
-    real(dp) :: p, P_s, lat, theta_equil, k_T
-    
-    real(dp) :: cs2, sigma, sigma_c, theta_force, theta_tropo
+    real(dp), intent(in) :: p, P_s, lat
 
-    if (physics_type == "Held_Suarez") then
-       cs2 = cos (lat)**2
+    real(dp) :: k_T
 
-       sigma = (p - P_top) / (P_s - P_top)
-       sigma_c = 1.0_dp - sigma_b
-
-       k_T = k_a + (k_s - k_a) * max (0.0_dp, (sigma - sigma_b) / sigma_c) * cs2**2
-
-       theta_tropo = T_tropo * (p / p_0)**(-kappa)  ! potential temperature at tropopause
-       theta_force = T_mean - delta_T * (1.0_dp - cs2) - delta_theta * cs2 * log (p / p_0)
-
-       theta_equil = max (theta_tropo, theta_force) ! equilibrium temperature
+    if (topo_test) then
+       theta_init = T_0 * (p/p_0)**(-kappa)                ! constant temperature atmosphere
     else
-       theta_equil = T_0 * (p/p_0)**(-kappa)
+       call cal_theta_eq (p, P_s, lat, theta_init, k_T)    ! Held-Suarez equilibrium potential temperature
     end if
-  end subroutine theta_init
+  end function theta_init
   
 
    function surf_geopot_case (d, id) result(val)
@@ -700,7 +684,7 @@ contains
     ! Set default thresholds based on dimensional scalings of norms
     implicit none
     integer  :: k
-    real(dp) :: p, P_s, rho_dz, theta_equil, k_T
+    real(dp) :: p, P_s, rho_dz, theta_equil
 
     call std_surf_pres (0.0_dp, P_s)
 
@@ -711,7 +695,7 @@ contains
 
        rho_dz = a_vert_mass(k) + b_vert_mass(k) * p_0 / grav_accel
 
-       call theta_init (p, P_s, 0.0_dp, theta_equil, k_T)
+       theta_equil = theta_init (p, P_s, 0.0_dp) ! the initial profile at the equator
 
        threshold_def(S_MASS,k) = tol * rho_dz
        threshold_def(S_TEMP,k) = tol * rho_dz * theta_equil
