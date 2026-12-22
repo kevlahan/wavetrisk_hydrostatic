@@ -93,6 +93,16 @@ module vert_diffusion_mod
   real(dp) :: xi_sw       =   23 * METRE         ! shortwave penetration depth (400 nm to 700 nm)
   real(dp) :: alpha_k                            ! thermal expansion coefficient
 
+  ! Squared vertical shear of the edges, cached during the TKE solve pass (edge_shear): sq(l,eid) is
+  ! ((u(l+1) - u(l)) / dz(l))^2 at interface l of edge eid, between its end nodes ends(1:2,eid) (from 0, the smaller
+  ! first; -1 while not cached). The value depends only on the edge and its two end nodes (interp is symmetric), so
+  ! the second column of an edge reuses it. Allocated for one call of vertical_diffusion
+  type :: Edge_Shear_Cache
+     real(dp), allocatable :: sq(:,:)
+     integer,  allocatable :: ends(:,:)
+  end type Edge_Shear_Cache
+  type(Edge_Shear_Cache), allocatable :: shear_cache(:)
+
   
   interface
      
@@ -124,7 +134,7 @@ contains
     use time_integr_mod
     
     implicit none
-    integer :: l
+    integer :: d, l
 
     alpha_k = a_0 / ref_density
 
@@ -142,12 +152,20 @@ contains
     if (tke_closure) then
        call update_bdry (tke, NONE, 983)
        ! The shear production of a column reads Kv at the far ends of its six edges (NEMO zdf_sh2): first Kv from the
-       ! current tke at every node, then exchanged, so that every halo slot holds its owner's Kv
+       ! current tke. The TKE solve below runs over the (0,1) range, so the far ends lie in the (-1,2) range: Kv is
+       ! computed there in place, from the tke and sol halos just made current, instead of an exchange (halo
+       ! values computed from the owner's inputs are the owner's values; the node coordinates are exchanged copies,
+       ! HALO RULES 7). Kv is marked stale: its halos hold these values, not an exchange's
        do l = level_end, level_start, -1
-          call compute_onescale (tke_viscosity, l, z_null, 0, 1)
+          call compute_onescale (tke_viscosity, l, z_null, -1, 2)
        end do
        Kv%bdry_uptodate = .false.
-       call update_bdry (Kv(1:zlevels-1), NONE, 985)
+       allocate (shear_cache(size(grid)))
+       do d = 1, size(grid)
+          allocate (shear_cache(d)%sq(1:zlevels-1, size(sol(S_VELO,1)%data(d)%elts)))
+          allocate (shear_cache(d)%ends(2, size(sol(S_VELO,1)%data(d)%elts)))
+          shear_cache(d)%ends = -1
+       end do
     end if
 
     ! The TKE solve of each column writes tke and Kt from the new tke. It reads the Kv of the neighbouring columns, so
@@ -156,6 +174,7 @@ contains
        call compute_onescale (turbulent_diffusion, l, z_null, 0, 1)
     end do
     if (tke_closure) then
+       deallocate (shear_cache)
        do l = level_end, level_start, -1
           call compute_onescale (tke_viscosity, l, z_null, 0, 1)
        end do
@@ -382,7 +401,8 @@ contains
     ! P_sh = sum_e w_e Kv_e (du_e/dz)^2 with Kv_e the edge Kv of the velocity solve (mean of the two end nodes, the
     ! node's own where the far end is not computed): the shear production avm |du_h/dz|^2 of NEMO zdf_sh2, which
     ! averages avm (du/dz)^2 over the faces of the cell. dz: the layer thicknesses of node (i,j). Zero at the bottom
-    ! and at the free surface
+    ! and at the free surface. The squared shear of an edge is computed once, by the first of its two end columns, and
+    ! cached (shear_cache)
     implicit none
 
     type(Domain), intent(in)  :: dom
@@ -392,10 +412,10 @@ contains
     real(dp),     intent(in)  :: dz(1:zlevels)
     real(dp),     intent(out) :: sh2(0:zlevels), P_sh(0:zlevels)
 
-    integer  :: d, e, eid, id, k, l
+    integer  :: d, e, eid, id, k, l, n1, n2
     integer  :: idf(6), ifar(6), jfar(6)
     logical  :: far_computed
-    real(dp) :: Kv_e, sq, w
+    real(dp) :: Kv_e, w
     real(dp) :: dze(1:zlevels), u(1:zlevels)
 
     d  = dom%id + 1
@@ -420,10 +440,18 @@ contains
        case (6); eid = EDGE*idf(6) + UP + 1
        end select
        w = dom%len%elts(eid) * dom%pedlen%elts(eid) * dom%areas%elts(id+1)%hex_inv / 2
-       do k = 1, zlevels
-          dze(k) = interp (dz(k), dz_i (dom, ifar(e), jfar(e), k, offs, dims, sol))
-          u(k)   = sol(S_VELO,k)%data(d)%elts(eid)
-       end do
+       n1 = min (id, idf(e))
+       n2 = max (id, idf(e))
+       if (shear_cache(d)%ends(1,eid) /= n1 .or. shear_cache(d)%ends(2,eid) /= n2) then
+          do k = 1, zlevels
+             dze(k) = interp (dz(k), dz_i (dom, ifar(e), jfar(e), k, offs, dims, sol))
+             u(k)   = sol(S_VELO,k)%data(d)%elts(eid)
+          end do
+          do l = 1, zlevels-1
+             shear_cache(d)%sq(l,eid) = ((u(l+1) - u(l)) / interp (dze(l), dze(l+1)))**2
+          end do
+          shear_cache(d)%ends(:,eid) = [n1, n2]
+       end if
        far_computed = computed_node (dom, idf(e))
        do l = 1, zlevels-1
           if (far_computed) then
@@ -431,9 +459,8 @@ contains
           else
              Kv_e = Kv(l)%data(d)%elts(id+1)
           end if
-          sq = ((u(l+1) - u(l)) / interp (dze(l), dze(l+1)))**2
-          sh2(l)  = sh2(l)  + w * sq
-          P_sh(l) = P_sh(l) + w * Kv_e * sq
+          sh2(l)  = sh2(l)  + w * shear_cache(d)%sq(l,eid)
+          P_sh(l) = P_sh(l) + w * Kv_e * shear_cache(d)%sq(l,eid)
        end do
     end do
   end subroutine edge_shear
