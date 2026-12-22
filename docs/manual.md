@@ -124,6 +124,8 @@ VTK `Velocity_Vertical` (incompressible, [Section 7.11](#markdown-header-711-dia
 VTK `Eta` (incompressible, [Section 7.11](#markdown-header-711-diagnostic-variables)) is the free-surface height. With `mode_split` it was the barotropic variable φη, which is η times the porosity φ in the penalized (land) region; without `mode_split` it was the mass perturbation of layer 1. The solution is unchanged. NPF-C13-RESULTS
 
 `spherical_harmonics` (`spec_type = "sphere"`): the vorticity spectrum file is `run_id_vort_spectrum_sphere_CCCC_KKKK`, checkpoint and layer. It was named with the layer and an unset string.
+
+`spherical_harmonics` (`spec_type = "sphere"`): the least-squares expansion (SHTOOLS `SHExpandLSQ`) receives latitude and longitude in degrees, as SHTOOLS requires; it received radians, so all points were placed within about 1.6° of (0°N, 0°E) and the sphere spectrum was not that of the field.
 ##### WAVETRISK 2.5
 The adaptive checkpoint implementation was significantly revised to improve scalability, robustness, and storage efficiency.
 

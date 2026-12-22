@@ -809,7 +809,8 @@ contains
     write (6,'(a,i4)') "Maximum spherical harmonic degree for overdetermined least-squares inversion = ", lmax
     allocate (cilm(2,lmax+1,lmax+1), pspectrum(lmax+1))
     
-    call SHExpandLSQ (cilm, data, lat, lon, nmax, lmax, norm=1, exitstatus=ierr)
+    ! SHTOOLS takes latitude and longitude in degrees; lat and lon are in radians (cart2sph)
+    call SHExpandLSQ (cilm, data, lat/DEG, lon/DEG, nmax, lmax, norm=1, exitstatus=ierr)
     if (ierr /= 0) write(6,'(a,i1,a)') "Error status = ", ierr, " for routine SHExpandLSQ"
 
     ! Calculate power spectrum
