@@ -891,76 +891,31 @@ contains
   end function vorticity
 
   subroutine omega_velocity
-    ! Computes vertical velocity in pressure coordinates D_t P = OMEGA [Pa/s]
-    ! stored in vel_vert
-    ! note that OMEGA > 0 corresponds to negative vertical velocity (w < 0)
-
+    ! Computes vertical velocity in pressure coordinates D_t P = OMEGA [Pa/s] (compressible), stored in vel_vert
+    ! (OMEGA > 0 corresponds to negative vertical velocity, w < 0):
+    !    OMEGA_k = B_k u_k.grad(p_s) - g Sum_{j above k} div(mu_j u_j)   (layer value: mean of its two interfaces)
+    ! Divergences are computed on each level from its own fluxes, restricted from the finer level where it exists.
+    ! u.grad(p_s) is not a divergence: (p_head - p_tail) u_e is even under edge reversal. It is formed as
+    !    u.grad(p_s) = div(p_s,e u) - p_s div(u),   p_s,e = (p_s,i + p_s,j)/2 at edge e,
+    ! the same as (1/2A) Sum_6 (p_head - p_tail) u_e pedlen_e, from two divergences of odd fluxes
     implicit none
 
-    integer(4) :: d, j, k, l
+    integer :: k, l
 
     call update_bdry (sol, NONE, 912)
 
     ! Compute surface pressure
     call cal_surf_press (sol(1:N_VARIABLE,1:zlevels))
 
+    ! trend(S_MASS,k) = + div(mu u) of each layer
+    call layer_mass_divergence
+
     do k = 1, zlevels
        do l = level_end, level_start, -1
-          ! Divergence of mass flux at each vertical level
-          ! stored in trend(S_MASS,1:zlevels)
-          do d = 1, size(grid)
-             mass   =>      sol(S_MASS,k)%data(d)%elts
-             velo   =>      sol(S_VELO,k)%data(d)%elts
-             mean_m => sol_mean(S_MASS,k)%data(d)%elts
-             h_flux => horiz_flux(S_MASS)%data(d)%elts
-             do j = 1, grid(d)%lev(l)%length
-                call step1 (dom=grid(d), p=grid(d)%lev(l)%elts(j), itype=7)
-             end do
-             nullify (mass, mean_m, velo)
-             if (l < level_end) then
-                call cpt_or_restr_flux (grid(d), l, trend(S_MASS,k)%data(d)%elts, PLUS_DIV)
-             end if
-             nullify (h_flux)
-          end do
-          horiz_flux(S_MASS)%bdry_uptodate = .false.
-          call update_bdry (horiz_flux(S_MASS), l, 913)
-
-          do d = 1, size(grid)
-             dscalar => trend(S_MASS,k)%data(d)%elts
-             h_flux  => horiz_flux(S_MASS)%data(d)%elts
-             do j = 1, grid(d)%lev(l)%length
-                call apply_onescale_to_patch (cal_div, grid(d), grid(d)%lev(l)%elts(j), z_null, 0, 1)
-             end do
-             nullify (dscalar, h_flux)
-          end do
-
-          ! u grad(P_S) at hexagon centres
-          do d = 1, size(grid)
-             scalar =>         grid(d)%surf_press%elts
-             velo   =>      sol(S_VELO,k)%data(d)%elts
-             h_flux => horiz_flux(S_TEMP)%data(d)%elts
-             do j = 1, grid(d)%lev(l)%length
-                call step1 (dom=grid(d), p=grid(d)%lev(l)%elts(j), itype=6)
-             end do
-             if (l < level_end) then
-                call cpt_or_restr_flux (grid(d), l, vel_vert(k)%data(d)%elts, PLUS_DIV)
-             end if
-             nullify (h_flux, scalar, velo)
-          end do
-          horiz_flux(S_TEMP)%bdry_uptodate = .false.
-          call update_bdry (horiz_flux(S_TEMP), l, 914)
-          do d = 1, size(grid)
-             dscalar =>    vel_vert(k)%data(d)%elts
-             h_flux  => horiz_flux(S_TEMP)%data(d)%elts
-             do j = 1, grid(d)%lev(l)%length
-                call apply_onescale_to_patch (cal_div, grid(d), grid(d)%lev(l)%elts(j), z_null, 0, 1)
-             end do
-             nullify (dscalar, h_flux)
-          end do
-
-          trend(S_MASS,k)%bdry_uptodate = .false.
-          call update_bdry (trend(S_MASS,k), l, 915)
-          call update_bdry (vel_vert(k),     l, 916)
+          ! div(p_s,e u) in vel_vert(k)
+          call level_divergence (k, l, 6, vel_vert(k), 914)
+          ! div(u) in trend(S_TEMP,k)
+          call level_divergence (k, l, 5, trend(S_TEMP,k), 916)
        end do
     end do
 
@@ -972,8 +927,63 @@ contains
   end subroutine omega_velocity
 
 
+  subroutine layer_mass_divergence
+    ! trend(S_MASS,k) = + div(mu u) of every layer k at every level, mu the total mass (sol + sol_mean): step1 itype 7, the
+    ! coarse values restricted from the finer level (cpt_or_restr_flux, an odd flux). Expects sol up to date in the halo
+    implicit none
+
+    integer :: k, l
+
+    do k = 1, zlevels
+       do l = level_end, level_start, -1
+          call level_divergence (k, l, 7, trend(S_MASS,k), 913)
+       end do
+    end do
+  end subroutine layer_mass_divergence
+
+
+  subroutine level_divergence (k, l, itype, div_out, tag)
+    ! + div of the step1 flux of type itype (5: u, 6: p_s,e u, 7: mu_e u) of layer k at level l, into div_out (a restriction
+    ! of the finer level's where that level exists), with the exchanges that the next level down needs
+    implicit none
+
+    integer,           intent(in)            :: k, l, itype, tag
+    type(Float_Field), intent(inout), target :: div_out
+
+    integer :: d, j
+
+    do d = 1, size(grid)
+       mass   =>      sol(S_MASS,k)%data(d)%elts
+       mean_m => sol_mean(S_MASS,k)%data(d)%elts
+       velo   =>      sol(S_VELO,k)%data(d)%elts
+       scalar =>         grid(d)%surf_press%elts
+       h_flux => horiz_flux(S_TEMP)%data(d)%elts
+       do j = 1, grid(d)%lev(l)%length
+          call step1 (dom=grid(d), p=grid(d)%lev(l)%elts(j), itype=itype)
+       end do
+       nullify (mass, mean_m, scalar, velo)
+       if (l < level_end) call cpt_or_restr_flux (grid(d), l, div_out%data(d)%elts, PLUS_DIV)
+       nullify (h_flux)
+    end do
+    horiz_flux(S_TEMP)%bdry_uptodate = .false.
+    call update_bdry (horiz_flux(S_TEMP), l, tag)
+
+    do d = 1, size(grid)
+       dscalar => div_out%data(d)%elts
+       h_flux  => horiz_flux(S_TEMP)%data(d)%elts
+       do j = 1, grid(d)%lev(l)%length
+          call apply_onescale_to_patch (cal_div, grid(d), grid(d)%lev(l)%elts(j), z_null, 0, 1)
+       end do
+       nullify (dscalar, h_flux)
+    end do
+
+    div_out%bdry_uptodate = .false.
+    call update_bdry (div_out, l, tag+10)
+  end subroutine level_divergence
+
+
   subroutine cal_omega (dom, i, j, zlev, offs, dims)
-    ! Velocity flux across interfaces
+    ! OMEGA from the layer divergences (trend(S_MASS,k) = div(mu u), trend(S_TEMP,k) = div(u)) and vel_vert(k) = div(p_s,e u)
 
     implicit none
 
@@ -996,9 +1006,10 @@ contains
        div_mass(k) = div_mass(k+1) + trend(S_MASS,k+1)%data(d)%elts(id_i)
     end do
 
-    ! u.gradP at layers
+    ! B u.grad(p_s) at layers: u.grad(p_s) = div(p_s,e u) - p_s div(u)
     do k = 1, zlevels
-       u_gradP(k) = interp (b_vert(k-1), b_vert(k)) * vel_vert(k)%data(d)%elts(id_i)
+       u_gradP(k) = interp (b_vert(k-1), b_vert(k)) &
+            * (vel_vert(k)%data(d)%elts(id_i) - dom%surf_press%elts(id_i) * trend(S_TEMP,k)%data(d)%elts(id_i))
     end do
 
     ! Complete computation of OMEGA
