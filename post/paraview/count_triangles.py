@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """
-Count triangle cells in legacy VTK (BINARY) POLYDATA written by Fortran
-(unformatted stream, BIG_ENDIAN) inside *.vtk.tgz archives.
+Count the triangle cells of WaveTRISK exports and write a CSV with columns: seq, n_triangles.
 
-For each archive like:
+Current exports <run>_<####>_tri.vtp: the number of triangles is read from the XML header (NumberOfPolys).
+
+Old exports: legacy VTK (BINARY) POLYDATA written by Fortran (unformatted stream, BIG_ENDIAN) inside *.vtk.tgz
+archives. For each archive like:
   SimpleJ5J7Z30_tri_0365.vtk.tgz
 it extracts only layer 1:
   SimpleJ5J7Z30_tri_001_0365.vtk
@@ -20,8 +22,24 @@ import tempfile
 from pathlib import Path
 
 
-# Matches files ending with _####.vtk.tgz (e.g., ..._0365.vtk.tgz)
+# Matches files ending with _####.vtk.tgz (e.g., ..._0365.vtk.tgz), and current exports ..._0365_tri.vtp
 SAVE_RE = re.compile(r"_(\d{4})\.vtk\.tgz$")
+VTP_RE = re.compile(r"_(\d{4})_tri\.vtp$")
+
+
+def count_triangles_vtp(path: Path) -> int:
+    """Number of triangles of a current export, from its XML header (the data is not read)."""
+    head = b""
+    with path.open("rb") as f:
+        while b"<Piece" not in head or b">" not in head[head.find(b"<Piece"):]:
+            chunk = f.read(65536)
+            if not chunk:
+                break
+            head += chunk
+    m = re.search(rb'<Piece[^>]*NumberOfPolys="(\d+)"', head)
+    if not m:
+        raise ValueError(f"{path.name}: no NumberOfPolys in the header.")
+    return int(m.group(1))
 
 
 def find_layer1_member(tar: tarfile.TarFile, save_num: int) -> tarfile.TarInfo:
@@ -108,13 +126,15 @@ def main() -> None:
     ap = argparse.ArgumentParser(
         description="Count triangles from layer-1 legacy VTK BINARY POLYDATA inside *.vtk.tgz archives and write CSV."
     )
-    ap.add_argument("input_dir", type=Path, help="Directory containing *.vtk.tgz files")
+    ap.add_argument("input_dir", type=Path, help="Directory containing *_####_tri.vtp exports or old *.vtk.tgz files")
     ap.add_argument("-o", "--output", type=Path, default=Path("triangle_counts.csv"),
                     help="Output CSV filename (default: triangle_counts.csv)")
-    ap.add_argument("--glob", default="*.vtk.tgz", help="Glob pattern for archives (default: *.vtk.tgz)")
+    ap.add_argument("--glob", default="*.vtk.tgz", help="Glob pattern for old archives (default: *.vtk.tgz)")
+    ap.add_argument("--vtp-glob", default="*_tri.vtp", help="Glob pattern for current exports (default: *_tri.vtp)")
     args = ap.parse_args()
 
     archives = sorted(args.input_dir.glob(args.glob))
+    exports = {int(m.group(1)): p for p in sorted(args.input_dir.glob(args.vtp_glob)) if (m := VTP_RE.search(p.name))}
 
     # Map save number -> archive path
     save_to_archive: dict[int, Path] = {}
@@ -123,12 +143,16 @@ def main() -> None:
         if m:
             save_to_archive[int(m.group(1))] = p
 
-    if not save_to_archive:
-        raise SystemExit(f"No archives matching *_####.vtk.tgz found in {args.input_dir}")
+    if not save_to_archive and not exports:
+        raise SystemExit(f"No exports *_####_tri.vtp or archives *_####.vtk.tgz found in {args.input_dir}")
 
     results: list[tuple[int, int]] = []
 
-    for save_num in sorted(save_to_archive.keys()):
+    for save_num in sorted(set(save_to_archive) | set(exports)):
+        if save_num in exports:
+            print(f"Processing save {save_num:04d}: {exports[save_num].name}")
+            results.append((save_num, count_triangles_vtp(exports[save_num])))
+            continue
         tgz_path = save_to_archive[save_num]
         print(f"Processing save {save_num:04d}: {tgz_path.name}")
 

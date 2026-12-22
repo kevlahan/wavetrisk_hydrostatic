@@ -28,7 +28,7 @@
 from pathlib import Path
 import subprocess
 from mpi4py import MPI
-import  argparse, os, tarfile, time, sys, textwrap
+import  argparse, os, re, tarfile, time, sys, textwrap
 
 class _Fmt(argparse.ArgumentDefaultsHelpFormatter,
            argparse.RawDescriptionHelpFormatter):
@@ -75,6 +75,11 @@ def prep_once_rank0_then_barrier(comm, tgz_path: str, dest_dir: str, tag: str,
     """
     tgz  = Path(tgz_path).expanduser().resolve()
     dest = Path(dest_dir).expanduser().resolve()
+
+    # Current exports (<run>_<tttt>_tri.vtp next to where the old archive would be) are read in place: nothing to extract
+    m = re.match(r"^(.*)_tri_(\d{4})\.vtk\.tgz$", tgz.name)
+    if m and (tgz.parent / f"{m.group(1)}_{m.group(2)}_tri.vtp").is_file():
+        return str(dest)
 
     ready = dest / f".ready_{tag}"
     tmp   = dest / f".ready_{tag}.tmp"

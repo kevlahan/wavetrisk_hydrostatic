@@ -1,5 +1,11 @@
 module io_vtk_mod
-
+  ! Export for post-processing: one VTK XML file per export, <run_id>_<iwrite>_tri.vtp (PolyData, triangle grid) or
+  ! <run_id>_<iwrite>_hex.vtu (UnstructuredGrid, hexagon grid), written by rank 0. The grid (points and cells) and the
+  ! fields that do not depend on the layer are stored once; every other field once per layer, its name ending in the
+  ! layer number (Velocity_Zonal_001, ...). Each array is zlib-compressed in VTK's block format (vtkZLibDataCompressor),
+  ! so ParaView and VTK read the file directly and a reader can load only the arrays it needs. The manual (section 4.1)
+  ! describes the file and how to read it.
+  use iso_c_binding, only : c_int, c_int8_t, c_intptr_t, c_long, c_loc, c_ptr
   use kind_mod,   only : dp, sp
   use shared_mod, only : ADJZONE, Coord, DAY, EDGE, N_BDRY, N_VARIABLE, NONE, TRIAG, zlevels, S_MASS, S_TEMP, S_VELO, &
        LORT, UPLT, RT, DG, UP, b_vert, compressible, dx_avg, grav_accel, kappa, max_level, mode_split, &
@@ -17,11 +23,11 @@ module io_vtk_mod
   use ops_mod,            only : step1
   use multi_level_mod,    only : cpt_or_restr_flux, PLUS_DIV
   use utils_mod,          only : interp_UVW_latlon, hex2tri2, interp, phi_node, porous_density, z_i, zero_float
-  
+
   implicit none
 
   private
-  public :: write_and_export 
+  public :: write_and_export
 
   integer,    parameter                  :: HEX_VERT = 6 ! number of hexagon vertices
   integer,    parameter                  :: TRI_VERT = 3 ! number of triangle vertices
@@ -36,6 +42,12 @@ module io_vtk_mod
 
   ! The local arrays above grow by doubling (grow); the counts say how much of each is filled: vertex coordinates
   ! ncoord_unique_loc, points_loc nvertex_unique_loc, cell data nvar*ncell_loc, cell vertex indices nvert*ncell_loc.
+  ! cell_data holds the nvar values of every cell of one layer, cell by cell (variable ivar of cell i at nvar*(i-1)+ivar):
+  ! 1 level, 2 topography, 3 penalization (tri) or mask (hex), 4 Ps or Eta, 5-12 the layer's own fields (var_name).
+
+  ! The grid is the same in every layer (the active cells do not depend on the layer, and each layer visits them in the
+  ! same order): find_vertices finds the vertices and gathers the grid for the first layer exported only (grid_found)
+  logical :: grid_found
 
   ! Vertex search in unique_tri_cells: the vertices found so far (points_loc) are bucketed in cubes of side vcell,
   ! twice the distance within which two vertices are the same, so a vertex's matches lie in the 27 cubes around it.
@@ -45,6 +57,37 @@ module io_vtk_mod
   integer,    allocatable :: vert_next(:)  ! next vertex in the same cube, 0 at the end of the list
   integer(8), allocatable :: slot_key(:,:) ! (3, 0:nslot-1) the slot's cube
   real(dp)                :: vcell, vert_tol
+
+  ! VTK XML file of the export (rank 0). Its arrays are listed in the header, in the order of the list below, with their
+  ! offsets in the appended data; the data is written as each layer is computed and the header is rewritten at the end
+  ! with the offsets (fixed-width numbers, so its length does not change)
+  integer,           parameter :: VTK_UNIT = 300
+  integer,           parameter :: IN_POINTS = 1, IN_CELLS = 2, IN_CELL_DATA = 3 ! where an array goes in the file
+  integer(c_long),   parameter :: ZBLOCK = 1048576                               ! uncompressed bytes per zlib block
+  integer(c_int),    parameter :: ZLEVEL = 1                                     ! zlib compression level
+  integer                        :: narr
+  character(len=32), allocatable :: arr_name(:)
+  character(len=7),  allocatable :: arr_type(:)                                  ! Float32, Int32 or UInt8
+  integer,           allocatable :: arr_ncomp(:), arr_in(:)
+  integer(8),        allocatable :: arr_offset(:)
+  integer(8)                     :: data_size                                    ! bytes of appended data written
+  integer,           allocatable :: layers(:)                                    ! layers exported
+  logical                        :: penal_layers                                 ! penalization varies with the layer
+  character(len=3)               :: vtk_type                                     ! "tri" or "hex"
+
+  interface
+     integer(c_int) function compress2 (dest, dest_len, source, source_len, level) bind(C, name='compress2')
+       import :: c_int, c_long, c_ptr
+       type(c_ptr),     value         :: dest, source
+       integer(c_long), intent(inout) :: dest_len
+       integer(c_long), value         :: source_len
+       integer(c_int),  value         :: level
+     end function compress2
+     integer(c_long) function compress_bound (source_len) bind(C, name='compressBound')
+       import :: c_long
+       integer(c_long), value :: source_len
+     end function compress_bound
+  end interface
 
 
 contains
@@ -88,11 +131,27 @@ contains
     end if
 
 
+    ! Layers exported, and whether the penalization (triangles) is written per layer
+    if (zmin <= 0) then
+       layers = [(k, k = 0, zlevels)]
+    else
+       layers = [(k, k = 1, zlevels)]
+    end if
+    penal_layers = penal_varies () ! collective: called on every rank
+    if (type == "hex") penal_layers = .false.
+    grid_found   = .false.
+
+
     ! Save surface temperature if available.
     if (zmin <= 0) then
        call find_vertices (0, type)
 
-       if (rank == 0) call write_vtk (0, type)
+       if (rank == 0) then
+          call vtk_open (type)
+          call vtk_write_grid (type)
+          call vtk_layer (0)
+       end if
+       grid_found = .true.
     end if
 
 
@@ -137,14 +196,22 @@ contains
        end do
 
 
-       ! Find grid and compute data for saving.
+       ! Find grid (first layer only) and compute data for saving.
        call find_vertices (k, type)
 
        call barrier
 
 
-       ! Write VTK file from rank 0.
-       if (rank == 0) call write_vtk (k, type)
+       ! Write the layer from rank 0 (and the grid, and the fields that do not depend on the layer, with layer 1)
+       if (rank == 0) then
+          if (.not. grid_found) then
+             call vtk_open (type)
+             call vtk_write_grid (type)
+          end if
+          if (k == 1) call vtk_fixed_fields
+          call vtk_layer (k)
+       end if
+       grid_found = .true.
 
     end do
 
@@ -154,7 +221,7 @@ contains
 
     if (rank == 0) then
 
-       call archive_files (type, "vtk")
+       call vtk_close
 
 
        write (6,'(2(a,i8),a,f6.1,/)') &
@@ -173,225 +240,394 @@ contains
     call barrier
 
 
-    deallocate (vel_vert, vert_coord_unique)
+    deallocate (vel_vert, vert_coord_unique, layers)
+    if (allocated (cell_vert_index)) deallocate (cell_vert_index)
 
   end subroutine write_and_export
 
 
-  subroutine write_vtk (k, type)
-    ! VTK file is written from rank 0.
-
+  logical function penal_varies ()
+    ! True if the penalization mask of some layer differs from that of layer 1 at some node (drake's topography is
+    ! penalized layer by layer); it is then written per layer, otherwise once
     implicit none
 
-    integer(4),       intent(in) :: k
+    integer :: d, k, n, ndiff
+
+    ndiff = 0
+    do k = 2, zlevels
+       do d = 1, size(grid)
+          n = min (size (penal_node(k)%data(d)%elts), size (penal_node(1)%data(d)%elts))
+          ndiff = ndiff + count (abs (penal_node(k)%data(d)%elts(1:n) - penal_node(1)%data(d)%elts(1:n)) > 0.0_dp)
+       end do
+    end do
+    penal_varies = sum_int (ndiff) > 0
+  end function penal_varies
+
+
+  function var_name (ivar) result(name)
+    ! Name of variable ivar of cell_data in the file (without the layer number)
+    implicit none
+
+    integer, intent(in) :: ivar
+    character(len=24)   :: name
+
+    select case (ivar)
+    case (1)
+       name = 'Level'
+    case (2)
+       name = 'Topography'
+    case (3)
+       if (nvert == TRI_VERT) then
+          name = 'Penalization'
+       else
+          name = 'Mask'
+       end if
+    case (4)
+       if (compressible) then
+          name = 'Ps'
+       else
+          name = 'Eta'
+       end if
+    case (5)
+       if (compressible) then
+          name = 'Temperature'
+       else
+          name = 'Density'
+       end if
+    case (6)
+       name = 'Velocity_Zonal'
+    case (7)
+       name = 'Velocity_Meridional'
+    case (8)
+       if (compressible) then
+          name = 'OMEGA'
+       else
+          name = 'Velocity_Vertical'
+       end if
+    case (9)
+       name = 'Vorticity'
+    case (10)
+       name = 'Geopot_Height'
+    case (11)
+       name = 'P/Ps'
+    case (12)
+       name = 'dz'
+    end select
+  end function var_name
+
+
+  function layer_name (ivar, k) result(name)
+    ! Name of variable ivar of layer k: Velocity_Zonal_001, ...
+    implicit none
+
+    integer, intent(in) :: ivar, k
+    character(len=32)   :: name
+
+    character(len=3) :: layer
+
+    write (layer, '(i3.3)') k
+    name = trim (var_name (ivar))//'_'//layer
+  end function layer_name
+
+
+  logical function layer_var (ivar)
+    ! Variable ivar is stored per layer (layers 1 to zlevels)
+    implicit none
+
+    integer, intent(in) :: ivar
+
+    layer_var = ivar >= 5 .or. (ivar == 3 .and. penal_layers)
+  end function layer_var
+
+
+  subroutine vtk_open (type)
+    ! Lists the file's arrays and writes its header (offsets still zero); rank 0, after the grid has been found
+    implicit none
+
     character(len=3), intent(in) :: type
 
-    integer(4)                            :: icell, ivar, ivert
-    integer(4), dimension(:), allocatable :: cell_type, level_data
-
-    character(3)    :: layer
-    character(4)    :: isv
-    character(12)   :: str1, str2, str3, str4
-    character(1000) :: filename
-
-    integer(4), parameter :: VTK_POLYGON = 7
-    integer(4), parameter :: funit       = 300
-
-
-    write (str1(1:12),'(i12)') nvertex
-    write (str2(1:12),'(i12)') ncell
-    write (str3(1:12),'(i12)') ncell * (1 + nvert)
-    write (str4(1:12),'(i12)') ncell * nvert
-
-    write (isv,   '(i4.4)') int(iwrite, kind=4)
-    write (layer, '(i3.3)') k
-
-
-    filename = trim(run_id)//"_"//trim(type)//"_"// &
-         trim(layer)//"_"//trim(isv)//".vtk"
-
-
-    open (unit=funit, file=trim(filename), form="unformatted", &
-         access='stream', status='replace', convert='BIG_ENDIAN')
-
-
-    ! ---------------------------------------------------------------------
-    ! VTK header.
-    ! ---------------------------------------------------------------------
-
-    write (funit) '# vtk DataFile Version 2.0'//lf
-    write (funit) 'WAVETRISK adaptive data'   //lf
-    write (funit) 'BINARY'                    //lf
-
-
-    ! ---------------------------------------------------------------------
-    ! Geometry and connectivity.
-    ! ---------------------------------------------------------------------
-
-    select case (type)
-
-
-    case ("tri")
-
-       write (funit) 'DATASET POLYDATA'//lf
-
-       write (funit) 'POINTS '//trim(str1)//' float'//lf
-       write (funit) vert_coord_unique
-
-
-       write (funit) 'POLYGONS '//trim(str2)//trim(str3)//lf
-
-       do icell = 1, ncell
-
-          write (funit) nvert, &
-               cell_vert_index(nvert*(icell-1)+1:nvert*icell)
-
-       end do
-
-
-    case ("hex")
-
-       write (funit) 'DATASET UNSTRUCTURED_GRID'//lf
-
-       write (funit) 'POINTS '//trim(str4)//' float'//lf
-       write (funit) vert_coord_unique
-
-
-       write (funit) 'CELLS '//trim(str2)//trim(str3)//lf
-
-       do icell = 1, ncell
-
-          write (funit) nvert, &
-               ((icell-1)*nvert+ivert-1, ivert=1,nvert)
-
-       end do
-
-
-       allocate (cell_type(ncell))
-       cell_type = VTK_POLYGON
-
-       write (funit) 'CELL_TYPES '//trim(str2)//lf
-       write (funit) cell_type
-
-       deallocate (cell_type)
-
-    end select
-
-
-    ! ---------------------------------------------------------------------
-    ! Cell data.
-    ! ---------------------------------------------------------------------
-
-    write (funit) 'CELL_DATA '//trim(str2)//lf
-
-
-    ! Adaptive grid level.
-
-    write (funit) 'SCALARS Level int'//lf
-    write (funit) 'LOOKUP_TABLE default'//lf
-
-    level_data = int( &
-         cell_data(1:nvar*(ncell-1)+1:nvar), &
-         kind=4)
-
-    write (funit) level_data
-
-
-    ! Remaining variables.
-
-    do ivar = 2, nvar
-
-       select case (ivar)
-
-
-       case (2)
-
-          write (funit) 'SCALARS Topography float'//lf
-
-
-       case (3)
-
-          if (type == "tri") then
-             write (funit) 'SCALARS Penalization float'//lf
-          elseif (type == "hex") then
-             write (funit) 'SCALARS Mask float'//lf
-          end if
-
-
-       case (4)
-
-          if (compressible) then
-             write (funit) 'SCALARS Ps float'//lf
-          else
-             write (funit) 'SCALARS Eta float'//lf
-          end if
-
-
-       case (5)
-
-          if (compressible) then
-             write (funit) 'SCALARS Temperature float'//lf
-          else
-             write (funit) 'SCALARS Density float'//lf
-          end if
-
-
-       case (6)
-
-          write (funit) 'SCALARS Velocity_Zonal float'//lf
-
-
-       case (7)
-
-          write (funit) 'SCALARS Velocity_Meridional float'//lf
-
-
-       case (8)
-
-          if (compressible) then
-             write (funit) 'SCALARS OMEGA float'//lf
-          else
-             write (funit) 'SCALARS Velocity_Vertical float'//lf
-          end if
-
-
-       case (9)
-
-          write (funit) 'SCALARS Vorticity float'//lf
-
-
-       case (10)
-
-          write (funit) 'SCALARS Geopot_Height float'//lf
-
-
-       case (11)
-
-          write (funit) 'SCALARS P/Ps float'//lf
-
-
-       case (12)
-
-          write (funit) 'SCALARS dz float'//lf
-
-       end select
-
-
-       write (funit) 'LOOKUP_TABLE default'//lf
-
-       write (funit) &
-            cell_data(ivar:nvar*(ncell-1)+ivar:nvar)
-
+    integer          :: ivar, k
+    character(len=4) :: isv
+
+    vtk_type = type
+    narr = 0
+    allocate (arr_name(0), arr_type(0), arr_ncomp(0), arr_in(0), arr_offset(0))
+
+    call add_array ('Points', 'Float32', 3, IN_POINTS)
+    call add_array ('connectivity', 'Int32', 1, IN_CELLS)
+    call add_array ('offsets',      'Int32', 1, IN_CELLS)
+    if (type == "hex") call add_array ('types', 'UInt8', 1, IN_CELLS)
+
+    call add_array ('Level', 'Int32', 1, IN_CELL_DATA)
+    do ivar = 2, 4
+       if (.not. layer_var (ivar)) call add_array (var_name (ivar), 'Float32', 1, IN_CELL_DATA)
+    end do
+    do k = 1, size (layers)
+       if (layers(k) == 0) then ! surface layer: surface temperature only
+          call add_array (layer_name (5, 0), 'Float32', 1, IN_CELL_DATA)
+       else
+          do ivar = 3, nvar
+             if (layer_var (ivar)) call add_array (layer_name (ivar, layers(k)), 'Float32', 1, IN_CELL_DATA)
+          end do
+       end if
     end do
 
+    write (isv, '(i4.4)') int(iwrite, kind=4)
+    if (type == "tri") then
+       open (unit=VTK_UNIT, file=trim(run_id)//"_"//isv//"_tri.vtp", form="unformatted", access="stream", &
+            status="replace")
+    else
+       open (unit=VTK_UNIT, file=trim(run_id)//"_"//isv//"_hex.vtu", form="unformatted", access="stream", &
+            status="replace")
+    end if
+    write (VTK_UNIT) vtk_header (type)
+    data_size = 0
+  contains
+    subroutine add_array (name, dtype, ncomp, in)
+      implicit none
+      character(len=*), intent(in) :: name, dtype
+      integer,          intent(in) :: ncomp, in
 
-    close (funit)
+      character(len=32) :: name32
+      character(len=7)  :: type7
 
-  end subroutine write_vtk
+      name32 = name; type7 = dtype
+      narr = narr + 1
+      arr_name   = [arr_name,   name32]
+      arr_type   = [arr_type,   type7]
+      arr_ncomp  = [arr_ncomp,  ncomp]
+      arr_in     = [arr_in,     in]
+      arr_offset = [arr_offset, 0_8]
+    end subroutine add_array
+  end subroutine vtk_open
+
+
+  function vtk_header (type) result(text)
+    ! XML part of the file, up to the start of the appended data (its first byte follows the underscore)
+    implicit none
+
+    character(len=3), intent(in)  :: type
+    character(len=:), allocatable :: text
+
+    integer           :: i, k
+    character(len=12) :: s1, s2
+    character(len=24) :: s3
+    character(len=:), allocatable :: dataset, order
+
+    if (transfer (1_4, 'a') == achar (1)) then
+       order = 'LittleEndian'
+    else
+       order = 'BigEndian'
+    end if
+    if (type == "tri") then
+       dataset = 'PolyData'
+    else
+       dataset = 'UnstructuredGrid'
+    end if
+
+    text = '<?xml version="1.0"?>'//lf// &
+         '<VTKFile type="'//dataset//'" version="1.0" byte_order="'//order// &
+         '" header_type="UInt64" compressor="vtkZLibDataCompressor">'//lf// &
+         '  <'//dataset//'>'//lf//'    <FieldData>'//lf
+
+    write (s1, '(i12)') size (layers)
+    text = text//'      <DataArray type="Int32" Name="Layers" NumberOfTuples="'//trim(adjustl(s1))//'" format="ascii">'
+    do k = 1, size (layers)
+       write (s1, '(i12)') layers(k)
+       text = text//' '//trim(adjustl(s1))
+    end do
+    write (s3, '(es24.16)') time / DAY
+    text = text//' </DataArray>'//lf// &
+         '      <DataArray type="Float64" Name="TimeValue" NumberOfTuples="1" format="ascii"> '//trim(adjustl(s3))// &
+         ' </DataArray>'//lf//'    </FieldData>'//lf
+
+    write (s2, '(i12)') ncell
+    if (type == "tri") then
+       write (s1, '(i12)') nvertex
+       text = text//'    <Piece NumberOfPoints="'//trim(adjustl(s1))// &
+            '" NumberOfVerts="0" NumberOfLines="0" NumberOfStrips="0" NumberOfPolys="'//trim(adjustl(s2))//'">'//lf
+    else
+       write (s1, '(i12)') ncell * HEX_VERT
+       text = text//'    <Piece NumberOfPoints="'//trim(adjustl(s1))//'" NumberOfCells="'//trim(adjustl(s2))//'">'//lf
+    end if
+
+    text = text//'      <Points>'//lf
+    call arrays (IN_POINTS)
+    text = text//'      </Points>'//lf//'      <CellData>'//lf
+    call arrays (IN_CELL_DATA)
+    if (type == "tri") then
+       text = text//'      </CellData>'//lf//'      <Polys>'//lf
+       call arrays (IN_CELLS)
+       text = text//'      </Polys>'//lf
+    else
+       text = text//'      </CellData>'//lf//'      <Cells>'//lf
+       call arrays (IN_CELLS)
+       text = text//'      </Cells>'//lf
+    end if
+    text = text//'    </Piece>'//lf//'  </'//dataset//'>'//lf//'  <AppendedData encoding="raw">'//lf//'   _'
+  contains
+    subroutine arrays (in)
+      implicit none
+      integer, intent(in) :: in
+
+      character(len=20) :: off
+      character(len=12) :: nc
+
+      do i = 1, narr
+         if (arr_in(i) /= in) cycle
+         write (off, '(i20.20)') arr_offset(i)
+         write (nc,  '(i12)')    arr_ncomp(i)
+         text = text//'        <DataArray type="'//trim(arr_type(i))//'" Name="'//trim(arr_name(i))// &
+              '" NumberOfComponents="'//trim(adjustl(nc))//'" format="appended" offset="'//off//'"/>'//lf
+      end do
+    end subroutine arrays
+  end function vtk_header
+
+
+  subroutine vtk_write_grid (type)
+    ! Points and cells
+    implicit none
+
+    character(len=3), intent(in) :: type
+
+    integer                 :: i
+    integer(4), allocatable :: ints(:)
+    integer(1), allocatable, target :: types(:)
+
+    integer(1), parameter :: VTK_POLYGON = 7
+
+    call put_real (array_index ('Points'), vert_coord_unique)
+
+    if (type == "tri") then
+       call put_int (array_index ('connectivity'), cell_vert_index(1:nvert*ncell))
+    else
+       ints = [(i, i = 0, nvert*ncell-1)]
+       call put_int (array_index ('connectivity'), ints)
+    end if
+    ints = [(nvert*i, i = 1, ncell)]
+    call put_int (array_index ('offsets'), ints)
+
+    if (type == "hex") then
+       allocate (types(ncell)); types = VTK_POLYGON
+       call put_bytes (array_index ('types'), c_loc (types), int (ncell, c_long))
+    end if
+  end subroutine vtk_write_grid
+
+
+  subroutine vtk_fixed_fields
+    ! The fields that do not depend on the layer, from layer 1
+    implicit none
+
+    integer :: ivar
+
+    call put_int (array_index ('Level'), int (cell_data(1:nvar*(ncell-1)+1:nvar), kind=4))
+    do ivar = 2, 4
+       if (.not. layer_var (ivar)) call put_real (array_index (var_name (ivar)), cell_data(ivar:nvar*(ncell-1)+ivar:nvar))
+    end do
+  end subroutine vtk_fixed_fields
+
+
+  subroutine vtk_layer (k)
+    ! The fields of layer k (layer 0: the surface temperature)
+    implicit none
+
+    integer, intent(in) :: k
+
+    integer :: ivar
+
+    do ivar = 3, nvar
+       if ((k == 0 .and. ivar == 5) .or. (k > 0 .and. layer_var (ivar))) &
+            call put_real (array_index (layer_name (ivar, k)), cell_data(ivar:nvar*(ncell-1)+ivar:nvar))
+    end do
+  end subroutine vtk_layer
+
+
+  subroutine vtk_close
+    ! Ends the appended data and rewrites the header with the arrays' offsets
+    implicit none
+
+    write (VTK_UNIT) lf//'  </AppendedData>'//lf//'</VTKFile>'//lf
+    write (VTK_UNIT, pos=1) vtk_header (vtk_type)
+    close (VTK_UNIT)
+    deallocate (arr_name, arr_type, arr_ncomp, arr_in, arr_offset)
+  end subroutine vtk_close
+
+
+  integer function array_index (name) result(i)
+    implicit none
+    character(len=*), intent(in) :: name
+
+    do i = 1, narr
+       if (arr_name(i) == name) return
+    end do
+    error stop 'io_vtk: array not in the file'
+  end function array_index
+
+
+  subroutine put_real (i, a)
+    implicit none
+    integer,          intent(in) :: i
+    real(sp), target, contiguous, intent(in) :: a(:)
+
+    call put_bytes (i, c_loc (a), 4_c_long * size (a, kind=c_long))
+  end subroutine put_real
+
+
+  subroutine put_int (i, a)
+    implicit none
+    integer,            intent(in) :: i
+    integer(4), target, contiguous, intent(in) :: a(:)
+
+    call put_bytes (i, c_loc (a), 4_c_long * size (a, kind=c_long))
+  end subroutine put_int
+
+
+  subroutine put_bytes (i, src, nbytes)
+    ! Appends array i (nbytes contiguous bytes at src) zlib-compressed in VTK's block format: a header of UInt64 (number
+    ! of blocks, uncompressed block size, uncompressed size of the last block if partial, else 0, compressed size of each
+    ! block), then the blocks
+    implicit none
+
+    integer,         intent(in) :: i
+    type(c_ptr),     intent(in) :: src
+    integer(c_long), intent(in) :: nbytes
+
+    integer                              :: b, nblock
+    integer(c_long)                      :: blen, clen, used
+    integer(8),              allocatable :: head(:)
+    integer(c_int8_t), allocatable, target :: zbuf(:)
+
+    nblock = int ((nbytes + ZBLOCK - 1) / ZBLOCK)
+    allocate (head(3+nblock), zbuf(compress_bound (ZBLOCK) * max (nblock, 1)))
+    head(1) = nblock; head(2) = ZBLOCK; head(3) = mod (nbytes, ZBLOCK)
+    used = 0
+    do b = 1, nblock
+       blen = min (ZBLOCK, nbytes - (b-1)*ZBLOCK)
+       clen = size (zbuf, kind=c_long) - used
+       if (compress2 (c_loc (zbuf(used+1)), clen, offset_ptr (src, (b-1)*ZBLOCK), blen, ZLEVEL) /= 0) &
+            error stop 'io_vtk: zlib compress2 failed'
+       head(3+b) = clen
+       used = used + clen
+    end do
+    arr_offset(i) = data_size
+    write (VTK_UNIT) head, zbuf(1:used)
+    data_size = data_size + 8*size (head) + used
+  end subroutine put_bytes
+
+
+  type(c_ptr) function offset_ptr (p, off)
+    ! p + off bytes
+    implicit none
+    type(c_ptr),     intent(in) :: p
+    integer(c_long), intent(in) :: off
+
+    offset_ptr = transfer (transfer (p, 0_c_intptr_t) + int (off, c_intptr_t), p)
+  end function offset_ptr
 
 
   subroutine find_vertices (k, type)
-    ! Find all cell vertices on specified grid type ("tri" or "hex")
+    ! Computes the data of the active cells of layer k on grid type "tri" or "hex" and gathers it on rank 0 (cell_data);
+    ! for the first layer exported (grid_found false) also finds and gathers the cells' vertices
 
     implicit none
 
@@ -401,6 +637,7 @@ contains
     integer(4) :: d, i, j, l, r
     integer(4) :: displs(n_process), ncell_glo(n_process)
     integer(4) :: ncoord_unique_glo(n_process), nvertex_unique_glo(n_process), ncell_vert_index_glo(n_process)
+    integer(4) :: ncell_grid
 
     allocate (cell_data_loc(0), cell_vert_index_loc(0), points_loc(0), vert_coord_unique_loc(0))
     ncoord_unique_loc = 0; nvertex_unique_loc = 0; ncell_loc = 0
@@ -427,12 +664,16 @@ contains
        end do
     end select
 
+    ncell_grid = ncell
     ncell = sum_int (ncell_loc)               ! number of active cells
+    if (grid_found .and. ncell /= ncell_grid) error stop 'io_vtk: the active cells differ between layers'
 
-    call gather_vec (ncoord_unique_loc,  ncoord_unique_glo, vert_coord_unique_loc, vert_coord_unique)
     call gather_vec (nvar * ncell_loc,   ncell_glo,         cell_data_loc,         cell_data)
 
-    if (type == "tri") then
+    if (.not. grid_found) &
+         call gather_vec (ncoord_unique_loc,  ncoord_unique_glo, vert_coord_unique_loc, vert_coord_unique)
+
+    if (type == "tri" .and. .not. grid_found) then
        ncoord  = sum_int (ncoord_unique_loc)  ! number of vertex coordinates
        nvertex = sum_int (nvertex_unique_loc) ! number of unique vertices
 
@@ -592,7 +833,7 @@ contains
 
 
   subroutine unique_tri_cells (dom, i, j, zlev, offs, dims)
-    ! Finds all unique triangle vertices
+    ! Data of the active triangles of (i,j), and their unique vertices if the grid has not been found yet
 
     implicit none
 
@@ -623,6 +864,7 @@ contains
        if (save_tri(t)%data(d)%elts(id+1)) then             ! cell is active
           ncell_loc = ncell_loc + 1
 
+          if (.not. grid_found) then
           do ivert = 1, TRI_VERT
              p = vertex(t,ivert)
              imin = near_vertex (p)
@@ -643,6 +885,9 @@ contains
                 new_vert_index(ivert) = imin - 1                      ! index of existing vertex
              end if
           end do
+          call grow_int (cell_vert_index_loc, nvert*ncell_loc)        ! add to cell vertices array
+          cell_vert_index_loc(nvert*(ncell_loc-1)+1:nvert*ncell_loc) = new_vert_index
+          end if
 
           if (zlev >= 1) then
              call compute_data                                        ! compute cell data
@@ -650,8 +895,6 @@ contains
              call compute_data_surf
           end if
 
-          call grow_int (cell_vert_index_loc, nvert*ncell_loc)        ! add to cell vertices array
-          cell_vert_index_loc(nvert*(ncell_loc-1)+1:nvert*ncell_loc) = new_vert_index
           call grow_sp (cell_data_loc, nvar*ncell_loc)                ! add to cell data array
           cell_data_loc(nvar*(ncell_loc-1)+1:nvar*ncell_loc) = outv
        end if
@@ -694,7 +937,7 @@ contains
       ! Single layer data
       outv(1) = active_level%data(d)%elts(id+1)                                                         ! level
       outv(2) = hex2tri2 (real(topography%data(d)%elts(neigh_id),kind=sp),      hex_area, tri_area, t)  ! topography
-      outv(3) = hex2tri2 (real(penal_node(1)%data(d)%elts(neigh_id),kind=sp),   hex_area, tri_area, t)  ! penalization mask
+      outv(3) = hex2tri2 (real(penal_node(zlev)%data(d)%elts(neigh_id),kind=sp), hex_area, tri_area, t)  ! penalization mask
       if (compressible) then
          outv(4) = Ps       
       else                                                                                 
@@ -735,7 +978,7 @@ contains
       outv = 0.0
       outv(1) = active_level%data(d)%elts(id+1)                                                         ! level
       outv(2) = hex2tri2 (real(topography%data(d)%elts(neigh_id),kind=sp),      hex_area, tri_area, t)  ! topography
-      outv(3) = hex2tri2 (real(penal_node(1)%data(d)%elts(neigh_id),kind=sp),   hex_area, tri_area, t)  ! penalization mask
+      outv(3) = hex2tri2 (real(penal_node(1)%data(d)%elts(neigh_id),kind=sp),   hex_area, tri_area, t)  ! layer 1's mask
       outv(5) = hex2tri2 (real(temperature,kind=sp),                            hex_area, tri_area, t)  ! surface temperature 
     end subroutine compute_data_surf
 
@@ -786,6 +1029,7 @@ contains
     if (dom%mask_n%elts(id+1) >= ADJZONE) then
        ncell_loc = ncell_loc + 1
 
+       if (.not. grid_found) then ! vertices of the hexagon
        ncoord_unique_loc  = ncoord_unique_loc  + HEX_VERT * 3
 
        idE  = idx (i+1, j,   offs, dims)
@@ -807,6 +1051,7 @@ contains
           vert_coord_unique_loc(ncoord_unique_loc-3*(HEX_VERT-ivert)-2:ncoord_unique_loc-3*(HEX_VERT-ivert)) = &
                [real(vert(ivert)%x,kind=sp), real(vert(ivert)%y,kind=sp), real(vert(ivert)%z,kind=sp)]
        end do
+       end if
 
        call compute_data
        call grow_sp (cell_data_loc, nvar*ncell_loc) ! add to cell data array
@@ -1121,45 +1366,6 @@ contains
            * velo(id_e) * dom%pedlen%elts(id_e)
     end function dz_u
   end subroutine cal_w
-
-  
-  subroutine archive_files (type, format)
-
-    implicit none
-
-    character(len=*), intent(in) :: format
-    character(len=*), intent(in) :: type
-
-    character(len=4)              :: isv
-    character(len=:), allocatable :: cmd, pattern, tarfile
-    integer                       :: stat
-
-    write (isv,'(i4.4)') iwrite
-
-    pattern = trim(run_id)//'_'//type//'_*'//isv//'.'//format
-    tarfile = trim(run_id)//'_'//type//'_'//isv//'.'//format//'.tgz'
-
-    ! Is pigz available?
-    call execute_command_line('command -v pigz >/dev/null 2>&1', &
-         exitstat=stat)
-
-    if (stat == 0) then
-
-       ! Parallel gzip, fastest compression.
-       cmd = 'gtar -I "pigz -1" -cf "' // trim(tarfile) // '" ' // &
-            trim(pattern) // ' --remove-files'
-
-    else
-
-       ! Fallback to ordinary gzip at fastest compression level.
-       cmd = 'gtar -I "gzip -1" -cf "' // trim(tarfile) // '" ' // &
-            trim(pattern) // ' --remove-files'
-
-    end if
-
-    call execute_command_line(cmd)
-
-  end subroutine archive_files
 
 
 end module io_vtk_mod
