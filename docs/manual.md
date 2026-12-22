@@ -1,6 +1,6 @@
 # WAVETRISK 2.6
 ## Users manual and code description
-2026-12-11
+2026-12-22
 
 **Nicholas Kevlahan** 															 
 
@@ -36,72 +36,25 @@ There are two basic sub-models:
 
 ### Version history
 ##### WAVETRISK 2.6
-Faster regular timestep for the native domain solver, with byte-identical results (see `docs/wavetrisk-2.6-notes.md` and [Section 2.2](#markdown-header-22-optimization)). At 160 MPI tasks the adaptive J5–J7 `climate` case with Simple Physics and 30 layers runs 2.0× faster at tolerance 0.025 and 2.3× faster at 0.05. 2.6 also speeds up the elliptic solver used by `mode_split` and fixes `mode_split` runs, which crashed on Linux.
+Faster regular time step for the native domain solver (see `docs/wavetrisk-2.6-notes.md` and [Section 2.2](#markdown-header-22-optimization)). At 160 MPI tasks the adaptive J5–J7 `climate` case with Simple Physics and 30 layers runs 2.0× faster at tolerance 0.025 and 2.3× faster at 0.05. The elliptic solver used by `mode_split` is faster too.
 
-- Boundary exchange routes are cached between grid adaptations instead of being recomputed for every exchange.
-- RHS boundary exchanges are made for all vertical layers at once, so each grid level needs one communication round rather than one per layer, and the repeated exchange of the scalar fluxes is removed.
+- Boundary exchange routes are cached between grid adaptations.
+- RHS boundary exchanges are made for all vertical layers at once, so each grid level needs one communication round.
 - The parent velocity source is computed in a single sweep, and flux restriction indices are computed once per RHS evaluation.
-- The L2 norms used to set the adaptive thresholds are computed in one pass over all layers and variables (new routine `integrate_tri3`).
-- These changes apply in every configuration; the original code paths have been removed.
-- Release builds use link-time optimization and disable floating-point contraction (`-ffp-contract=off`), so that results do not depend on how the compiler inlines code. The Simple Physics package is now compiled with optimization.
+- The L2 norms used to set the adaptive thresholds are computed in one pass over all layers and variables (`integrate_tri3`).
+- Release builds use link-time optimization and disable floating-point contraction (`-ffp-contract=off`), so that results do not depend on how the compiler inlines code. The Simple Physics package is compiled with optimization, in double precision.
 
-December 2026 update (see `docs/wavetrisk-2.6-notes.md`, "December 2026 update"):
+December 2026 update (see `docs/wavetrisk-2.6-notes.md`, "December 2026 update"). Results of `drake` and `climate` differ from those of earlier versions.
 
-- Results no longer depend on the number of tasks or on VTK output. Corrections to the wavelet transforms, the vertical remap, the TKE closure, mode splitting and Simple Physics change most `drake` and `climate` results from the first steps.
-- Saves and restarts are lossless: a run that saves continues exactly as one that does not (checkpoint version 6). Checkpoints of 2.6 and earlier (version 1) still load; those of December 2026 development builds (versions 2 to 5) do not.
-- `drake` runs with mode splitting again, and `mode_split = .true.` is the default (ignored for compressible equations).
+- Results do not depend on the number of tasks, on VTK output, or on saves and restarts: a run that saves continues exactly as one that does not (checkpoint version 6, [Section 3.2](#markdown-header-32-checkpointing-and-restarting)). Checkpoints of version 1 (2.6 and earlier) still load.
 - Faster steps, saves and restarts, and much faster VTK export.
-
-Split steps ([Section 7.13](#markdown-header-713-split-steps)). Results change for every test case with physics, vertical diffusion, the vertical remap or a relaxation:
-
-- Every change of the solution outside the Runge-Kutta stages (Simple Physics, vertical diffusion and TKE, the vertical remap, relaxation, nudging and Held-Suarez forcing) is now restricted as an increment from the finest level down before the wavelet transform. Each coarse value is again the restriction of the finer level after every split step, as after a Runge-Kutta stage.
-- The coarse velocity trend is now the restriction of the fine one in full (pressure gradient and, with `mode_split`, the explicit free-surface gradient included), so this also holds for velocity after every Runge-Kutta stage.
-- Each step runs in the order P, D, R, A: the split steps (P) at the start of the step, then the dynamics (D), the vertical remap (R) when due, and the grid adaptation (A). The physics never refines the grid directly; it acts on the grid only through the state the dynamics evolve. Checkpoints, exports and regrids see the end-of-step state, with nothing pending.
-- Split steps compute only the active nodes and the few `TRSK` nodes read before the inverse transform; the other `TRSK` nodes are interpolated. The vertical remap is a split step of its own, after the dynamics, with its own transform.
-- Checkpoint version 6 holds the end-of-step state, with nothing pending. It is version 5 without the pending flag (`remap_pending`) and the size of the step taken, which only a checkpoint of the earlier order (D, A, P, R) needed. Version 5 checkpoints are no longer read.
-- Simple Physics places the sun at the time of the state it receives; this can differ from the earlier order's time in the last bit.
-- With `mode_split`, the velocity update of the free-surface step takes the restricted free-surface gradient, so the coarse velocity is the restriction of the fine one after it too.
-
-`drake`'s dynamic potential-temperature thresholds have a floor ([Section 1.4](#markdown-header-14-drake)): nearly unstratified layers no longer refine the grid on the round-off of their norm. Production `drake` (J6–J8) has 1.2–8 times fewer degrees of freedom with the TKE closure and 11–13 times fewer without, and its results change.
-
-`drake`'s input file now sets 60 vertical layers (`zlevels`), the standard configuration with the J6 coarsest grid ([Section 1.4](#markdown-header-14-drake)).
-
-`climate`'s dynamic velocity thresholds have a floor, `u_floor` = 1 m/s ([Section 1.1](#markdown-header-11-climate)): a start from rest no longer refines nearly the whole grid in its first steps. From rest, J5–J7 at tolerance 0.1 peaks at about 100,000 active wavelets in its first half day instead of 615,000, and its first steps no longer run on the full `max_level` grid; the first half day takes about half the step time. The circulation then has the same grid sizes and costs as before, and the state differs from before only as much as any small change of the first steps makes it differ. Runs resumed from a developed circulation are unchanged.
-
-Flux-restriction support ([Section 7.10](#markdown-header-710-calculations-on-adapted-grid)). No computation that reaches the solution reads a `ZERO` node: the nodes whose trends the flux restriction reads, and the nodes and edges those trends read, are labelled `TRSK`. Results change from the first steps. With `mode_split`, `drake`'s depth-mean velocity changes by about the adaptive error itself (TKE on or off); elsewhere the change is smaller than a round-off perturbation grows to. The error against a run that keeps every wavelet is unchanged.
-
-Velocity norm of the dynamic thresholds. The L1 and L2 norms read only active edges (mask ≥ `ADJZONE`). At the rim of the active zone they also read edges that lead to inactive nodes, whose values nothing keeps sound: one wrong value there would have changed the velocity threshold of the whole layer. Results of `climate` change slightly; `drake`'s did not change in the tests.
-
-Time step and viscosity ([Section 7.14](#markdown-header-714-time-step), [Section 7.12](#markdown-header-712-horizontal-diffusion)).
-Results of `climate` and `drake` change; steps are longer:
-
-- New `dt_rule`: `"gershgorin"` (`climate`; `drake` without `mode_split`) bounds the step by each cell's Gershgorin
-  factor instead of its shortest edge, 1.53-1.55 times longer. `"baroclinic"` (`drake` with `mode_split`) follows the
-  first baroclinic mode, 1.84 times longer with `cfl_baroclinic = 0.4`. `"edge"` remains the default.
-- `C_visc` is the diffusion number of the step taken, and is not raised with the longer step.
-- New production values per type:
-  - `climate`: scalars 0.05 (unchanged), `S_DIVU` 0.30 → 0.25, `S_ROTU` 0.90 → 0.6;
-  - `drake`: scalars 0.3 → 0.552, `S_DIVU` 0.5 and `S_ROTU` 0.3 (unchanged).
-- Effect, per simulated day:
-  - `climate` costs about 1.4 times less;
-  - `drake` with `mode_split` costs 1.65 times less;
-  - against the one-level-finer truth, `climate` velocity errors are 25 % lower (potential temperature 15 % lower) than
-    with the earlier values at the new step, and `drake` velocity errors 14 % lower.
-
-Horizontal diffusion at coarse nodes ([Section 7.12](#markdown-header-712-horizontal-diffusion)): the coarse Laplacians and the divergence of velocity are now the restriction of the finer ones; the flux restriction received them with the wrong sign, which weakened the diffusion of the shortest waves on the coarse side of each refinement boundary. Results of adaptive runs change, by up to twice what a 1e-6 perturbation gives. A run whose grid is complete at every level is unchanged.
-
-Free surface with `mode_split` ([Section 7.13](#markdown-header-713-split-steps)): the source of the elliptic equation uses each level's own flux, as its operator does, instead of a restricted one. `drake` J6–J8 has 7% fewer degrees of freedom and its step is 16% faster. At small time steps the earlier form was unstable; the step can now be reduced. Runs without `mode_split`, `climate` among them, are unchanged.
-
-Coriolis term at the 12 pentagons ([Section 7.9](#markdown-header-79-domain-boundary-cells)): the potential vorticity at the edges next to a pentagon, the poles included, was wrong where a Domain computes it in its halo, by up to 30% for a fluid at rest. Three errors are corrected: the area, Coriolis term and mass of one of the pentagon's triangles, the length of one edge, and a mass flux through an edge of zero length. The first and third date from the first version of the code (March 2015), the second from 16 November 2017. Results of all runs change, adaptive or not, mainly within a few cells of the pentagons; `drake` changes there more than `climate`. Grid sizes and step times do not change. In hexagon VTK files the vorticity at some of the pentagon cells was too large.
-
-Hexagon VTK files, `vtk_grid = "hex"` ([Section 8](#markdown-header-8-paraview-visualization)): each pole cell is now written once per level, by the Domain that owns the pole; it was written five times, once by each Domain that meets there. A complete level l has 10·4<sup>l</sup> + 2 cells. The other cells are unchanged, but their order in the file is not. Triangle files are unchanged.
-
-Regrid ([Section 3.2](#markdown-header-32-checkpointing-and-restarting)). Results are unchanged; steps are faster:
-
-- The grid is rebuilt in memory during a run whenever the patches it stores have grown well beyond those the adapt needs, which frees the others. Until now they were freed only when a checkpoint was saved, and a step costs what the busiest task stores.
-- The Domains are distributed over the tasks by the size of their stored data, not by their number of active nodes, at each checkpoint and each regrid.
-
-Free-surface solver ([Section 6.1](#markdown-header-61-barotropic-baroclinic-mode-splitting)). Its tolerances `fine_tol` and `coarse_tol` are run parameters (default 10<sup>-3</sup>, as before), and `drake` reads an optional input line `solver_tol`. Results are unchanged at the default.
+- `mode_split = .true.` is the default for incompressible equations ([Section 6.1](#markdown-header-61-barotropic-baroclinic-mode-splitting)).
+- Split steps ([Section 7.13](#markdown-header-713-split-steps)): every change of the solution outside the Runge-Kutta stages (physics, vertical diffusion and TKE, the vertical remap, relaxation, nudging, Held-Suarez forcing) is restricted as an increment from the finest level down, so coarse values stay the restriction of the finer ones. A step runs the split steps, the dynamics, the remap when due and the adapt, in that order; checkpoints, exports and regrids see the end-of-step state.
+- Dynamic thresholds have floors: `theta_floor` for `drake`'s potential temperature ([Section 1.4](#markdown-header-14-drake)) and `u_floor` for `climate`'s velocity ([Section 1.1](#markdown-header-11-climate)).
+- Every node or edge that a computation reaching the solution reads, the support of the flux restriction included, is computed (`TRSK`, [Section 7.10](#markdown-header-710-calculations-on-adapted-grid)).
+- Time step and viscosity ([Section 7.14](#markdown-header-714-time-step), [Section 7.12](#markdown-header-712-horizontal-diffusion)): the step rule `dt_rule` (`"edge"`, `"gershgorin"`, `"baroclinic"`); `C_visc` is the diffusion number of the step taken, set per type with production values for `climate` and `drake`.
+- Regrid ([Section 3.2](#markdown-header-32-checkpointing-and-restarting)): the grid is rebuilt in memory during a run when the stored patches have grown well beyond those the adapt needs, and Domains are distributed over the tasks by the size of their stored data ([Section 2.1](#markdown-header-21-load-balancing)).
+- Free surface with `mode_split` ([Section 6.1](#markdown-header-61-barotropic-baroclinic-mode-splitting), [Section 7.13](#markdown-header-713-split-steps)): the source of the elliptic equation uses each level's own flux, as its operator does; the solver tolerances `fine_tol` and `coarse_tol` are run parameters, and `drake` reads an optional input line `solver_tol`.
 
 Vertical diffusion and the TKE closure ([Section 6.2](#markdown-header-62-vertical-turbulent-diffusion-model-and-surface-fluxes)) follow NEMO: the diffusion and N<sup>2</sup> use the total buoyancy, the shear production is NEMO's edge form, the eddy viscosity of an edge is the mean of its two end nodes, the eddy diffusivity has NEMO's floor, enhanced diffusion acts after the closure, and a column absorbs the solar flux exactly. The wind stress in `drake` is the flux φ<sub>e</sub>τ/ρ<sub>0</sub> over the top layer. Results of `drake` with vertical diffusion change; `climate` is unchanged.
 
@@ -308,7 +261,7 @@ Add `shtools` for the test case `spherical_harmonics`. The Python post-processin
 
 <a id="markdown-header-21-load-balancing"></a>
 ### 2.1 Load balancing   
-WAVETRISK automatically rebalances the computational load statically at each checkpoint and each regrid ([Section 3.2](#markdown-header-32-checkpointing-and-restarting)) using a simple next fit algorithm. A Domain's weight is the size of its stored data (its record in the checkpoint directory), which follows the patches it stores: every loop of a step runs over them, active or not. Before December 2026 the weight was the number of active nodes. The Domains cannot be split, so with few Domains per task the balance stays coarse: with as many tasks as Domains, or more, each task holds one Domain (or none).
+WAVETRISK automatically rebalances the computational load statically at each checkpoint and each regrid ([Section 3.2](#markdown-header-32-checkpointing-and-restarting)) using a simple next fit algorithm. A Domain's weight is the size of its stored data (its record in the checkpoint directory), which follows the patches it stores: every loop of a step runs over them, active or not. The number of active nodes would underweight a Domain whose stored grid has grown beyond its active one. The Domains cannot be split, so with few Domains per task the balance stays coarse: with as many tasks as Domains, or more, each task holds one Domain (or none).
 
 <a id="markdown-header-22-optimization"></a>
 ### 2.2 Optimization  
@@ -318,7 +271,7 @@ The default, `DEBUG=false`, is an optimized release build: `-O2 -g -march=native
 
 The Simple Physics package is compiled with `PHYS_F90FLAGS` (default `-std=f2003 -O2 -g -march=native -ffp-contract=off`). It is always compiled in double precision (`-fdefault-real-8 -fdefault-double-8`, kept apart from `PHYS_F90FLAGS`). Test cases that use it (`climate` and `spherical_harmonics`) build it automatically before the main program, and `make clean` removes it. The library is rebuilt when its sources or its flags change (the flags are recorded in its `obj/.f90flags`).
 
-**Boundary exchange and RHS.** Since 2.6 the boundary exchange and the RHS (trend) computation are organized for speed, with results byte-identical to the earlier code, in every configuration:
+**Boundary exchange and RHS.** Since 2.6 the boundary exchange and the RHS (trend) computation are organized for speed, in every configuration, without changing the arithmetic:
 - boundary exchange routes are cached and reused until the communication structure changes after grid adaptation;
 - the horizontal diffusion pre-pass and the fine-to-coarse level loop of `trend_ml` are evaluated for all vertical layers together, so that each level exchanges the data of all layers in one round (the arithmetic for each layer is unchanged);
 - the parent velocity source is computed in a single sweep.
@@ -422,7 +375,7 @@ This build writes checkpoint version 6 and reads versions 1 and 6. Any other ver
 
 **Version 1** (WAVETRISK 2.6 and earlier). The record holds the clock alone. For an exact continuation of such a run, set `WAVETRISK_LEGACY_IREMAP` to its known positive remap counter at the checkpoint; if omitted, the reader reports the counter it uses. Nothing is pending at a version 1 restart, and `MIN_LEVEL` is rebuilt from the root and the wavelets, exact only to round-off.
 
-A restart keeps the time counter `itime` saved in the checkpoint unless `time_end` has changed; recomputing it from the time was off by up to several hundred ticks once the counter passed 2<sup>53</sup>. The step number in the step lines is not affected. The adaptive thresholds of layers outside `1:zlevels` (soil layers, a free surface layer) are saved as 0; they are not used. If every Domain load saved in a checkpoint is zero, the restart splits the Domains equally between the tasks, as a fresh start does.
+A restart keeps the time counter `itime` saved in the checkpoint unless `time_end` has changed: recomputing it from the time in double precision would be off by up to several hundred ticks once the counter passes 2<sup>53</sup>. The step number in the step lines is not affected. The adaptive thresholds of layers outside `1:zlevels` (soil layers, a free surface layer) are saved as 0; they are not used. If every Domain load saved in a checkpoint is zero, the restart splits the Domains equally between the tasks, as a fresh start does.
 
 
 When a checkpoint is written during a run, the run is restarted immediately from the saved checkpoint. This allows for parallel load balancing and pruning of the adaptive data structure by deleting inactive patches. A run can be restarted from a saved checkpoint.
@@ -1027,7 +980,7 @@ No computation that reaches the solution reads a `ZERO` node. `mask_second_neigh
 - A flagged node's divergence reads the fluxes of its six edges; with bi-Laplacian scalar diffusion (`Laplace_sclr = 2`) each flux reads the Laplacian at both endpoints, and the velocity trend reads the divergence of the neighbours. So around each flagged node the nodes within hex distance 2, and the edges with an endpoint within it, are labelled `TRSK`. Every label then lies within hex distance 6 child cells (3 parent cells) of a restricted edge.
 - Each Domain makes these marks in its own view, halo slots included, and sends the marks of its halo slots to their owners (`comm_mpi_mod/merge_halo_marks`, HALO RULES 10): the owner of a node does not always see in its own halo the restricted coarse edge that marks it (near a pentagon it does not), but some Domain that holds the node does.
 - Only the patches that a checkpoint save keeps take part (`refine_patch_mod/kept_storage`, the save's own rule: every patch up to `min_level`, then each child that `check_child_required` asks for, plus the pole rule). A Domain's other patches, which only the run's history made (a restart or a regrid does not rebuild them), flag nothing and are not labelled. Otherwise the `TRSK` set, and with it the `mode_split` free-surface solve, would depend on whether and when the run saved or regridded.
-- So that no label is lost, every patch that the marks reach is kept. A child is required not only where the box of parent nodes around its quadrant holds a mark (`check_child_required`, three parent rows), but also where the support of a restricted edge reaches its quadrant, whichever Domain holds the edge (`supp_flags_compute`, `supp_quadrant`). The box cannot see every such edge: across a rotated Domain side the support reaches one parent cell further in the owner's frame (ring 4, beyond its halo), and near a Domain corner only a third Domain holds both the edge (in its halo) and the quadrant. Each Domain therefore flags, at parent level, the nodes whose quadrant children the restricted edges it stores reach (`supp_reach`: the `SUPP` nodes and their hex-distance-2 rings, mapped to both endpoint parents of a midpoint child, since another Domain's frame may assign that child to either), halo slots included, and `merge_halo_marks` sends the flags to their owners. `refine` uses flags from every stored restricted parent node, so the patch exists in every history; `kept_storage` uses only the sources that the labelling uses (not those in patches a save does not keep) and iterates the rule to its fixed point (the kept set only grows; in practice two passes), and the save recomputes it before writing (`supp_refresh`). Without this, climate runs with the ZERO-node poison build aborted near step 110 (a level-5 flux restriction read unlabelled level-6 trends); results change slightly (drake kinetic energy by up to 4e-5 relative after 300 steps, climate rows unchanged), the cost does not.
+- So that no label is lost, every patch that the marks reach is kept. A child is required not only where the box of parent nodes around its quadrant holds a mark (`check_child_required`, three parent rows), but also where the support of a restricted edge reaches its quadrant, whichever Domain holds the edge (`supp_flags_compute`, `supp_quadrant`). The box cannot see every such edge: across a rotated Domain side the support reaches one parent cell further in the owner's frame (ring 4, beyond its halo), and near a Domain corner only a third Domain holds both the edge (in its halo) and the quadrant. Each Domain therefore flags, at parent level, the nodes whose quadrant children the restricted edges it stores reach (`supp_reach`: the `SUPP` nodes and their hex-distance-2 rings, mapped to both endpoint parents of a midpoint child, since another Domain's frame may assign that child to either), halo slots included, and `merge_halo_marks` sends the flags to their owners. `refine` uses flags from every stored restricted parent node, so the patch exists in every history; `kept_storage` uses only the sources that the labelling uses (not those in patches a save does not keep) and iterates the rule to its fixed point (the kept set only grows; in practice two passes), and the save recomputes it before writing (`supp_refresh`). Without this rule a flux restriction could read the trend of a finer node that no Domain computes; the rule adds no measurable cost.
 
 These labels are `TRSK`, not `RESTRCT`: the values are computed at the finer level itself, whereas `RESTRCT` marks a coarse value obtained from a finer level. The flux restriction is used by the trend, the Laplacian prepass, `cal_divu_ml` and the VTK export, but not by the `mode_split` free surface ([Section 7.13](#markdown-header-713-split-steps)).
 
@@ -1189,15 +1142,15 @@ The other `TRSK`-only nodes keep δ = 0 and are interpolated by the inverse tran
 5. A: `adapt_grid`. The grid adapts on the state after D and R. The physics never refines the grid directly; it acts on the grid only through the state the dynamics evolve.
 6. The clock advances and the next step's size is computed. Then, at a save, the checkpoint and the export; otherwise a regrid when due. They all see the end-of-step state, and nothing is pending.
 
-The first step's P acts on the initial state (after the initial adapt) before any dynamics; the last step ends with D, R and A. Compared with the earlier order (D, A, P, R), the operators run in the same sequence except that the remap now follows the dynamics, and one P moves from the run's end to its start.
+The first step's P acts on the initial state (after the initial adapt) before any dynamics; the last step ends with D, R and A. With this order a step ends with nothing pending, so a save, an export or a regrid between steps sees a complete state, and the grid adapts on the state the dynamics and the remap leave.
 
-Simple Physics places the sun at `time`, the time of the state it receives. The earlier order computed the same instant as `time + h` after the dynamics. The two can differ in the last bit, because `time` is `itime / time_mult` on the integer clock.
+Simple Physics places the sun at `time`, the time of the state it receives.
 
 The TKE closure's `tke` is restricted and transformed like `sol`. Its inverse transform waits for the next reader of `tke` or the next adapt, whichever comes first (`tke_inv_pending`); both rebuild `tke` from the same coarse values and wavelets.
 
-**Saves.** A checkpoint holds the end-of-step state, the grid the adapt just set, and nothing pending: version 6 ([Section 3.2](#markdown-header-32-checkpointing-and-restarting)). Version 5 also held a pending flag and the step size, for checkpoints of the earlier order, whose restart ran the pending split steps and remap; it is no longer read.
+**Saves.** A checkpoint holds the end-of-step state, the grid the adapt just set, and nothing pending: version 6 ([Section 3.2](#markdown-header-32-checkpointing-and-restarting)).
 
-**The free surface.** With `mode_split` the free surface and the layer correction of `free_surface_update` are computed at each level in the dynamics' earlier form: each level computes its own values and `WT_after_step` keeps the coarse ones. This conserves mass to round-off, because the coarse values stay authoritative. The increment form was tried here and drifted mass by about 3×10<sup>-8</sup> over 300 drake steps, so it is not used. The velocity update (`u_update`) takes the restricted free-surface gradient: `restrict_edge_field` replaces it at each kept parent edge by R<sub>u</sub> of the finer level's, as the Runge-Kutta stages do for the explicit gradient. A free surface consistent across levels needs a composite elliptic solve, planned as a separate change.
+**The free surface.** With `mode_split` the free surface and the layer correction of `free_surface_update` are computed at each level from that level's own values, and `WT_after_step` keeps the coarse ones. This conserves mass to round-off, because the coarse values stay authoritative. The increment form was tried here and drifted mass by about 3×10<sup>-8</sup> over 300 drake steps, so it is not used. The velocity update (`u_update`) takes the restricted free-surface gradient: `restrict_edge_field` replaces it at each kept parent edge by R<sub>u</sub> of the finer level's, as the Runge-Kutta stages do for the explicit gradient. A free surface consistent across levels needs a composite elliptic solve, planned as a separate change.
 
 The free-surface equation at a level (Kevlahan & Lemarié 2022, *Geosci. Model Dev.* 15, 6521–6539, eq. 18) follows from inserting the velocity correction (eq. 17) in the continuity equation, so the source and the operator must use the same coarse flux. Both use each level's own: the source (`cal_rhs_elliptic`, through `flux_divergence`) and the operator (`elliptic_lo`) compute the flux at every level from that level's values, without the flux restriction of [Section 7.10](#markdown-header-710-calculations-on-adapted-grid). A restricted flux in the source alone does not match the operator. The free-surface step is then unstable where the barotropic step number θ<sub>1</sub>θ<sub>2</sub> g H dt<sup>2</sup>/dx<sup>2</sup> of the finest level is small, and more so the more levels there are.
 
@@ -1251,7 +1204,7 @@ the edge rule's step is constant in time to 0.1-1 %.
 
 <a id="markdown-header-8-paraview-visualization"></a>
 ## 8. Paraview visualization
-WAVETRISK saves prognostic variables and some diagnostic variables for each vertical layer in a set of `*.vtk` https://vtk.org format paraview binary files (one for each layer) on initialization and at time intervals specified by `dt_write` (in days). The type of grid is specified by `vtk_grid` which takes the values `"tri"` (triangular grid, default) or `"hex"` (hexagonal grid).  The `tri` format saves a single adaptive grid of triangular cells from all active levels. The cells do not overlap and cover the sphere once. The `hex` format saves the hexagonal cells (pentagonal at the 12 pentagons) of all active nodes, once per node and level, the poles included. Hexagons of different levels overlap: where a level is active, the coarser cells below it are in the file too. A sum over the whole `hex` file is therefore not a global integral, even if weighted by area; use the `tri` file, with cell areas as weights, for integrals and statistics. The field `Level` selects the hexagons of one level. For each data export, vtk files for all layers are compressed into a single `*.vtk.tgz` file. Once uncompressed the vtk data for each layer can be viewed directly in `(x,y,z)` coordinates on paraview as a spherical shell. 
+WAVETRISK saves prognostic variables and some diagnostic variables for each vertical layer in a set of `*.vtk` https://vtk.org format paraview binary files (one for each layer) on initialization and at time intervals specified by `dt_write` (in days). The type of grid is specified by `vtk_grid` which takes the values `"tri"` (triangular grid, default) or `"hex"` (hexagonal grid).  The `tri` format saves a single adaptive grid of triangular cells from all active levels. The cells do not overlap and cover the sphere once. The `hex` format saves the hexagonal cells (pentagonal at the 12 pentagons) of all active nodes, once per node and level; each pole cell is written once per level, by the Domain that owns the pole, so a complete level l has 10·4<sup>l</sup> + 2 cells. Hexagons of different levels overlap: where a level is active, the coarser cells below it are in the file too. A sum over the whole `hex` file is therefore not a global integral, even if weighted by area; use the `tri` file, with cell areas as weights, for integrals and statistics. The field `Level` selects the hexagons of one level. For each data export, vtk files for all layers are compressed into a single `*.vtk.tgz` file. Once uncompressed the vtk data for each layer can be viewed directly in `(x,y,z)` coordinates on paraview as a spherical shell. 
 <a id="markdown-header-81-selecting-objects-to-display"></a>
 ### 8.1 Selecting objects to display
 Load `vtk` data files. Click on the window and then in the pipeline browser: toggle `eye` icon to left of object to activate or de-activate its display in window. May need to open "Properties" window.
