@@ -114,6 +114,8 @@ Held-Suarez with SSO ([Section 5.3](#markdown-header-53-subgrid-scale-orography)
 SSO parameters ([Section 5.3](#markdown-header-53-subgrid-scale-orography)): `cal_sso_param` reads the four values of each node of the NCAR topography data; it read them with a stride of three, so mu, theta, gamma and sigma mixed values of different nodes and quantities. NPF-C4-RESULTS
 
 `jet` nudging ([Section 1.6](#markdown-header-16-jet)): the velocity trend of the `DG` and `UP` edges is projected on each edge's own direction; each used the direction of the other. NPF-C5-RESULTS
+
+Free-surface solver ([Section 6.1](#markdown-header-61-barotropic-baroclinic-mode-splitting)): BiCGSTAB returns the initial guess when its initial residual is exactly zero, as for a fluid at rest without forcing; it divided 0 by 0 there. Runs with a nonzero residual are unchanged. NPF-F7-RESULTS
 ##### WAVETRISK 2.5
 The adaptive checkpoint implementation was significantly revised to improve scalability, robustness, and storage efficiency.
 
