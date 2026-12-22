@@ -488,12 +488,14 @@ contains
     ! vertical Laplacian of Kt (flux boundary conditions). This is (I - dt L) b_new = b + dt (fluxes) solved for
     ! db = b_new - b, so that the mean stratification never enters in a difference with the much smaller perturbation
 
-    ! Bottom layer
+    ! Bottom layer: it absorbs all the solar radiation that reaches it, as in NEMO (traqsr) and ROMS, so that a column
+    ! absorbs Q_sr exactly
     k = 1
     diag_u(k) = - coeff (1) ! super-diagonal
     diag(k)   = 1.0_dp - diag_u(k)
     rhs(k)    = coeff (1) * (b(k+1) - b(k)) &
-         + dt * ( - bottom_buoy_flux (dom, i, j, z_null, offs, dims) + solar_flux ()) / dz(k)
+         + dt * ( - bottom_buoy_flux (dom, i, j, z_null, offs, dims) &
+         + irradiance (eta - z(k)) * alpha_k / (ref_density * c_p)) / dz(k)
 
     do k = 2, zlevels-1
        diag_u(k)   = - coeff ( 1) ! super-diagonal
@@ -536,7 +538,7 @@ contains
     end function coeff
 
     function solar_flux () result(val)
-      ! Net solar flux in layer 1 <= k < zlevels from NEMO modified for buoyancy
+      ! Net solar flux in layer 1 < k < zlevels from NEMO modified for buoyancy
       
       implicit none
       
