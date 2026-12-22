@@ -27,13 +27,13 @@ module vert_diffusion_mod
   use kind_mod,   only : dp
   use shared_mod, only : MIN_LEVEL_PATCH ! first patch at MIN_LEVEL
   use wavelet_mod, only : split_col ! the split steps' columns
-  use shared_mod, only : Coord, EDGE, METRE, N_BDRY, N_VARIABLE, a_0, c_p, dt, eps, grav_accel, level_start, level_end, &
-       mode_split, ref_density, tke_closure, NONE, S_MASS, S_TEMP, S_VELO, zlevels, zmax, z_null
+  use shared_mod, only : Coord, EDGE, DG, RT, UP, METRE, N_BDRY, N_VARIABLE, a_0, c_p, dt, eps, grav_accel, level_start, &
+       level_end, mode_split, ref_density, tke_closure, NONE, S_MASS, S_TEMP, S_VELO, zlevels, zmax, z_null
 
   use arch_mod,        only : rank
   use comm_mpi_mod,    only : update_bdry
   use diagnostics_mod, only : free_surface
-  use domain_ops_mod,  only : compute_onescale, compute_onescale_to_patch, compute_owned_onescale_to_patch
+  use domain_ops_mod,  only : compute_onescale, compute_onescale_to_patch, compute_owned_onescale_to_patch, computed_node
   use init_mod,        only : bottom_buoy_flux, bottom_friction, tau_mag, top_buoy_flux, wind_flux
   use utils_mod,       only : dz_e, dz_i, interp, interp_e, phi_edge, porous_density, uvw2zonal_merid
 
@@ -137,11 +137,20 @@ contains
     ! value is carried from step to step; the vertical diffusion below reads them in the columns split_col flags and at
     ! the far ends of the edges those columns own. tke itself changes only where a split step computes (split_col:
     ! split_scalar_end keeps the increments of those columns)
+    ! turbulent_diffusion also runs at the halo nodes of the (0,1) range and reads tke there: make its halos current
+    ! (inverse_scalar_transform_1 leaves them stale)
+    if (tke_closure) call update_bdry (tke, NONE, 983)
+
     do l = level_end, level_start, -1
        call compute_onescale (turbulent_diffusion, l, z_null, 0, 1)
     end do
-
+    Kv%bdry_uptodate = .false.
+    Kt%bdry_uptodate = .false.
     if (tke_closure) tke%bdry_uptodate = .false.
+
+    ! The velocity of an edge diffuses with the mean of Kv at its two end nodes, and the far end may be a halo node:
+    ! exchange the interfaces the velocity solve reads, so that every halo slot holds its owner's Kv
+    call update_bdry (Kv(1:zlevels-1), NONE, 984)
 
     ! Apply vertical diffusion to each vertical column
     do l = level_end, level_start, -1
@@ -479,7 +488,7 @@ contains
     integer,      intent(in)    :: offs(N_BDRY+1)
     integer,      intent(in)    :: dims(2,N_BDRY+1)
 
-    integer                                 :: d, e, id, info, k, l
+    integer                                 :: d, e, id, idE, idN, idNE, info, k, l
     real(dp), dimension(1:EDGE,1:zlevels)   :: diag, dz, rhs
     real(dp), dimension(1:EDGE,1:zlevels-1) :: diag_l, diag_u, dzl
     real(dp), dimension(1:zlevels)          :: dd, r
@@ -490,6 +499,11 @@ contains
 
     ! A split step: computed at the edges of the nodes split_col flags (the edges a node owns, as du_source)
     if (.not. split_col (dom, i, j, offs, dims)) return
+
+    ! Far end nodes of the edges RT, DG, UP that node id owns
+    idE  = idx (i+1, j,   offs, dims)
+    idNE = idx (i+1, j+1, offs, dims)
+    idN  = idx (i,   j+1, offs, dims)
 
     ! Layer thicknesses
     do k = 1, zlevels
@@ -543,8 +557,33 @@ contains
 
       kk = k + min (0, l)
 
-      val = dt * Kv(kk)%data(d)%elts(id+1) / (dzl(:,kk) * dz(:,k))
+      val = dt * Kv_edge (kk) / (dzl(:,kk) * dz(:,k))
     end function coeff
+
+    function Kv_edge (kk) result(val)
+      ! Eddy viscosity at interface kk of the edges RT, DG, UP: mean of the values at the edge's two end nodes. Kv is
+      ! computed at the computed nodes only (mask >= TRSK): where the far end is not one (an edge of a TRSK-only column
+      ! at the rim of the adaptive zone), the edge takes the value of its owner node
+      implicit none
+      integer, intent(in) :: kk
+      real(dp)            :: val(EDGE)
+
+      val(RT+1) = Kv_mean (kk, idE)
+      val(DG+1) = Kv_mean (kk, idNE)
+      val(UP+1) = Kv_mean (kk, idN)
+    end function Kv_edge
+
+    real(dp) function Kv_mean (kk, id_far)
+      ! Mean of Kv at interface kk of node id and its neighbour id_far, or Kv at id if id_far is not computed
+      implicit none
+      integer, intent(in) :: kk, id_far
+
+      if (computed_node (dom, id_far)) then
+         Kv_mean = interp (Kv(kk)%data(d)%elts(id+1), Kv(kk)%data(d)%elts(id_far+1))
+      else
+         Kv_mean = Kv(kk)%data(d)%elts(id+1)
+      end if
+    end function Kv_mean
     
   end subroutine backwards_euler_velo
   
