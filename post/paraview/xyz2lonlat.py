@@ -13,6 +13,9 @@ from contextlib import suppress
 from vtk.util.numpy_support import vtk_to_numpy, numpy_to_vtk, numpy_to_vtkIdTypeArray
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from wt_vtk import Export, export_path, read_legacy  # noqa: E402
+
 verbose = False
 
 class _Fmt(argparse.ArgumentDefaultsHelpFormatter,
@@ -35,8 +38,8 @@ def parse_args():
         python xyz2lonlat.py SimpleJ5Z30 5 5 1 30 361 365 y
 
       Notes
-        • Tarball expected in the working directory:
-            <run>_tri_<t:04d>.vtk.tgz
+        • Export expected in the working directory: <run>_<t:04d>_tri.vtp
+          (or, for old runs, <run>_tri_<t:04d>.vtk.tgz or its extracted layer files).
         • The legacy Delaunay y/n flag is accepted; both use seam/pole splitting.
         • Combine with the MPI layer driver when parallelizing.
     """)
@@ -289,27 +292,27 @@ def project_spherical_triangles(data):
 
 
 def convert_layer(run, z, t):
-    """Convert an already extracted layer; callable by each MPI worker."""
+    """Convert layer z of export t (current format, or an already extracted old layer file); callable by each MPI
+    worker."""
     vtk_file = f"{run}_tri_{z:03d}_{t:04d}.vtk"
     vtp_file = f"{run}_tri_lonlat_{z:03d}_{t:04d}.vtp"
-    reader = vtk.vtkDataSetReader()
-    reader.ReadAllScalarsOn()
-    reader.ReadAllVectorsOn()
-    reader.ReadAllFieldsOn()
-    if not Path(vtk_file).is_file():
+    old = Path(vtk_file).is_file()
+    if old:
+        data = read_legacy(vtk_file)
+    elif export_path(run, t).is_file():
+        data = Export(run, t).layer(z)
+    else:
         raise FileNotFoundError(vtk_file)
-    reader.SetFileName(vtk_file)
-    reader.Update()
-    data = reader.GetOutput()
     if data.GetNumberOfCells() == 0:
-        raise RuntimeError(f"No cells read from {vtk_file}")
+        raise RuntimeError(f"No cells read for layer {z} of export {t}")
     output = project_spherical_triangles(data)
     writer = vtk.vtkXMLPolyDataWriter()
     writer.SetFileName(vtp_file)
     writer.SetInputData(output)
     if writer.Write() != 1:
         raise RuntimeError(f"Failed to write {vtp_file}")
-    os.remove(vtk_file)
+    if old:
+        os.remove(vtk_file)
     return vtp_file
 
 
@@ -332,9 +335,9 @@ if __name__ == "__main__":
             vtk_file = f"{run}_tri_{z:03d}_{t:04d}.vtk"
             vtp_file = f"{run}_tri_lonlat_{z:03d}_{t:04d}.vtp"
 
-            # Uncompress *.vtk.tgz if necessary
+            # Old exports: uncompress *.vtk.tgz if necessary
             p = Path(vtk_file).expanduser()
-            if not p.exists():
+            if not p.exists() and not export_path(run, t).is_file():
                 tar_file = f"{run}_tri_{t:04d}.vtk.tgz"
 
                 p = Path(tar_file).expanduser()

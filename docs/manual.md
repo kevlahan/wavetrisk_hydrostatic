@@ -245,7 +245,7 @@ The compile options and their default values are given at the start of the `Make
 
 The standard compiler is `gfortran`. 
 
-`netcdf`, `lapack` and `mpi` are also required (e.g. `openmpi`, `mpich` or `mvapich`). `fftw` is required for the analysis test case `spherical_harmonics`. At run time `zstd` is required for checkpoints and GNU tar (`gtar`) for the compressed vtk archives (`pigz` is used for parallel compression if it is available).
+`netcdf`, `lapack` and `mpi` are also required (e.g. `openmpi`, `mpich` or `mvapich`). `fftw` is required for the analysis test case `spherical_harmonics`. `zlib` (`-lz`, part of every Linux and macOS system) compresses the VTK export. At run time `zstd` is required for checkpoints.
 
 On bbserv, load the same modules to compile and to run:
 <pre>
@@ -384,7 +384,7 @@ Note that patches that do not include significant cells (i.e. cells in the activ
 
 Even though non-significant patches are deleted, the adaptive grid always ensures the at least the 4 nearest neighbours of significant cells (i.e. cells outside the adjacent zone) are included in each direction. This allows computation of operators that require at most 5 nearest  neighbours. Any such neighbours that are not significant have the mask value `ZERO`. The inverse wavelet transform onto the adaptive grid ensures these `ZERO` cells have correct data (by interpolation). The trend is computed on the `ADJZONE` mask plus the nearest two neighbouring nodes edges and the support of the flux restriction (all labelled `TRSK`, [Section 7.10](#markdown-header-710-calculations-on-adapted-grid)), but only cells in the `ADJZONE` are used for grid adaptation.
 
-Data is written for post processing in `.vtk` format by the routine `io_vtk_mod/write_and_export` at an interval defined by the test case. Only significant cells are saved (i.e. cells in the active zone plus adjacent zone). These files can be analyzed using the python routines described in [VTK data analysis](#markdown-header-9-VTK-data-analysis) and visualized using `paraview`.
+Data is written for post processing in VTK XML format, one file per export ([Section 4.1](#markdown-header-41-viewing-spherical-data-with-paraview)), by the routine `io_vtk_mod/write_and_export` at an interval defined by the test case. Only significant cells are saved (i.e. cells in the active zone plus adjacent zone). These files can be analyzed using the python routines described in [VTK data analysis](#markdown-header-9-VTK-data-analysis) and visualized using `paraview`.
 
 <a id="markdown-header-33-Running-a-test-case"></a>
 ### 3.3 Running a test case
@@ -414,7 +414,33 @@ Submit using `sbatch up_job.sh` (where `up_job.sh` is the name of the slurm scri
 ## 4. Post-processing  
 <a id="markdown-header-41-viewing-spherical-data-with-paraview"></a>
 ### 4.1 Viewing spherical data with paraview  
-WAVETRISK saves prognostic variables and some diagnostic variables for each vertical layer on a single triangular cell adaptive grid in *.vtk format. For each data export, vtk files for all layers are compressed into a single `*.vtk.tgz` file. Once uncompressed the vtk data for each layer can be viewed directly in `(x,y,z)` coordinates on paraview as a spherical shell. 
+WAVETRISK saves prognostic variables and some diagnostic variables of every vertical layer on a single adaptive grid of triangular cells, in one VTK XML file per export: `run_tttt_tri.vtp` (`vtkPolyData`; `tttt` is the export number). With `vtk_grid = "hex"` the file is `run_tttt_hex.vtu` (`vtkUnstructuredGrid` of hexagons, see [Section 8](#markdown-header-8-paraview-visualization)).
+
+The grid is the same in every layer, so the file holds it once: the points (vertices on the sphere, `(x,y,z)` coordinates) and the triangles. The cell arrays are:
+
+| array | layers | content |
+|---|---|---|
+| `Level` (integer) | all | finest active level of the cell |
+| `Topography` | all | topography height [m] |
+| `Penalization` or `Penalization_kkk` | all, or each layer `kkk` | penalization (land) mask: once if it is the same in every layer, else per layer (drake's topography is penalized layer by layer). The `hex` file holds the adaptive-grid `Mask` instead |
+| `Ps` (compressible) or `Eta` (incompressible) | all | surface pressure [Pa], or free-surface height η [m] |
+| `Temperature_kkk` or `Density_kkk`, `Velocity_Zonal_kkk`, `Velocity_Meridional_kkk`, `OMEGA_kkk` or `Velocity_Vertical_kkk`, `Vorticity_kkk`, `Geopot_Height_kkk`, `P/Ps_kkk`, `dz_kkk` | layer `kkk` = `001` ... | the layer's fields ([Section 7.11](#markdown-header-711-diagnostic-variables)) |
+| `Temperature_000` | surface | surface temperature (Simple physics only) |
+
+The field data holds `Layers` (the layer numbers in the file) and `TimeValue` (time in days). Every array is compressed with zlib in VTK's block format, so `paraview` opens the file directly (choose the layer's array to colour by), and a reader loads only the arrays it selects: one layer of a 60-layer drake export is read without reading the other 59. The file is written by rank 0 as the layers are computed; the grid and the layer-independent fields are found and gathered once, not once per layer.
+
+Why this form: in a file per layer the grid and the layer-independent fields were repeated in every file (55 % of the bytes), and writing and archiving the repeated data cost about as many seconds as 15 drake time steps. One file with the grid once, compressed per array, is about half the size of the archive of per-layer files (drake J6 60 layers: 0.6 GB instead of 1.07 GB per export) and is written about ten times faster, without an archive step, and VTK and ParaView still read it without any conversion.
+
+In python, `post/paraview/wt_vtk.py` reads an export and returns any layer as a dataset with the plain field names (`Velocity_Zonal`, ..., `Penalization` of that layer), so a script reads one layer at a time:
+<pre>
+<code>
+    from wt_vtk import Export
+    e    = Export("SimpleJ5Z30", 12)            # SimpleJ5Z30_0012_tri.vtp
+    data = e.layer(5)                            # vtkPolyData of layer 5
+    u, pps = e.arrays(5, ["Velocity_Zonal", "P/Ps"])  # numpy arrays of layer 5
+</code>
+</pre>
+`wt_vtk.py` also reads exports of earlier versions (one legacy `run_tri_kkk_tttt.vtk` file per layer, archived in `run_tri_tttt.vtk.tgz`), and `post/paraview/wt_vtk_expand.py run t [--layers 1,60]` writes layers of an export as such separate legacy `.vtk` files, for tools that need one file per layer.
 
 See [Section 8](#markdown-header-8-paraview-visualization) for tips for visualizing data and making movies using [paraview.org](https://paraview.org).
 <a id="markdown-header-42-data-analysis-of-vtk-files-using-python-scripts"></a>
@@ -422,6 +448,11 @@ See [Section 8](#markdown-header-8-paraview-visualization) for tips for visualiz
 In addition to visualization of the spherical data, vtk files are used for data analysis, either using the built-in paraview filters, or by using python code. Some python codes are included in `~/post/paraview`:  
 <pre>
 <code>
+    wt_vtk.py       : Reads an export (run_tttt_tri.vtp, or the per-layer archives of earlier versions): layers with
+                      the plain field names, or numpy arrays of chosen fields (Section 4.1).
+
+    wt_vtk_expand.py: Writes layers of an export as separate legacy .vtk files (run_tri_zzz_tttt.vtk).
+
     xyz2lonlat.py.  : Transforms the xyz vtk data to longitude-latitude vtk data without interpolation 
                       (i.e. retaining the triangular cells transformed to lon-lat coordinates).  
 
@@ -493,7 +524,7 @@ In addition to visualization of the spherical data, vtk files are used for data 
 Other scripts in `~/post/paraview`:
 <pre>
 <code>
-    xyz2lonlat_layers.py          : xyz2lonlat for all layers of a *.vtk.tgz archive (serial or mpi).
+    xyz2lonlat_layers.py          : xyz2lonlat for all layers of an export (serial or mpi).
     lonlat_to_pressure_level.py   : Time-averaged lon-lat fields interpolated to a pressure level.
     native_zonal_statistics.py    : Zonal climatologies computed directly from the spherical triangular layers.
     plot_zonal_statistics.py      : Plots pooled zonal statistics from a vti file or statistics archive.
@@ -501,7 +532,7 @@ Other scripts in `~/post/paraview`:
     diff_vti_vtp_vtk_data.py      : Difference of two .vtk, .vti or .vtp data sets.
     integrate_vti_vert.py         : Vertical integration of .vti data.
     vtp2vti.py                    : Converts .vtp data to .vti image data.
-    count_triangles.py            : Counts the triangular cells in *.vtk.tgz archives.
+    count_triangles.py            : Counts the triangular cells of the exports (from the file headers).
 </code>
 </pre>
 More information about the python codes, including input variables and output, is included in each script.  
@@ -1213,7 +1244,7 @@ the edge rule's step is constant in time to 0.1-1 %.
 
 <a id="markdown-header-8-paraview-visualization"></a>
 ## 8. Paraview visualization
-WAVETRISK saves prognostic variables and some diagnostic variables for each vertical layer in a set of `*.vtk` https://vtk.org format paraview binary files (one for each layer) on initialization and at time intervals specified by `dt_write` (in days). The type of grid is specified by `vtk_grid` which takes the values `"tri"` (triangular grid, default) or `"hex"` (hexagonal grid).  The `tri` format saves a single adaptive grid of triangular cells from all active levels. The cells do not overlap and cover the sphere once. The `hex` format saves the hexagonal cells (pentagonal at the 12 pentagons) of all active nodes, once per node and level; each pole cell is written once per level, by the Domain that owns the pole, so a complete level l has 10·4<sup>l</sup> + 2 cells. Hexagons of different levels overlap: where a level is active, the coarser cells below it are in the file too. A sum over the whole `hex` file is therefore not a global integral, even if weighted by area; use the `tri` file, with cell areas as weights, for integrals and statistics. The field `Level` selects the hexagons of one level. For each data export, vtk files for all layers are compressed into a single `*.vtk.tgz` file. Once uncompressed the vtk data for each layer can be viewed directly in `(x,y,z)` coordinates on paraview as a spherical shell. 
+WAVETRISK saves prognostic variables and some diagnostic variables of all vertical layers in one VTK XML file (https://vtk.org) per export ([Section 4.1](#markdown-header-41-viewing-spherical-data-with-paraview)) on initialization and at time intervals specified by `dt_write` (in days). The type of grid is specified by `vtk_grid` which takes the values `"tri"` (triangular grid, default) or `"hex"` (hexagonal grid).  The `tri` format saves a single adaptive grid of triangular cells from all active levels. The cells do not overlap and cover the sphere once. The `hex` format saves the hexagonal cells (pentagonal at the 12 pentagons) of all active nodes, once per node and level; each pole cell is written once per level, by the Domain that owns the pole, so a complete level l has 10·4<sup>l</sup> + 2 cells. Hexagons of different levels overlap: where a level is active, the coarser cells below it are in the file too. A sum over the whole `hex` file is therefore not a global integral, even if weighted by area; use the `tri` file, with cell areas as weights, for integrals and statistics. The field `Level` selects the hexagons of one level. The data of each layer can be viewed directly in `(x,y,z)` coordinates on paraview as a spherical shell, by colouring with that layer's array. 
 <a id="markdown-header-81-selecting-objects-to-display"></a>
 ### 8.1 Selecting objects to display
 Load `vtk` data files. Click on the window and then in the pipeline browser: toggle `eye` icon to left of object to activate or de-activate its display in window. May need to open "Properties" window.

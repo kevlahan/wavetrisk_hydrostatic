@@ -20,6 +20,10 @@ from vtkmodules.vtkCommonDataModel import VTK_TRIANGLE, vtkImageData
 from vtkmodules.vtkIOLegacy import vtkDataSetReader
 from vtkmodules.vtkIOXML import vtkXMLImageDataWriter
 
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from wt_vtk import Export, export_path  # noqa: E402
+
 PRIMITIVES = ("Temperature", "Velocity_Zonal", "Velocity_Meridional")
 FIELDS = (*PRIMITIVES[:2], "EddyKineticEnergy", "EddyHeatFlux",
           "TemperatureVariance", "EddyMomentumFlux")
@@ -101,22 +105,25 @@ def latitude_weights(vertices, triangles, latitudes, *, source=None):
                       shape=(len(latitudes), len(triangles)))
 
 
-def read_layer(path, contents=None):
-    reader = vtkDataSetReader()
-    if contents is None:
-        reader.SetFileName(str(path))
-    else:
-        # The buffer stays alive through Update and VTK borrows it without copying.
-        chars = vtkCharArray()
-        chars.SetVoidArray(contents, len(contents), 1)
-        reader.ReadFromInputStringOn()
-        reader.SetInputArray(chars)
-    reader.ReadAllScalarsOn()
-    reader.ReadAllFieldsOn()
-    reader.Update()
-    data = reader.GetOutput()
-    if reader.GetErrorCode() or data is None or not data.GetNumberOfCells():
-        raise ValueError(f"Cannot read triangular VTK layer {path.name}.")
+def read_layer(path, contents=None, data=None):
+    """Grid and fields of one layer: an old legacy layer file (path, or its bytes contents), or data, a layer of a
+    current export (wt_vtk.Export.layer)"""
+    if data is None:
+        reader = vtkDataSetReader()
+        if contents is None:
+            reader.SetFileName(str(path))
+        else:
+            # The buffer stays alive through Update and VTK borrows it without copying.
+            chars = vtkCharArray()
+            chars.SetVoidArray(contents, len(contents), 1)
+            reader.ReadFromInputStringOn()
+            reader.SetInputArray(chars)
+        reader.ReadAllScalarsOn()
+        reader.ReadAllFieldsOn()
+        reader.Update()
+        data = reader.GetOutput()
+        if reader.GetErrorCode() or data is None or not data.GetNumberOfCells():
+            raise ValueError(f"Cannot read triangular VTK layer {path.name}.")
     if data.IsA("vtkPolyData"):
         cells = data.GetPolys()
     elif data.IsA("vtkUnstructuredGrid"):
@@ -178,7 +185,14 @@ def extract_layers(source, directory, run, index, nz):
 
 
 def snapshot_layers(args, source, index):
-    if args.scratch_dir is not None:
+    if source.suffix == ".vtp":   # current export: layers read from the file directly
+        export = Export(args.run, index, "tri", args.input_dir)
+        if export.layers[-1] < args.nz:
+            raise ValueError(f"{source}: missing layers {export.layers[-1] + 1}-{args.nz}.")
+        for k in range(1, args.nz + 1):
+            path = Path(f"{source.name}:{k:03d}")
+            yield k - 1, path, read_layer(path, data=export.layer(k))
+    elif args.scratch_dir is not None:
         with tempfile.TemporaryDirectory(prefix="wavetrisk-native-", dir=args.scratch_dir) as tmp:
             paths = extract_layers(source, Path(tmp), args.run, index, args.nz)
             for k, path in enumerate(paths):
@@ -210,7 +224,9 @@ def validate_vertices(points, reference, path):
 
 
 def snapshot(args, index, latitudes, sigma, cache):
-    source = args.input_dir / f"{args.run}_tri_{index:04d}.vtk.tgz"
+    source = export_path(args.run, index, "tri", args.input_dir)
+    if not source.is_file():   # old export
+        source = args.input_dir / f"{args.run}_tri_{index:04d}.vtk.tgz"
     base_triangles = None
     surface_points = None
     pending_min = pending_max = None
@@ -358,7 +374,7 @@ def write_archive(path, staging, members):
 
 def parse_args():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("run", help="prefix of RUN_tri_TTTT.vtk.tgz")
+    p.add_argument("run", help="prefix of the exports RUN_TTTT_tri.vtp (or old RUN_tri_TTTT.vtk.tgz)")
     p.add_argument("nz", type=int, help="number of native layers and output P/Ps levels")
     p.add_argument("season", choices=("all", *SEASONS))
     p.add_argument("first", type=int, help="first snapshot index, inclusive")

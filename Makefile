@@ -238,6 +238,7 @@ endif
 # Libraries added exactly once
 LDLIBS += $(LAPACK)
 LDLIBS += $(NETCDF_LIBS)
+LDLIBS += -lz             # zlib: compression of the VTK export (io_vtk_mod)
 
 # ==================================================
 # Optional SHTOOLS/FFTW for spherical_harmonics
