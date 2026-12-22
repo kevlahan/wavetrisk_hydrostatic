@@ -269,7 +269,7 @@ contains
        end do
        call l_scales (dz, Nsq, tau, e, l_eps, l_k)
        do l = 0, zlevels
-          Kt(l)%data(d)%elts(id) = Kt_tke (Kv_tke (e(l), l_k(l), Nsq(l)), Nsq(l), Richardson (Nsq(l), sh2(l)))
+          Kt(l)%data(d)%elts(id) = Kt_tke (C_k * l_k(l) * sqrt (e(l)), Nsq(l), Richardson (Nsq(l), sh2(l)))
        end do
     else ! analytic eddy diffusivity and eddy viscosity
        if (mode_split) then
@@ -320,7 +320,7 @@ contains
       call edge_shear (dom, i, j, offs, dims, dz, sh2, P_sh)
 
       do l = 1, zlevels-1
-         Kt_c(l) = Kt_tke (Kv(l)%data(d)%elts(id), Nsq(l), Richardson (Nsq(l), sh2(l)))
+         Kt_c(l) = Kt_tke (C_k * l_k(l) * sqrt (e(l)), Nsq(l), Richardson (Nsq(l), sh2(l)))
       end do
     end subroutine init_diffuse
 
@@ -778,12 +778,14 @@ contains
 
     implicit none
 
-    real(dp), intent(in) :: Kv  ! eddy viscosity
+    real(dp), intent(in) :: Kv  ! eddy viscosity C_k l_k sqrt(e) before its floor Kv_min
     real(dp), intent(in) :: Nsq ! Brunt-Vaisala frequency squared
     real(dp), intent(in) :: Ri  ! Richardson number
     real(dp)             :: val
 
-   val = min (Kt_max, max (Kv/Prandtl(Ri), Kt_min))
+    ! As NEMO tke_avn: the floor Kt_min applies before and after the Prandtl number, to C_k l_k sqrt(e) and not to the
+    ! eddy viscosity, whose floor Kv_min is ten times larger
+    val = min (Kt_max, max (max (Kv, Kt_min) / Prandtl (Ri), Kt_min))
 
     if (enhance_diff .and. Nsq <= Nsq_min) val = Kt_enh ! enhanced vertical diffusion
   end function Kt_tke
