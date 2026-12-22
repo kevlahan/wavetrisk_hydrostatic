@@ -40,6 +40,8 @@ module physics_Held_Suarez_mod
   real(dp) :: delta_T2       = 4.8e5_dp       * KELVIN              ! empirical temperature difference
   real(dp) :: sigma_0        = 0.252_dp                             ! value of sigma at reference level (level of the jet)
   real(dp) :: sigma_t        = 0.2_dp                               ! value of sigma at the tropopauses
+
+  type(Float_Field), dimension(:,:), pointer :: sso_dq => null()   ! the trend trend_velo_sso adds the SSO drag to
 contains
   subroutine trend_physics_Held_Suarez (q, dq)
     ! Trend for Held-Suarez physics, a split step (Euler_split_step): computed only in the columns split_col flags (nodes
@@ -89,16 +91,17 @@ contains
              call compute_onescale_to_patch       (trend_scalars,         grid(d), p-1, k, 0, 1)
              call compute_owned_onescale_to_patch (trend_velo,            grid(d), p-1, k, 0, 0)
           end do
-          nullify (dmass, dtemp, exner, mass, mean_m, mean_t, temp, velo)
-
-          ! Add SSO drag
-          if (sso) then
-             do p = 3, grid(d)%patch%length
-                call compute_owned_onescale_to_patch (trend_velo_sso, grid(d), p-1, z_null, 0, 0)
-             end do
-          end if
-          nullify (dvelo)
+          nullify (dmass, dtemp, dvelo, exner, mass, mean_m, mean_t, temp, velo)
        end do
+
+       ! SSO drag: computed once per column, layer k's trend added to layer k (trend_velo_sso)
+       if (sso) then
+          sso_dq => dq
+          do p = 3, grid(d)%patch%length
+             call compute_owned_onescale_to_patch (trend_velo_sso, grid(d), p-1, z_null, 0, 0)
+          end do
+          nullify (sso_dq)
+       end if
     end do
     dq%bdry_uptodate = .false.
   end subroutine trend_physics_Held_Suarez
@@ -185,7 +188,9 @@ contains
   end subroutine trend_velo
 
   subroutine trend_velo_sso (dom, i, j, zlev, offs, dims)
-    ! Include SSO drag velocity trend
+    ! Include SSO drag velocity trend. sso_drag gives the trend of every layer of the column at this node's edges,
+    ! drag(k,:) that of layer k (blocking drag in the blocked layers, wave drag in layer 1): each is added to its own
+    ! layer of the trend sso_dq (zlev is not used)
 
     implicit none
 
@@ -204,7 +209,7 @@ contains
 
     drag = sso_drag (dom, i, j, z_null, offs, dims)
     do k = 1, zlevels
-      dvelo(id_e) = dvelo(id_e) + drag(k,:)
+       sso_dq(S_VELO,k)%data(d)%elts(id_e) = sso_dq(S_VELO,k)%data(d)%elts(id_e) + drag(k,:)
     end do
   end subroutine trend_velo_sso
 
