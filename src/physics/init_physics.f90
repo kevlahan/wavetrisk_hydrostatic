@@ -1,5 +1,5 @@
 !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
-! File Name: init_physics_module.f90
+! File Name: init_physics.f90
 ! Author: Gabrielle Ching-Johnson and Nicholas Kevlahan
 ! Date Revised: 2024-12-06
 ! Description: all initialization subroutines for Simple Physics package 
@@ -64,7 +64,7 @@ contains
     !                init_soil_grid(_default)) and the wavetrisk parameters have been
     !                initialized (ie called initialize(run_id)).
     !
-    !   if change dt_Phys and iradia in iniphyparam_mod.F90 to not compute every time step
+    !   if change dt_Phys and iradia in iniphyparam_mod.f90 to not compute every time step
     !   need to use fixed time step in test case
     !
     !   Author: Gabrielle Ching-Johnson
