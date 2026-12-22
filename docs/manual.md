@@ -108,6 +108,8 @@ TKE closure ([Section 6.2](#markdown-header-62-vertical-turbulent-diffusion-mode
 Pole counts: the time step, the minimum layer mass and the counts of active nodes and edges read each pole once, in the Domain that owns it; all five Domains that meet at a pole counted it. The logged degrees of freedom fall by 8 nodes per active level (two poles) and by the pole slots' edges. NPF-F1-RESULTS
 
 Velocity maximum and minimum norms (`"inf"`, `"min"`) read only active edges (mask ≥ `ADJZONE`), as the L1 and L2 norms do; a node without an active edge is left out of the minimum. `jet`, `upwelling`, `tke1d`, `seamount`, `DCMIP2008c5` and `DCMIP2012c4` set their velocity thresholds from the `"inf"` norm. NPF-F2-RESULTS
+
+Held-Suarez with SSO ([Section 5.3](#markdown-header-53-subgrid-scale-orography)): each layer receives its own drag; every layer received the drag summed over the column. NPF-C3-RESULTS
 ##### WAVETRISK 2.5
 The adaptive checkpoint implementation was significantly revised to improve scalability, robustness, and storage efficiency.
 
@@ -688,7 +690,9 @@ A test case using the SSO  must initialize and update at each time step the four
     sso_param(S_SIGMA)%data(d)%elts
 </code>
 </pre>
-by calling the subroutine `cal_sso_param` included in the `sso_mod` module. This is done in the routines `/test_case_module/apply_initial_conditions_case` and `/test_case_module/update_case` of the test case (see [Section 1.1](#markdown-header-11-climate) for an example).
+by calling the subroutine `cal_sso_param` included in the `sso_mod` module, which reads the four values per node (height, its two gradients and the surface pressure) of the NCAR topography data. This is done in the routines `/test_case_module/apply_initial_conditions_case` and `/test_case_module/update_case` of the test case (see [Section 1.1](#markdown-header-11-climate) for an example).
+
+The drag (`sso_drag`) is computed once per column; each layer receives its own drag: the blocking drag in the layers below the blocking height and the wave drag in layer 1. With Held-Suarez physics it is added to the velocity trend of the physics split step.
 <a id="markdown-header-6-ocean-model-specifics"></a>
 ## 6. Ocean model specifics
 <a id="markdown-header-61-barotropic-baroclinic-mode-splitting"></a>
