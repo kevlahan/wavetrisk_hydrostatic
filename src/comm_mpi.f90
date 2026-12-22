@@ -40,7 +40,7 @@
 ! 7. The poles. Five Domains meet at each pole and none holds it as an interior node: it is the halo slot
 !    (PATCH_SIZE,0) of the SOUTHEAST corner patch, or (0,PATCH_SIZE) of the NORTHWEST one. One Domain owns the pole
 !    (pole_master; Domain%pole_owner names it on all five) and computes it there: most writers reach it through
-!    the (0,1) ranges, some use (0,0) plus apply_to_pole (to_all) or apply_to_pole2. Either way the writer runs in
+!    the (0,1) ranges, some use (0,0) plus apply_to_pole or apply_to_pole2 with to_all. Either way the writer runs in
 !    all five Domains: in the owner it computes the pole, in the other four it writes a halo value.
 !    In the other four the pole is a fed halo slot that receives the owner's slot (create_comm_pole_node).
 !    What a non-owner computes at its pole slot is a halo value: it is replaced by the next exchange of that field
@@ -51,7 +51,7 @@
 !    hex_inv and overl_areas (comm_nodes9, each time patches are added). The node coordinate is exchanged at
 !    initialisation only (comm_nodes3) and inherited by child patches. Not exchanged, so per copy: areas%part and any
 !    field that is never passed to update_bdry (e.g. diagnostics computed over (0,1) and used in place).
-!    Sums over all nodes count the pole once, in its owner (integrate_hex, apply_to_pole_one_patch).
+!    Sums over all nodes count the pole once, in its owner (integrate_hex, apply_to_pole_one_patch, apply_no_bdry).
 !    The five corner patches at a pole exist at a level together (complete_pole_rings in post_refine, pole_ring_required
 !    in the checkpoint save): the owner's stencil at the pole takes a node and an edge from each of the five.
 ! 8. Runge-Kutta updates. RK_sub_step, RK_sub_step1, RK_sub_step2 and RK_sub_step4 (time_integr) leave out the fed halo
