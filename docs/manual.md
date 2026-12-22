@@ -127,7 +127,7 @@ VTK `Eta` (incompressible, [Section 7.11](#markdown-header-711-diagnostic-variab
 
 `spherical_harmonics` (`spec_type = "latlon"`): the velocity magnitude whose spectrum is computed (`cal_umag`) is sqrt(2K), K the TRiSK kinetic energy; it was sqrt(4K), √2 too large, so the `u` spectra were twice their value.
 
-`make_NCAR_topo` Laplacian smoothing (`nsmth_Laplace` > 0, [Section 5.2](#markdown-header-52-ncar-topography)): each edge's diffusion coefficient uses the mean area of its two cells, so both cells see the same flux and the area integral of the topography is conserved; it used the area of the cell being updated. Files made with `nsmth_Laplace = 0` are unchanged.
+`make_NCAR_topo` Laplacian smoothing (`nsmth_Laplace` > 0, [Section 5.2](#markdown-header-52-ncar-topography)): each edge's diffusion coefficient uses the mean area of its two cells, so both cells see the same flux and the area integral of the topography is conserved; it used the area of the cell being updated. No topography file changes: the smoothing of each level is overwritten by the restriction that follows it (Section 5.2), so files made with any `nsmth_Laplace` are identical (measured, J05J07, `nsmth_Laplace` 2 and 0). In a test with the smoothing applied after the restriction, the level-6 relative mass error stays at the restriction's 3.0e-6 (it was 1.2e-5 with the old coefficient), and the heights differ from the old coefficient's by up to 5 m (level 6) and 11 m (level 5).
 
 `climate` default thresholds (`default_thresholds = .true.`, [Section 1.1](#markdown-header-11-climate)): the potential-temperature thresholds use the initial profile, the Held-Suarez equilibrium (a constant temperature with `topo_test`), which is the initial state for every physics type. For Simple Physics they used the constant-temperature profile, a different one. Only Simple Physics runs with `default_thresholds = .true.` change: their temperature thresholds are multiplied by 1.107 at the ground, decreasing upwards to 0.702 above the tropopause (30 layers). Runs with dynamic thresholds (`default_thresholds = .false.`, production `climate`) and Held-Suarez runs are unchanged. Production `climate` (dynamic thresholds) is byte-identical.
 ##### WAVETRISK 2.5
@@ -660,7 +660,7 @@ It is helpful to add symbolic links to the required data files and executables:
     ln -s ~/wavetrisk_hydrostatic/bin/cube_to_target
 </code>
 </pre>
-With `nsmth_Laplace` > 0 each level's topography is smoothed by that many explicit diffusion steps whose coefficient grows with the steepness r<sub>x0</sub> of each edge; the coefficient depends only on the edge, so the smoothing conserves the area integral of the topography.
+`nsmth_Laplace` has no effect on the saved files: for each level l (from `max_level`-1 down to `min_level`) `smooth_topo (l)` smooths level l and then `scalar_restriction` overwrites level l from level l+1, so the smoothing is lost. The smoothing itself (explicit diffusion steps whose coefficient grows with the steepness r<sub>x0</sub> of each edge, depending only on the edge) conserves the area integral of the topography. Surface pressure is restricted separately from the finest level.
 
 Note that `make_NCAR_topo` must be run on a single core.
 
