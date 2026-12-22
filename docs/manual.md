@@ -108,6 +108,8 @@ Pole counts: the time step, the minimum layer mass and the counts of active node
 Velocity maximum and minimum norms (`"inf"`, `"min"`) read only active edges (mask ≥ `ADJZONE`), as the L1 and L2 norms do; a node without an active edge is left out of the minimum. `jet`, `upwelling`, `tke1d`, `seamount`, `DCMIP2008c5` and `DCMIP2012c4` set their velocity thresholds from the `"inf"` norm. NPF-F2-RESULTS
 
 Held-Suarez with SSO ([Section 5.3](#markdown-header-53-subgrid-scale-orography)): each layer receives its own drag; every layer received the drag summed over the column. NPF-C3-RESULTS
+
+SSO parameters ([Section 5.3](#markdown-header-53-subgrid-scale-orography)): `cal_sso_param` reads the four values of each node of the NCAR topography data; it read them with a stride of three, so mu, theta, gamma and sigma mixed values of different nodes and quantities. NPF-C4-RESULTS
 ##### WAVETRISK 2.5
 The adaptive checkpoint implementation was significantly revised to improve scalability, robustness, and storage efficiency.
 
