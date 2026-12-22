@@ -63,8 +63,8 @@
         integer, intent( in) :: npos,nvar,ndof
         real*8 , intent( in) :: delx(:)
         real*8 , intent( in) :: fdat(:,:,:)
-        real*8 , intent(out) :: edge(:,:)
-        real*8 , intent(out) :: dfdx(:,:)
+        real*8 , intent(inout) :: edge(:,:)
+        real*8 , intent(inout) :: dfdx(:,:)
         integer, intent( in) :: iend
         real*8 , intent( in) :: dmin
         type(rcon_ends), intent(in) :: bcon(:)
@@ -190,8 +190,8 @@
         integer, intent( in) :: bopt
         real*8 , intent( in) :: delx(:)
         real*8 , intent( in) :: fdat(:,:,:)
-        real*8 , intent(out) :: edge(:,:)
-        real*8 , intent(out) :: dfdx(:,:)
+        real*8 , intent(inout) :: edge(:,:)
+        real*8 , intent(inout) :: dfdx(:,:)
         real*8 , intent( in) :: dmin
         type(rcon_ends), intent(in) :: bcon(:)
 
@@ -381,8 +381,8 @@
     !------------------------- factor/solve linear systems !
 
         call slv_3x3(cmat,NSIZ,fhat , &
-        &            NSIZ,nvar,       &
-        &            ZERO*dmin,okay)
+        &            NSIZ,nsel,       &
+        &            ZERO*ZERO,okay)
 
         if (okay .eqv..false.) then
 
@@ -521,8 +521,8 @@
         integer, intent( in) :: bopt
         real*8 , intent( in) :: delx(:)
         real*8 , intent( in) :: fdat(:,:,:)
-        real*8 , intent(out) :: edge(:,:)
-        real*8 , intent(out) :: dfdx(:,:)
+        real*8 , intent(inout) :: edge(:,:)
+        real*8 , intent(inout) :: dfdx(:,:)
         real*8 , intent( in) :: dmin
         type(rcon_ends), intent(in) :: bcon(:)
 
@@ -712,8 +712,8 @@
     !------------------------- factor/solve linear systems !
 
         call slv_3x3(cmat,NSIZ,fhat , &
-        &            NSIZ,nvar,       &
-        &            ZERO*dmin,okay)
+        &            NSIZ,nsel,       &
+        &            ZERO*ZERO,okay)
 
         if (okay .eqv..false.) then
 

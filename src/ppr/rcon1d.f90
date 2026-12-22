@@ -74,7 +74,7 @@
         integer :: halo,ipos
         real*8  :: dmin,dmid
 
-#       ifdef __PPR_TIMER__
+#       ifdef __PPR_DOTIMER__
         integer(kind=8) :: ttic,ttoc,rate
 #       endif
 
@@ -156,7 +156,7 @@
      
         end if
     
-        __TOC__(time,oscl_time)
+        __TOC__(tCPU,oscl_time)
 
     !-------------------------- compute grid-cell profiles !
 

@@ -156,7 +156,7 @@
         
         else
         
-            fEPS     = ZERO * dmin
+            fEPS     = ZERO * ZERO
 
             do  ipos = head , tail
     

@@ -151,7 +151,8 @@
         
         else
         
-            fEPS     = ZERO * dmin
+    !------ the matrix is scaled by XHAT: a dimensionless tolerance !
+            fEPS     = ZERO * ZERO
 
             do  ipos = head , tail
     
