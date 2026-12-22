@@ -434,7 +434,8 @@ contains
     diag_l(k-1) = - coeff (-1) ! sub-diagonal
     diag(k)     = 1.0_dp - diag_l(k-1) ! the top layer's own coupling (was diag_u(k-1), the layer below's: not conservative)
     rhs(k)      = - coeff (-1) * (b(k) - b(k-1)) &
-         + dt * (top_buoy_flux (dom, i, j, z_null, offs, dims) + Q_sr * alpha_k /(ref_density*c_p)) / dz(k)
+         + dt * (top_buoy_flux (dom, i, j, z_null, offs, dims) &
+         + (Q_sr - irradiance (eta - z(k-1))) * alpha_k / (ref_density * c_p)) / dz(k) ! solar flux absorbed in the top layer
 
     ! Solve tridiagonal linear system for db
     call dgtsv (zlevels, 1, diag_l, diag, diag_u, rhs, zlevels, info)
