@@ -143,6 +143,7 @@ program Drake
 
   ! First baroclinic mode speed for linear stratification
   if (zlevels == 1) then
+     bv = 0.0_dp ! no stratification (bv is printed with the parameters)
      c1 = 0.0_dp
   else
      h_linear       = z_mixed - z_linear                                      ! approximate thickness of linear stratification region

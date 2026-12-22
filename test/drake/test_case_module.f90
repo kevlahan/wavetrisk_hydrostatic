@@ -653,6 +653,10 @@ contains
     do k = 1, zlevels
        b_max = max (b_max, threshold(S_TEMP,k) / lnorm(S_MASS,k))
     end do
+    if (b_max <= 0.0_dp) then ! Theta is zero in every layer (zlevels = 1: no buoyancy at all): it gives no threshold
+       threshold(S_TEMP,:) = threshold_def(S_TEMP,:)
+       return
+    end if
     do k = 1, zlevels
        threshold(S_TEMP,k) = max (threshold(S_TEMP,k), theta_floor * b_max * lnorm(S_MASS,k))
     end do
