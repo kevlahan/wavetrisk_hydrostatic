@@ -34,6 +34,13 @@
 # --surface-pressure 0 sets surface gauge pressure in Pa.
 # --height-field Geopot_Height uses exported physical centre z for derivatives;
 # otherwise heights are reconstructed from dz below a flat surface z=0.
+# --penalization-max 0.01 leaves out land: only cells with Penalization below this value are used
+# (if the field is present). Land columns are thin (porosity), so their pressure differs from the ocean
+# by up to 10^5 Pa and even a very small w there dominates <p'w'>. Use inf to include land.
+# --nproc N processes N snapshots at a time (about 16 GB each at J8Z60); results do not depend on N.
+#
+# All averages and rms values are weighted by the spherical areas of the cells.
+# Use lat1 = -90, lat2 = 90 for the entire sphere.
 
 # Output organization: 12 columns for each layer (includes time mean and std deviation for each quantity)  
 #
@@ -54,8 +61,10 @@ import numpy as np
 import vtk
 import glob
 import math
+import multiprocessing
 from utilities import *
 from pathlib import Path
+from vtk.util.numpy_support import vtk_to_numpy, numpy_to_vtk
 
 def get_vertical_velocity(cells):
     """Physical incompressible vertical velocity, never pressure-coordinate OMEGA."""
@@ -149,6 +158,62 @@ def energy_profile(dz, density, u, v, w, area, options, heights=None):
                             ke_flux, ke_convergence])
 
 
+def energy_snapshot(run, layers, t, lat1, lat2, options):
+    """Mean height and the five instantaneous diagnostics of one snapshot."""
+    fields = {name: [] for name in ("dz", "Density", "u", "v", "w", "Area", "z")}
+    reference_xy = None
+    for k in layers:
+        path = Path(f"{run}_tri_lonlat_{k:03d}_{t:04d}.vtp").expanduser()
+        print(f"Processing file: {path}", flush=True)
+        if not path.is_file():
+            raise FileNotFoundError(f"file not found: {path}")
+        reader = vtk.vtkXMLPolyDataReader(); reader.SetFileName(str(path)); reader.Update()
+        band = extract_band_with_area(reader.GetOutput(), lat1, lat2)
+        cells = band.GetCellData()
+        def values(name):
+            a = get_vertical_velocity(cells) if name == "w" else cells.GetArray(name)
+            if a is None or a.GetNumberOfComponents() != 1:
+                raise ValueError(f"{path}: missing scalar {name} (w requires Vertical_Velocity)")
+            vals = vtk_to_numpy(a).astype(float)
+            if not np.all(np.isfinite(vals)):
+                raise ValueError(f"{path}: non-finite {name}")
+            return vals
+        area = values("Area")
+        active = area > 0
+        if cells.GetArray("Penalization") is not None:
+            active &= values("Penalization") < options.penalization_max
+        if not np.any(active):
+            raise ValueError(f"{path}: no ocean cells of positive area in latitude band")
+        centers = vtk.vtkCellCenters(); centers.SetInputData(band); centers.Update()
+        xy = vtk_to_numpy(centers.GetOutput().GetPoints().GetData())[active, :2].astype(float)
+        if reference_xy is None:
+            reference_xy = xy
+        elif xy.shape != reference_xy.shape or not np.allclose(xy, reference_xy, rtol=0, atol=1e-8):
+            raise ValueError(f"{path}: layer columns do not align; remap to a common horizontal grid first")
+        for key, name in (("dz", "dz"), ("Density", "Density"),
+                          ("u", "Velocity_Zonal"), ("v", "Velocity_Meridional"),
+                          ("w", "w"), ("Area", "Area")):
+            fields[key].append(values(name)[active])
+        if options.height_field:
+            fields["z"].append(values(options.height_field)[active])
+    heights = np.array(fields["z"]) if options.height_field else None
+    return energy_profile(*(np.array(fields[key]) for key in
+                            ("dz", "Density", "u", "v", "w", "Area")), options, heights)
+
+
+def energy_snapshots(run, layers, times, lat1, lat2, options):
+    """Yield the snapshot diagnostics in time order, options.nproc at a time."""
+    tasks = [(run, layers, t, lat1, lat2, options) for t in times]
+    nproc = min(options.nproc, len(tasks))
+    if nproc == 1:
+        for task in tasks:
+            yield energy_snapshot(*task)
+    else:
+        with multiprocessing.get_context("fork").Pool(nproc, maxtasksperchild=1) as pool:
+            for job in [pool.apply_async(energy_snapshot, task) for task in tasks]:
+                yield job.get()
+
+
 def write_energy_diagnostics(output, run, k1, k2, t1, t2, lat1, lat2, options):
     """Read a complete surface-to-bottom column; preserve original layer labels."""
     layers = list(range(k1, k2 + 1))
@@ -156,45 +221,7 @@ def write_energy_diagnostics(output, run, k1, k2, t1, t2, lat1, lat2, options):
         layers.reverse()
     mean = np.zeros((len(layers), len(ENERGY_TERMS)))
     M2 = np.zeros_like(mean)
-    for count, t in enumerate(range(t1, t2 + 1), 1):
-        fields = {name: [] for name in ("dz", "Density", "u", "v", "w", "Area", "z")}
-        reference_xy = None
-        for k in layers:
-            path = Path(f"{run}_tri_lonlat_{k:03d}_{t:04d}.vtp").expanduser()
-            print(f"Processing file: {path}", flush=True)
-            if not path.is_file():
-                raise FileNotFoundError(f"file not found: {path}")
-            reader = vtk.vtkXMLPolyDataReader(); reader.SetFileName(str(path)); reader.Update()
-            band = extract_band_with_area(reader.GetOutput(), lat1, lat2)
-            cells = band.GetCellData()
-            def values(name):
-                a = get_vertical_velocity(cells) if name == "w" else cells.GetArray(name)
-                if a is None or a.GetNumberOfComponents() != 1:
-                    raise ValueError(f"{path}: missing scalar {name} (w requires Vertical_Velocity)")
-                vals = np.array([a.GetTuple1(i) for i in range(band.GetNumberOfCells())])
-                if not np.all(np.isfinite(vals)):
-                    raise ValueError(f"{path}: non-finite {name}")
-                return vals
-            area = values("Area")
-            active = area > 0
-            if not np.any(active):
-                raise ValueError(f"{path}: no positive-area cells in latitude band")
-            centers = vtk.vtkCellCenters(); centers.SetInputData(band); centers.Update()
-            xy = np.array([centers.GetOutput().GetPoint(i)[:2]
-                           for i in np.flatnonzero(active)])
-            if reference_xy is None:
-                reference_xy = xy
-            elif xy.shape != reference_xy.shape or not np.allclose(xy, reference_xy, rtol=0, atol=1e-8):
-                raise ValueError(f"{path}: layer columns do not align; remap to a common horizontal grid first")
-            for key, name in (("dz", "dz"), ("Density", "Density"),
-                              ("u", "Velocity_Zonal"), ("v", "Velocity_Meridional"),
-                              ("w", "w"), ("Area", "Area")):
-                fields[key].append(values(name)[active])
-            if options.height_field:
-                fields["z"].append(values(options.height_field)[active])
-        heights = np.array(fields["z"]) if options.height_field else None
-        result = energy_profile(*(np.array(fields[key]) for key in
-                                  ("dz", "Density", "u", "v", "w", "Area")), options, heights)
+    for count, result in enumerate(energy_snapshots(run, layers, range(t1, t2 + 1), lat1, lat2, options), 1):
         delta = result - mean
         mean += delta / count
         M2 += delta * (result - mean)
@@ -203,7 +230,9 @@ def write_energy_diagnostics(output, run, k1, k2, t1, t2, lat1, lat2, options):
     output.write(f"# g={options.g}; rho_0={options.rho_0}; pressure_density={options.pressure_density}; surface_pressure={options.surface_pressure} Pa\n")
     output.write("# Pressure integrated upward through dz, shifted to specified surface gauge pressure.\n")
     output.write("# Complete water column required; cell-centred velocities assumed. No OMEGA fallback.\n")
-    output.write("# Weights: polygon areas of supplied lon-lat mesh, as in existing diagnostics.\n")
+    output.write("# Weights: spherical areas of the mesh cells.\n")
+    output.write(f"# Region: cells with Penalization < {options.penalization_max} (land left out), if the field is present.\n")
+    output.write(f"# Latitudes {min(lat1, lat2)} to {max(lat1, lat2)} degrees; snapshots {t1} to {t2}; layers {k1} to {k2}.\n")
     output.write("# ProfileConvergence is a derivative versus mean layer height, not a conservative moving-layer budget.\n")
     output.write("# Three-point nonuniform derivatives, one-sided endpoints; two layers use secants.\n")
     output.write("# Height: " + (options.height_field or "reconstructed from dz below flat z=0 surface") + "\n")
@@ -230,8 +259,31 @@ def write_energy_diagnostics(output, run, k1, k2, t1, t2, lat1, lat2, options):
                      " ".join(f"{x:.10e}" for x in numbers) + "\n")
 
 
+def spherical_areas(data):
+    """Areas on the unit sphere of the cells of a lon-lat (degrees) polygonal mesh.
+
+    Each polygon is split into a fan of spherical triangles, whose areas are their
+    spherical excesses. Cells that collapse on the sphere (map edge at a pole) get 0.
+    """
+    lon, lat = np.deg2rad(vtk_to_numpy(data.GetPoints().GetData())[:, :2].astype(float)).T
+    xyz = np.column_stack((np.cos(lat) * np.cos(lon), np.cos(lat) * np.sin(lon), np.sin(lat)))
+    offsets = vtk_to_numpy(data.GetPolys().GetOffsetsArray())
+    points = vtk_to_numpy(data.GetPolys().GetConnectivityArray())
+    start, size = offsets[:-1], np.diff(offsets)
+    def dot(p, q):
+        return np.einsum("ij,ij->i", p, q)
+    area = np.zeros(len(size))
+    for j in range(1, size.max(initial=0) - 1):
+        cell = np.flatnonzero(size > j + 1)
+        a, b, c = (xyz[points[start[cell] + n]] for n in (0, j, j + 1))
+        area[cell] += 2 * np.arctan2(dot(a, np.cross(b, c)), 1 + dot(a, b) + dot(b, c) + dot(c, a))
+    area = np.abs(area)
+    area[area < 1e-14] = 0.0
+    return area
+
+
 def extract_band_with_area(data, lat1, lat2):
-    """Use the same latitude selection and polygon areas as other statistics."""
+    """Cells between latitudes lat1 and lat2, with their spherical areas as cell data "Area"."""
     # --- normalize zonal region ---
     if lat1 > lat2:
         lat1, lat2 = lat2, lat1
@@ -251,16 +303,14 @@ def extract_band_with_area(data, lat1, lat2):
     ext.Update()
     band = ext.GetOutput()
 
-    # --- compute per-cell areas (works for polygonal polydata) ---
-    cellsz = vtk.vtkCellSizeFilter()
-    cellsz.SetInputData(band)
-    cellsz.SetComputeArea(True)
-    cellsz.SetComputeVolume(False)
-    cellsz.SetComputeLength(False)
-    cellsz.Update()
-    band_with_area = cellsz.GetOutput()
+    # --- add per-cell spherical areas (works for polygonal polydata) ---
+    if band.GetNumberOfPolys() != band.GetNumberOfCells():
+        raise ValueError("Expected only polygonal cells")
+    area = numpy_to_vtk(spherical_areas(band), deep=True)
+    area.SetName("Area")
+    band.GetCellData().AddArray(area)
 
-    return band_with_area
+    return band
 
 
 def vertical_profile_derivative(flux, heights):
@@ -353,33 +403,7 @@ def compute_avg (data, field, lat1, lat2) :
 def compute_rms (data, field, lat1, lat2) :
     # Integrated zonal rms statistics between latitudes lat1 and lat2
 
-    # --- normalize zonal region ---
-    if lat1 > lat2:
-        lat1, lat2 = lat2, lat1
-
-    # --- extract zonal region ---
-    xmin, xmax, ymin, ymax, zmin, zmax = data.GetBounds()
-    lo, hi = max(lat1, ymin), min(lat2, ymax)
-
-    box = vtk.vtkBox()
-    box.SetBounds(xmin, xmax, lo, hi, zmin, zmax)
-
-    ext = vtk.vtkExtractPolyDataGeometry()
-    ext.SetInputData(data)
-    ext.SetImplicitFunction(box)
-    ext.ExtractInsideOn()
-    ext.ExtractBoundaryCellsOn()
-    ext.Update()
-    band = ext.GetOutput()
-
-    # --- compute per-cell areas (works for polygonal polydata) ---
-    cellsz = vtk.vtkCellSizeFilter()
-    cellsz.SetInputData(band)
-    cellsz.SetComputeArea(True)
-    cellsz.SetComputeVolume(False)
-    cellsz.SetComputeLength(False)
-    cellsz.Update()
-    band_with_area = cellsz.GetOutput()
+    band_with_area = extract_band_with_area(data, lat1, lat2)
 
     area_arr = band_with_area.GetCellData().GetArray("Area")
     
@@ -478,6 +502,8 @@ if (len(sys.argv)<13) :
     print("Layer numbering defaults to bottom-to-top; use --layer-order top-to-bottom to override.")
     print("Options: --g 9.80616 --rho-0 1030 --pressure-density in-situ --surface-pressure 0")
     print("Optional: --height-field Geopot_Height (physical centre height in metres).")
+    print("Optional: --penalization-max 0.01 leaves out land cells; inf includes them.")
+    print("Optional: --nproc N processes N snapshots at a time.")
     print("field      = Field to analyze: \n \
                Options = \n \
                   Level \n \
@@ -520,11 +546,17 @@ if field_type == "EnergyDiagnostics":
     parser.add_argument("--surface-pressure", type=float, default=0.0, help="constant surface gauge pressure in Pa")
     parser.add_argument("--layer-order", choices=("top-to-bottom", "bottom-to-top"), default="bottom-to-top")
     parser.add_argument("--height-field", default=None, help="optional cell-centre physical z in m; otherwise reconstruct from dz below z=0")
+    parser.add_argument("--penalization-max", type=float, default=0.01, help="use only cells with Penalization below this value (inf: include land)")
+    parser.add_argument("--nproc", type=int, default=1, help="number of snapshots to process at a time")
     energy_options = parser.parse_args(sys.argv[13:])
     if stat_type != "avg" or k2 <= k1 or t2 < t1:
         sys.exit("ERROR: EnergyDiagnostics requires avg, at least two layers, and t2 >= t1")
     if not all(math.isfinite(x) for x in (energy_options.g, energy_options.rho_0, energy_options.surface_pressure)) or min(energy_options.g, energy_options.rho_0) <= 0:
         sys.exit("ERROR: g and rho_0 must be finite and positive; surface pressure must be finite")
+    if not energy_options.penalization_max > 0:
+        sys.exit("ERROR: penalization-max must be positive")
+    if energy_options.nproc < 1:
+        sys.exit("ERROR: nproc must be at least 1")
     print("EnergyDiagnostics assumes the requested layers span the complete water column.", flush=True)
 
 if field_type == "Scalar":
