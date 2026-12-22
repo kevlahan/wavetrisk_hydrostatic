@@ -1398,7 +1398,7 @@ contains
       tau_wind(DG+1) = proj_vel (wind_stress, dom%node%elts(idNE+1), dom%node%elts(id+1))
       tau_wind(UP+1) = proj_vel (wind_stress, dom%node%elts(id+1),   dom%node%elts(idN+1))
 
-     val = phi_edge (d, id, zlevels) * tau_wind / (ref_density * h_top)
+     val = phi_edge (d, id, zlevels) * tau_wind / (ref_density * h_top) ! flux phi_edge tau/rho0 over the top layer
     end function wind_drag
 
     function grad_divu () result(val)
@@ -1456,7 +1456,10 @@ contains
 
   
   function wind_flux_case (dom, i, j, zlev, offs, dims) result(val)
-    ! Wind stress velocity source term evaluated at edges (top boundary condition for vertical diffusion of velocity)
+    ! Wind stress velocity source term evaluated at edges (top boundary condition for vertical diffusion of velocity):
+    ! the kinematic flux phi_edge tau/rho0, applied over the top layer as the surface flux condition (as NEMO, MOM6, ROMS).
+    ! phi_edge acts as the velocity mask; the top layer's thickness (porous, mu/(rho0 phi)) divides it in the solve, as
+    ! wind_drag divides it by h_top in the explicit path, so both paths give du_top/dt = phi_edge tau/(rho0 h_top).
     implicit none
 
     type(Domain), intent(inout) :: dom
@@ -1466,7 +1469,6 @@ contains
     real(dp)                    :: val(EDGE)
 
     integer  :: d, id, idE, idN, idNE
-    real(dp) :: rho
     real(dp) :: tau_wind(EDGE)
 
     id = idx (i, j, offs, dims)
@@ -1480,10 +1482,8 @@ contains
     tau_wind(DG+1) = proj_vel (wind_stress, dom%node%elts(idNE+1), dom%node%elts(id+1))
     tau_wind(UP+1) = proj_vel (wind_stress, dom%node%elts(id+1),   dom%node%elts(idN+1))
 
-    rho = porous_density (d, id+1, zlevels)
-
     val = 0.0_dp
-    if (zlev == zlevels) val = phi_edge (d, id, zlevels) * tau_wind / rho
+    if (zlev == zlevels) val = phi_edge (d, id, zlevels) * tau_wind / ref_density
   end function wind_flux_case
 
   
