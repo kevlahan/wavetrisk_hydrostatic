@@ -908,29 +908,43 @@ contains
     integer,      intent(in)    :: dims(2,N_BDRY+1)
     character(*), intent(in)    :: itype
 
-    integer  :: d, id, id_i, is0, it0
-    real(dp) :: lat, lon, mask, s0, t0
+    integer  :: d, id, id_i, idE, idNE, idN
+    real(dp) :: mask
 
     d    = dom%id + 1
     id   = idx (i, j, offs, dims)
     id_i = id + 1
 
-    ! Find longitude and latitude coordinates
-    call cart2sph (dom%node%elts(id_i), lon, lat)
-    s0 = lon/DEG * BATHY_PER_DEG
-    t0 = lat/DEG * BATHY_PER_DEG
-    is0 = nint (s0); it0 = nint (t0)
-
-    mask = topo_value (is0, it0, itype)
+    mask = etopo_value (dom%node%elts(id_i), itype)
 
     select case (itype)
     case ("bathymetry")
        topography%data(d)%elts(id_i) = mask
-       !       topography%data(d)%elts(id_i) = mask
-    case ("penalize")
+    case ("penalize") ! node mask, and at the edges the mean of the masks of their two end nodes (as the analytic coast)
+       idE  = idx (i+1, j,   offs, dims)
+       idNE = idx (i+1, j+1, offs, dims)
+       idN  = idx (i,   j+1, offs, dims)
+
        penal_node(zlev)%data(d)%elts(id_i) = mask
+
+       penal_edge(zlev)%data(d)%elts(EDGE*id+RT+1) = 0.5 * (mask + etopo_value (dom%node%elts(idE +1), itype))
+       penal_edge(zlev)%data(d)%elts(EDGE*id+DG+1) = 0.5 * (mask + etopo_value (dom%node%elts(idNE+1), itype))
+       penal_edge(zlev)%data(d)%elts(EDGE*id+UP+1) = 0.5 * (mask + etopo_value (dom%node%elts(idN +1), itype))
     end select
   end subroutine etopo_topography
+
+  function etopo_value (p, itype) result(val)
+    ! etopo bathymetry or land mask at the data point nearest to p
+    implicit none
+    type(Coord),  intent(in) :: p
+    character(*), intent(in) :: itype
+    real(dp)                 :: val
+
+    real(dp) :: lat, lon
+
+    call cart2sph (p, lon, lat)
+    val = topo_value (nint (lon/DEG * BATHY_PER_DEG), nint (lat/DEG * BATHY_PER_DEG), itype)
+  end function etopo_value
 
   function topo_value (s, t, itype) result(val)
     implicit none
