@@ -1,5 +1,5 @@
 module make_NCAR_topo_procs_mod
-  ! surface_pressure is passed to apply_onescale: a module procedure, not an internal one of the program, since
+  ! These routines are passed to apply_onescale: module procedures, not internal ones of the program, since
   ! gfortran passes an internal procedure through a trampoline on the stack at -O0, which faults on a
   ! non-executable stack (-z noexecstack)
   use shared_mod,           only : N_BDRY
@@ -23,6 +23,46 @@ contains
 
     call std_surf_pres (topography%data(d)%elts(id), exner_fun(1)%data(d)%elts(id))
   end subroutine surface_pressure
+
+
+  subroutine sub_surface_pressure (dom, i, j, zlev, offs, dims)
+    ! Subtracts the standard atmosphere surface pressure of the current height from exner_fun(1) (before smoothing)
+    implicit none
+
+    type(Domain), intent(inout) :: dom
+    integer,      intent(in)    :: i, j, zlev
+    integer,      intent(in)    :: offs(N_BDRY+1)
+    integer,      intent(in)    :: dims(2,N_BDRY+1)
+
+    integer  :: d, id
+    real(8)  :: p_s
+
+    d = dom%id+1
+    id = idx (i, j, offs, dims) + 1
+
+    call std_surf_pres (topography%data(d)%elts(id), p_s)
+    exner_fun(1)%data(d)%elts(id) = exner_fun(1)%data(d)%elts(id) - p_s
+  end subroutine sub_surface_pressure
+
+
+  subroutine add_surface_pressure (dom, i, j, zlev, offs, dims)
+    ! Adds the standard atmosphere surface pressure of the current height to exner_fun(1) (after smoothing)
+    implicit none
+
+    type(Domain), intent(inout) :: dom
+    integer,      intent(in)    :: i, j, zlev
+    integer,      intent(in)    :: offs(N_BDRY+1)
+    integer,      intent(in)    :: dims(2,N_BDRY+1)
+
+    integer  :: d, id
+    real(8)  :: p_s
+
+    d = dom%id+1
+    id = idx (i, j, offs, dims) + 1
+
+    call std_surf_pres (topography%data(d)%elts(id), p_s)
+    exner_fun(1)%data(d)%elts(id) = exner_fun(1)%data(d)%elts(id) + p_s
+  end subroutine add_surface_pressure
 end module make_NCAR_topo_procs_mod
 
 program make_NCAR_topo
@@ -39,7 +79,7 @@ program make_NCAR_topo
   use test_case_mod
   use topo_grid_descriptor_mod
   use wavelet_mod
-  use make_NCAR_topo_procs_mod, only : surface_pressure
+  use make_NCAR_topo_procs_mod, only : add_surface_pressure, sub_surface_pressure, surface_pressure
   
   implicit none
   
@@ -116,20 +156,28 @@ program make_NCAR_topo
      call assign_height (trim (topo_file))
   end if
 
-  ! Restrict and optional smooth topography to all levels
+  ! Set surface pressure at max_level to standard atmosphere value (stored in exner_fun(1))
+  call apply_onescale (surface_pressure, max_level, z_null, 0, 1)
+  exner_fun(1)%bdry_uptodate = .false.
+
+  ! Restrict topography and surface pressure to each coarser level l from level l+1, then (optionally) smooth the
+  ! topography at level l. The smoothing is applied after the restriction, so it is kept in the saved level l and is
+  ! carried to the coarser levels by their restriction from level l. Surface pressure follows the heights: it is
+  ! restricted with them, and where the smoothing changes the height h it changes by the same change in the standard
+  ! atmosphere surface pressure, p_s(h_smoothed) - p_s(h). Without smoothing both are the restrictions of the
+  ! max_level values.
   do l = max_level-1, min_level, -1
-     if (nsmth_Laplace /= 0) call smooth_topo (l)
-     call scalar_restriction (topography, restrict_type, fine=l+1, coarse=l) 
+     call scalar_restriction (topography,   restrict_type, fine=l+1, coarse=l)
+     call scalar_restriction (exner_fun(1), restrict_type, fine=l+1, coarse=l)
+     if (nsmth_Laplace /= 0) then
+        call apply_onescale (sub_surface_pressure, l, z_null, 0, 1)
+        call smooth_topo (l)
+        call apply_onescale (add_surface_pressure, l, z_null, 0, 1)
+        exner_fun(1)%bdry_uptodate = .false.
+     end if
   end do
   topography%bdry_uptodate = .false.
   call update_bdry (topography, NONE)
-
-  ! Set surface pressure at max_level to standard atmosphere value (stored in exner_fun(1))
-  call apply_onescale (surface_pressure, max_level, z_null, 0, 1)
-  call update_bdry (exner_fun(1), max_level)
-
-  ! Restrict surface pressure to coarser levels
-  call scalar_restriction (exner_fun(1), restrict_type)
   exner_fun(1)%bdry_uptodate = .false.
   call update_bdry (exner_fun(1), NONE)
 
