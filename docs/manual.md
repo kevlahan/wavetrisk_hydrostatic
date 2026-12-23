@@ -38,21 +38,21 @@ There are two basic sub-models:
 ##### WAVETRISK 3.0
 The main changes since 2.6 (the detailed record of the work is `docs/wavetrisk-2.6-notes.md`). Results of `drake` and `climate` differ from those of 2.6.
 
-- Computational-root layouts for any coarse grid (`param_J4_160`, `param_J5_640`, `param_J6_2560` to `param_J9_2560`), with four times as many Domains, and so tasks, as `param_Jn` on the same coarsest grid; the coarsest grid is made at start-up from the grid files, with nothing to prepare. `drake` uses `param_J6` (640 Domains) at every task count up to 640; `climate` uses `param_J5` up to 160 tasks and `param_J5_640` at 640 tasks ([Section 2.3](#markdown-header-23-coarsest-grid)).
-- Results do not depend on the number of tasks, on VTK output, or on saves and restarts: a run that saves continues exactly as one that does not (checkpoint version 6, [Section 3.2](#markdown-header-32-checkpointing-and-restarting)). Checkpoints of version 1 (2.6 and earlier) still load.
+- Computational-root layouts for any coarse grid (`param_J4_160`, `param_J5_640`, `param_J6_2560` to `param_J9_2560`), with four times as many Domains, and so tasks, as `param_Jn` on the same coarsest grid; the coarsest grid is made at start-up from the grid files, with nothing to prepare. `drake` uses `param_J6` (640 Domains) at every task count up to 640; `climate` uses `param_J5` up to 160 tasks and `param_J5_640` at 640 tasks ([Section 1.3](#markdown-header-13-coarsest-grid)).
+- Results do not depend on the number of tasks, on VTK output, or on saves and restarts: a run that saves continues exactly as one that does not (checkpoint version 6, [Section 2.2](#markdown-header-22-checkpointing-and-restarting)). Checkpoints of version 1 (2.6 and earlier) still load.
 - Split steps: every change of the solution outside the Runge-Kutta stages (physics, vertical diffusion and TKE (turbulent kinetic energy), the vertical remap, relaxation, nudging, Held-Suarez forcing) is restricted from the finest level down, so coarse values stay the restriction of the finer ones ([Section 7.13](#markdown-header-713-split-steps)).
 - Time step and viscosity: one step rule, `dt_rule`, for the whole run, and `C_visc`, the diffusion number of the step taken, set per type ([Section 7.14](#markdown-header-714-time-step), [Section 7.12](#markdown-header-712-horizontal-diffusion)).
 - Free surface with `mode_split` (the default for incompressible equations): the source of the elliptic equation uses each level's own flux, as its operator does; the solver tolerances are run parameters ([Section 6.1](#markdown-header-61-barotropic-baroclinic-mode-splitting)).
 - Vertical diffusion and the TKE closure consistent with NEMO ([Section 6.2](#markdown-header-62-vertical-turbulent-diffusion-model-and-surface-fluxes)).
-- Simple Physics: double precision, a closed surface energy budget and a turbulent diffusivity continuous in the shear and the stratification ([Section 5.1](#markdown-header-51-physics-models-for-the-atmosphere)); it is built as part of the main build, and the build system recompiles only what an edit affects, in one build directory per configuration ([Section 2.2](#markdown-header-22-optimization), [Section 2.4](#markdown-header-24-examples)).
+- Simple Physics: double precision, a closed surface energy budget and a turbulent diffusivity continuous in the shear and the stratification ([Section 5.1](#markdown-header-51-physics-models-for-the-atmosphere)); it is built as part of the main build, and the build system recompiles only what an edit affects, in one build directory per configuration ([Section 1.2](#markdown-header-12-optimization), [Section 1.4](#markdown-header-14-examples)).
 - Vertical remap by the PPR (piecewise parabolic) library ([Section 7.4](#markdown-header-74-vertical-coordinates)).
-- VTK export: one compressed XML file per export, with the grid once and every layer's fields ([Section 4.1](#markdown-header-41-viewing-spherical-data-with-paraview)).
-- Regrid: the grid is rebuilt in memory between saves when the stored patches have grown well beyond those the adapt needs, and Domains are distributed over the tasks by the size of their stored data ([Section 3.2](#markdown-header-32-checkpointing-and-restarting), [Section 2.1](#markdown-header-21-load-balancing)).
-- Also: dynamic thresholds have floors (`theta_floor` in `drake`, [Section 1.4](#markdown-header-14-drake); `u_floor` in `climate`, [Section 1.1](#markdown-header-11-climate)); `nsmth_Laplace` smooths each level of the NCAR topography files, and a run stops when the file does not match the grid (files made before June 2025 must be made again, [Section 5.2](#markdown-header-52-ncar-topography)).
+- VTK export: one compressed XML file per export, with the grid once and every layer's fields ([Section 3.1](#markdown-header-31-viewing-spherical-data-with-paraview)).
+- Regrid: the grid is rebuilt in memory between saves when the stored patches have grown well beyond those the adapt needs, and Domains are distributed over the tasks by the size of their stored data ([Section 2.2](#markdown-header-22-checkpointing-and-restarting), [Section 1.1](#markdown-header-11-load-balancing)).
+- Also: dynamic thresholds have floors (`theta_floor` in `drake`, [Section 4.2](#markdown-header-42-drake); `u_floor` in `climate`, [Section 4.1](#markdown-header-41-climate)); `nsmth_Laplace` smooths each level of the NCAR topography files, and a run stops when the file does not match the grid (files made before June 2025 must be made again, [Section 5.2](#markdown-header-52-ncar-topography)).
 - Speed: `climate` with Simple Physics (J5-J7, 30 layers) at 160 tasks runs about 4-5 times as many simulated days per hour as 2.5. With the same layout and task count a step takes 0.87-0.90 of the time of the December 2026 version of 2.6 for `drake` (60 layers, TKE closure) and 0.91-0.95 for `climate`.
 
 ##### WAVETRISK 2.6
-Faster regular time step for the native domain solver (see `docs/wavetrisk-2.6-notes.md` and [Section 2.2](#markdown-header-22-optimization)). At 160 MPI tasks the adaptive J5–J7 `climate` case with Simple Physics and 30 layers runs 2.0× faster at tolerance 0.025 and 2.3× faster at 0.05. The elliptic solver used by `mode_split` is faster too.
+Faster regular time step for the native domain solver (see `docs/wavetrisk-2.6-notes.md` and [Section 1.2](#markdown-header-12-optimization)). At 160 MPI tasks the adaptive J5–J7 `climate` case with Simple Physics and 30 layers runs 2.0× faster at tolerance 0.025 and 2.3× faster at 0.05. The elliptic solver used by `mode_split` is faster too.
 
 - Boundary exchange routes are cached between grid adaptations.
 - RHS boundary exchanges are made for all vertical layers at once, so each grid level needs one communication round.
@@ -115,132 +115,76 @@ Consolidated common communication interfaces by reusing shared abstract interfac
 - 2D shallow water equations on the plane. Implemented in `matlab`.
 
 ## Contents 
-[1. Standard test cases](#markdown-header-1-standard-test-cases)
->[1.1 climate](#markdown-header-11-climate)   
->[1.2 DCMIP2008c5](#markdown-header-12-dcmip2008c5)  
->[1.3 DCMIP2012c4](#markdown-header-13-dcmip2012c4)  
->[1.4 drake](#markdown-header-14-drake)  
->[1.6 jet](#markdown-header-16-jet)  
->[1.7 make NCAR topo](#markdown-header-17-make-ncar-topo)    
->[1.8 seamount](#markdown-header-18-seamount)     
->[1.9 spherical harmonics](#markdown-header-19-spherical-harmonics)    
->[1.10 tke1d](#markdown-header-110-tke1d)     
->[1.11 upwelling](#markdown-header-111-upwelling)
-   
-[2. Compiling](#markdown-header-2-compiling)      
->[2.1 Load balancing](#markdown-header-21-load-balancing)        
->[2.2 Optimization](#markdown-header-22-optimization)  
->[2.3 Coarsest grid](#markdown-header-23-coarsest-grid)   
->[2.4 Examples](#markdown-header-24-examples)    
+[1. Compiling](#markdown-header-1-compiling)  
+>[1.1 Load balancing](#markdown-header-11-load-balancing)  
+>[1.2 Optimization](#markdown-header-12-optimization)  
+>[1.3 Coarsest grid](#markdown-header-13-coarsest-grid)  
+>[1.4 Examples](#markdown-header-14-examples)  
 
-[3. Running](#markdown-header-3-running)  
->[3.1 How to prepare working directory](#markdown-header-31-how-to-prepare-working-directory)  
->[3.2 Checkpointing and restarting](#markdown-header-32-checkpointing-and-restarting)    
->[3.3 Running a test case](#markdown-header-33-Running-a-test-case)  
+[2. Running](#markdown-header-2-running)  
+>[2.1 How to prepare working directory](#markdown-header-21-how-to-prepare-working-directory)  
+>[2.2 Checkpointing and restarting](#markdown-header-22-checkpointing-and-restarting)  
+>[2.3 Running a test case](#markdown-header-23-running-a-test-case)  
 
-[4. Post-processing](#markdown-header-4-post-processing)  
->[4.1 Viewing spherical data with paraview](#markdown-header-41-viewing-spherical-data-with-paraview)   
->[4.2 Data analysis of vtk files using python scripts](#markdown-header-42-data-analysis-of-vtk-files-using-python-scripts)   
->[4.3 Spherical harmonics global and local spectral analysis](#markdown-header-43-spherical-harmonics-global-and-local-spectral-analysis) 
+[3. Post-processing](#markdown-header-3-post-processing)  
+>[3.1 Viewing spherical data with paraview](#markdown-header-31-viewing-spherical-data-with-paraview)  
+>[3.2 Data analysis of vtk files using python scripts](#markdown-header-32-data-analysis-of-vtk-files-using-python-scripts)  
+>[3.3 Spherical harmonics global and local spectral analysis](#markdown-header-33-spherical-harmonics-global-and-local-spectral-analysis)  
 
-[5. Atmosphere model specifics](#markdown-header-5-atmosphere-model-specifics)   
+[4. Test cases](#markdown-header-4-test-cases)  
+>[4.1 climate](#markdown-header-41-climate)  
+>[4.2 drake](#markdown-header-42-drake)  
+>[4.3 make NCAR topo](#markdown-header-43-make-ncar-topo)  
+>[4.4 spherical harmonics](#markdown-header-44-spherical-harmonics)  
+>[4.5 Archived test cases](#markdown-header-45-archived-test-cases)  
+
+[5. Atmosphere model specifics](#markdown-header-5-atmosphere-model-specifics)  
 >[5.1 Physics models for the atmosphere](#markdown-header-51-physics-models-for-the-atmosphere)  
->[5.2 NCAR topography](#markdown-header-52-ncar-topography)    
->[5.3 Subgrid scale orography](#markdown-header-53-subgrid-scale-orography)  
+>[5.2 NCAR topography](#markdown-header-52-ncar-topography)  
+>[5.3 Subgrid scale orography model (SSO)](#markdown-header-53-subgrid-scale-orography)  
 
-[6. Ocean model specifics](#markdown-header-6-ocean-model-specifics)     
+[6. Ocean model specifics](#markdown-header-6-ocean-model-specifics)  
 >[6.1 Barotropic-baroclinic mode splitting](#markdown-header-61-barotropic-baroclinic-mode-splitting)  
->[6.2 Vertical turbulent diffusion model and surface fluxes](#markdown-header-62-vertical-turbulent-diffusion-model-and-surface-fluxes)     
+>[6.2 Vertical turbulent diffusion model and surface fluxes](#markdown-header-62-vertical-turbulent-diffusion-model-and-surface-fluxes)  
 >[6.3 Penalization of solid boundaries](#markdown-header-63-penalization-of-solid-boundaries)  
 
-[7. Model details](#markdown-header-7-model-details)     
->[7.1 Prognostic variables](#markdown-header-71-prognostic-variables)   
+[7. Model details](#markdown-header-7-model-details)  
+>[7.1 Prognostic variables](#markdown-header-71-prognostic-variables)  
 >[7.2 Parameters](#markdown-header-72-parameters)  
->[7.3 Horizontal coordinates](#markdown-header-73-horizontal-coordinates)   
->[7.4 Vertical coordinates](#markdown-header-74-vertical-coordinates)   
+>[7.3 Horizontal coordinates](#markdown-header-73-horizontal-coordinates)  
+>[7.4 Vertical coordinates](#markdown-header-74-vertical-coordinates)  
 >[7.5 Horizontal grid structure](#markdown-header-75-horizontal-grid-structure)  
 >[7.6 Basic grid data types](#markdown-header-76-basic-grid-data-types)  
->[7.7 Grid elements](#markdown-header-77-grid-elements)   
->[7.8 Indexing of grid elements and neighbours](#markdown-header-78-indexing-of-grid-elements-and-neighbours)     
->[7.9 Domain boundary cells](#markdown-header-79-domain-boundary-cells)   
->[7.10 Calculations on adapted grid](#markdown-header-710-calculations-on-adapted-grid)     
+>[7.7 Grid elements](#markdown-header-77-grid-elements)  
+>[7.8 Indexing of grid elements and neighbours](#markdown-header-78-indexing-of-grid-elements-and-neighbours)  
+>[7.9 Domain boundary cells](#markdown-header-79-domain-boundary-cells)  
+>[7.10 Calculations on adapted grid](#markdown-header-710-calculations-on-adapted-grid)  
 >[7.11 Diagnostic variables](#markdown-header-711-diagnostic-variables)  
 >[7.12 Horizontal diffusion](#markdown-header-712-horizontal-diffusion)  
 >[7.13 Split steps](#markdown-header-713-split-steps)  
->[7.14 Time step](#markdown-header-714-time-step)
+>[7.14 Time step](#markdown-header-714-time-step)  
 
-[8. Paraview visualization](#markdown-header-8-paraview-visualization)     
->[ 8.1 Selecting objects to display](#markdown-header-81-selecting-objects-to-display)  
->[ 8.2 Overlaying topography](#markdown-header-82-overlaying-topography)   
->[ 8.3 Display time](#markdown-header-83-display-time)  
->[ 8.4 Display text](#markdown-header-84-display-text)  
->[ 8.5 Edit color bar](#markdown-header-85-edit-color-bar)  
->[ 8.6 Number format](#markdown-header-86-number-format)  
->[ 8.7 Surface plots](#markdown-header-87-surface-plots)  
->[ 8.8 Slices through 3D data](#markdown-header-88-slices-through-3d-data)  
->[ 8.9 Set axes (clip)](#markdown-header-89-set-axes)  
->[ 8.10 Transform data](#markdown-header-810-transform-data)  
->[ 8.11 Save current view point](#markdown-header-811-save-current-view-point)  
->[ 8.12 Python scripting](#markdown-header-812-python-scripting)  
->[ 8.13 Save figure](#markdown-header-813-save-figure)  
->[ 8.14 Save animation](#markdown-header-814-save-animation)  
->[ 8.15 Save state](#markdown-header-815-save-state)  
+[8. Paraview visualization](#markdown-header-8-paraview-visualization)  
+>[8.1 Selecting objects to display](#markdown-header-81-selecting-objects-to-display)  
+>[8.2 Overlaying topography](#markdown-header-82-overlaying-topography)  
+>[8.3 Display time](#markdown-header-83-display-time)  
+>[8.4 Display text](#markdown-header-84-display-text)  
+>[8.5 Edit color bar](#markdown-header-85-edit-color-bar)  
+>[8.6 Number format](#markdown-header-86-number-format)  
+>[8.7 Surface plots](#markdown-header-87-surface-plots)  
+>[8.8 Slices through 3D data](#markdown-header-88-slices-through-3d-data)  
+>[8.9 Set axes](#markdown-header-89-set-axes)  
+>[8.10 Transform data](#markdown-header-810-transform-data)  
+>[8.11 Save current view point](#markdown-header-811-save-current-view-point)  
+>[8.12 Python scripting](#markdown-header-812-python-scripting)  
+>[8.13 Save figure](#markdown-header-813-save-figure)  
+>[8.14 Save animation](#markdown-header-814-save-animation)  
+>[8.15 Save state](#markdown-header-815-save-state)  
 
-[9. VTK data analysis](#markdown-header-9-VTK-data-analysis) 
+[9. VTK data analysis](#markdown-header-9-vtk-data-analysis)  
 
-<a id="markdown-header-1-standard-test-cases"></a>
-## 1. Standard test cases
-Test cases are defined in separate subdirectories of `test/` (e.g. `test/climate`).  Each test case consists of three files:
-1. The main program (e.g. `climate.f90, drake.f90`). This file specifies parameters and sub-models that are likely to be fixed for the given test case.  It also includes the time stepping loop, initializations and specifies output.
-2. A file setting various case-specific properties: `test_case_module.f90` (sets initial conditions, defines the vertical grid, defines and reads/prints parameters for this test case).
-3. An example input parameter file: file `test_case.in`. This file is test-case specific and defines parameters that are likely to be modified for different runs.
-New test cases can be defined by including a new sub-directory in `~/wavetrisk_hydrostatic/test` and adding the three files above.
-<a id="markdown-header-11-climate"></a>
-### 1.1 climate  
-Climate simulation for global atmosphere using Held and Suarez (1994) or Simple Physics (Hourdin 1993) subgrid scale model. Can also use multiscale NCAR topography. See [Section 5](#markdown-header-5-atmosphere-model-specifics)  for details of the sub-models. 
-
-With dynamic thresholds (`default_thresholds = .false.`) each variable's threshold in layer k is `tol` times its L2 norm in that layer, and in `climate` only the velocity refines the grid. A run starts from rest, so the velocity norms start at zero and `tol` times them would refine nearly the whole grid until the circulation develops. `set_thresholds_case` therefore holds each layer's velocity threshold to at least `tol` times `u_floor` (set in `climate.f90`, default 1 m/s): threshold(u,k) = `tol` · max(‖u<sub>k</sub>‖, `u_floor`), with ‖u<sub>k</sub>‖ the layer's area-weighted root-mean-square velocity (each node's from its own active edges only, mask ≥ `ADJZONE`). The floor acts only while a layer's root-mean-square velocity is below `u_floor`, during the first tenth of a day or so of a start from rest; a developed circulation has at least about 2 m/s in every layer, and its thresholds are then `tol` times the norm exactly. With the floor the initial grid follows the mass and potential-temperature thresholds rather than refining to `max_level`. `u_floor = 0` switches the floor off. The mass and potential-temperature thresholds need no floor: their norms are those of the full fields, never small.
-
-With default thresholds (`default_thresholds = .true.`) the thresholds are fixed scales of each layer, set once in `initialize_thresholds_case`: `tol` times the layer's reference mass ρΔz (from the vertical grid at the standard sea-level pressure) for the mass, `tol` times ρΔz θ<sub>0</sub>(p) for the potential temperature, and `tol` times `u_0` for the velocity. θ<sub>0</sub>(p) is the initial potential temperature at the equator, the Held-Suarez equilibrium profile (a constant temperature with `topo_test`), because every physics type starts from that state; the thresholds then measure the departures from the state the run starts in.
-<a id="markdown-header-12-dcmip2008c5"></a>
-### 1.2 DCMIP2008c5  
-DCMIP 2008 test case 5: mountain-induced Rossby wave
-<a id="markdown-header-13-dcmip2012c4"></a>
-### 1.3 DCMIP2012c4  
-DCMIP 2012 test case 4: baroclinic instability (Jablonowski and Williamson 2006, QJR Meteorol Soc 2006, 132, 2943–2975).
-<a id="markdown-header-14-drake"></a>
-### 1.4 drake 
-Simplified Drake passage test case on a small planet (inspired by [Ferreira, Marshall and Rose (2011)](https://doi.org/10.1175/2010JCLI3580.1). Used to investigate western boundary current generated turbulence ([Kevlahan and Poulin 2022](http:doi.org/10.1175/JPO-D-21-0318.1)). 
-
-The standard configuration is J6-J8 with 60 vertical layers. The input file `test/drake/test_case.in` sets `max_level = 8` and `zlevels = 60`. The coarsest grid is a compile option ([Section 2.3](#markdown-header-23-coarsest-grid)); the standard one is `param_J6`, with 640 Domains, for up to 640 tasks:
-
-    make TEST_CASE=drake PARAM=param_J6
-
-With dynamic thresholds (`default_thresholds = .false.`) each variable's threshold in layer k is `tol` times its L2 norm in that layer. Below the pycnocline the buoyancy is zero (or nearly so), and the norm of the potential temperature Θ is then round-off, so `tol` times it would refine the grid on round-off. `set_thresholds_case` therefore holds each layer's Θ threshold, per unit of mass, to at least `theta_floor` = 10<sup>-3</sup> times the column's largest: threshold(Θ,k) ≥ `theta_floor` · max<sub>j</sub>(threshold(Θ,j)/‖μ<sub>j</sub>‖) · ‖μ<sub>k</sub>‖. Only nearly unstratified layers reach the floor (in production `drake`, layers 1 and 2: any value between about 10<sup>-6</sup> and 0.09 floors the same layers), so the grid follows the velocity and the stratified layers. The mass thresholds need no floor, and the velocity's threshold is zero only at a start from rest, where the first step's grid is refined on purpose. With one layer there is no buoyancy: Θ is zero in every layer and its thresholds are the default ones (`threshold_def`), so the grid adapts to the mass and the velocity.
-<a id="markdown-header-16-jet"></a>
-### 1.6 jet  
-Baroclinic jet test case based on the beta plane configuration in Soufflet et al (Ocean Modelling 98, 36-50, 2016). Used in [Kevlahan and Lemarié (2022)](http:doi.org/10.5194/gmd-15-6521-2022). With `tau_nudge` > 0 the zonal means of buoyancy and velocity are nudged towards their initial values; each edge's velocity trend is the projection of the zonal and meridional trend on that edge's own direction.
-<a id="markdown-header-17-make-ncar-topo"></a>
-### 1.7 make NCAR topo
-Computes and saves NCAR topography data (see [Section 5.2](#markdown-header-52-ncar-topography)). 
-<a id="markdown-header-18-seamount"></a>
-### 1.8 seamount  
-Seamount test case evaluates pressure gradient error (Beckmann and Haidvogel 1993). An isolated Gaussian bathymetry with flat isopycnals and hybrid sigma coordinates in z (vertical levels not aligned with isopycnals). Used in [Kevlahan and Lemarié (GMD 15 2022)](http:doi.org/10.5194/gmd-15-6521-2022).
-<a id="markdown-header-19-spherical-harmonics"></a>
-### 1.9 spherical harmonics 
-Uses SHTOOLS package to compute global and local spherical harmonics power spectra from checkpoint data interpolated to a uniform grid and projected to a uniform latitude longitude grid ([Wieczorek  and F. J. Simons 2007](http:/doi.org/10.1007/s00041-006-6904-1)). 
-<a id="markdown-header-110-tke1d"></a>
-### 1.10 tke1d
-Implements two 1D test cases for TKE closure scheme for vertical diffusion:
-Kato and Phillips (1969) boundary layer thickening due to wind stress forcing (no bottom friction)
-Willis and Deardorff (1974) free convection due to surface heat flux (no wind stress, no bottom friction)
-see also Zilitinkevich, 1991; Mironov et al., 2000)
-<a id="markdown-header-111-upwelling"></a>
-### 1.11 upwelling 
-Simple wind-driven upwelling/downwelling in a periodic zonal channel. An extension to the sphere of a test case used in ROMS and CROCO. Used in [Kevlahan and Lemarié (GMD 15 2022)](http:doi.org/10.5194/gmd-15-6521-2022).
-
-<a id="markdown-header-2-compiling"></a>
-## 2. Compiling
+<a id="markdown-header-1-compiling"></a>
+## 1. Compiling
 The compile options and their default values are given at the start of the `Makefile`. Note that WAVETRISK requires the gnu compiler collection. WAVETRISK is generally Fortran 2008 compliant. WAVETRISK requires the lapack and netcdf libraries (and shtools/fftw for the spherical harmonics post-processing test case).
 
 The standard compiler is `gfortran`. 
@@ -255,25 +199,25 @@ On bbserv, load the same modules to compile and to run:
 </pre>
 Add `shtools` for the test case `spherical_harmonics`. The Python post-processing scripts need `spack/1.2 gcc/16.2.0 mvapich/4.1 python-sci` instead. The `Makefile` takes LAPACK from OpenBLAS if the `openblas` module is loaded, and from netlib if the older `netlib-lapack` module is loaded. Set `OPENBLAS_NUM_THREADS=1` in run scripts, since each MPI task needs only one thread.
 
-<a id="markdown-header-21-load-balancing"></a>
-### 2.1 Load balancing   
-WAVETRISK automatically rebalances the computational load statically at each checkpoint and each regrid ([Section 3.2](#markdown-header-32-checkpointing-and-restarting)) using a simple next fit algorithm. A Domain's weight is the size of its stored data (its record in the checkpoint directory), which follows the patches it stores: every loop of a step runs over them, active or not. The number of active nodes would underweight a Domain whose stored grid has grown beyond its active one. The Domains cannot be split, so with few Domains per task the balance stays coarse: with as many tasks as Domains, or more, each task holds one Domain (or none).
+<a id="markdown-header-11-load-balancing"></a>
+### 1.1 Load balancing
+WAVETRISK automatically rebalances the computational load statically at each checkpoint and each regrid ([Section 2.2](#markdown-header-22-checkpointing-and-restarting)) using a simple next fit algorithm. A Domain's weight is the size of its stored data (its record in the checkpoint directory), which follows the patches it stores: every loop of a step runs over them, active or not. The number of active nodes would underweight a Domain whose stored grid has grown beyond its active one. The Domains cannot be split, so with few Domains per task the balance stays coarse: with as many tasks as Domains, or more, each task holds one Domain (or none).
 
-<a id="markdown-header-22-optimization"></a>
-### 2.2 Optimization  
+<a id="markdown-header-12-optimization"></a>
+### 1.2 Optimization
 The default, `DEBUG=false`, is an optimized release build: `-O2 -g -march=native -ffp-contract=off` with link-time optimization (`-flto=auto`) at compile and link. There are two debug options: `DEBUG=check` provides extensive debugging checks on generic machines. `DEBUG=asan` includes `-fsanitize=address`, which adds an Address Sanitizer to catch runtime memory errors like out-of-bounds array access, stack/heap overflows, and use-after-free bugs with detailed reports and line numbers.
 
 `-ffp-contract=off` stops the compiler from fusing multiplies and adds. With fusion, results depend on inlining and loop structure, so equivalent code compiled differently would not give byte-identical results. Avoid `-O3`, which has caused incorrect results and crashes in WAVETRISK.
 
-The Simple Physics package is compiled with the same optimization, checking and trapping flags as the main code in every build mode (`FOPT` in the Makefile), without the warnings and without link-time optimization (`PHYS_F90FLAGS`, default `-std=f2003` and `FOPT` less `-flto=auto`): with link-time optimization its results are not byte-identical to those of the package compiled on its own. It is always compiled in double precision (`-fdefault-real-8 -fdefault-double-8`, kept apart from `PHYS_F90FLAGS`). Its sources are in `src/physics/simple_physics` and its build rules in `src/physics/Makefile.inc`. Test cases that use it (`climate` and `spherical_harmonics`) build it as part of the main build, into the subdirectory `simple_physics` of the build directory ([Section 2.4](#markdown-header-24-examples)).
+The Simple Physics package is compiled with the same optimization, checking and trapping flags as the main code in every build mode (`FOPT` in the Makefile), without the warnings and without link-time optimization (`PHYS_F90FLAGS`, default `-std=f2003` and `FOPT` less `-flto=auto`): with link-time optimization its results are not byte-identical to those of the package compiled on its own. It is always compiled in double precision (`-fdefault-real-8 -fdefault-double-8`, kept apart from `PHYS_F90FLAGS`). Its sources are in `src/physics/simple_physics` and its build rules in `src/physics/Makefile.inc`. Test cases that use it (`climate` and `spherical_harmonics`) build it as part of the main build, into the subdirectory `simple_physics` of the build directory ([Section 1.4](#markdown-header-14-examples)).
 
 **Boundary exchange and RHS.** Since 2.6 the boundary exchange and the RHS (trend) computation are organized for speed, in every configuration, without changing the arithmetic:
 - boundary exchange routes are cached and reused until the communication structure changes after grid adaptation;
 - the horizontal diffusion pre-pass and the fine-to-coarse level loop of `trend_ml` are evaluated for all vertical layers together, so that each level exchanges the data of all layers in one round (the arithmetic for each layer is unchanged);
 - the parent velocity source is computed in a single sweep.
 
-<a id="markdown-header-23-coarsest-grid"></a>
-### 2.3 Coarsest grid  
+<a id="markdown-header-13-coarsest-grid"></a>
+### 1.3 Coarsest grid
 The coarsest grid is set by the compile option `PARAM=param_Jn`, where `n = 4, 5, 6, 7, or 8` is the number of subdivisions of the icosahedron. 
 
 The maximum number of computational cores must be less than or equal to the number of domains, i.e. <code>Ncore <= N_GLO_DOMAIN = 10 2<sup>2 DOMAIN_LEVEL</sup></code>.
@@ -317,8 +261,8 @@ There are three options for the coarsest grid, set by the parameter `optimize_gr
 `DATA_GRID` uses an optimized coarse grid with file prefix selected by `grid_type`. The default value `grid_type = HR95JT` uses spherical triangulations (Heikes and Randall 1995, Monthly Weather Rev 123, 1881-1887) that are consistent for the Laplace and flux-divergence operators on the sphere. Laplace, Jacobian and flux-divergence operators have approximately second-order accuracy. Other optimized icosahedral subdivision grids can be added by converting a complete list of vertices to WAVETRISK format using `~/data/vertices2wavetrisk.f90` (run `data/Makefile` to compile). 
 
 The finer grids are then generated by simple edge bisection from the coarsest grid.
-<a id="markdown-header-24-examples"></a>
-### 2.4 Examples   
+<a id="markdown-header-14-examples"></a>
+### 1.4 Examples
 To compile the `climate` test case with `J5` (2°) as the coarsest grid resolution:
 <pre>
 <code>
@@ -341,10 +285,10 @@ The executable is `bin/climate`. One `make` builds everything, including the Sim
 - preprocessor macros are in upper case (`PHYSICS`, `ZERO_POISON`, the logging macros of `src/physics/simple_physics/use_logging.h`) and no Fortran name may be spelled like one of them in upper case;
 - no two `make` variables, targets or files differ only by case.
 
-<a id="markdown-header-3-running"></a>
-## 3. Running  
-<a id="markdown-header-31-how-to-prepare-working-directory"></a>
-### 3.1 How to prepare working directory  
+<a id="markdown-header-2-running"></a>
+## 2. Running
+<a id="markdown-header-21-how-to-prepare-working-directory"></a>
+### 2.1 How to prepare working directory
 Initial steps (using test case climate as an example).  
 
 1. cd to the working directory (`mkdir` if necessary), where working directory is where the code will be run.
@@ -380,13 +324,13 @@ If running with bathymetry data (e.g. incompressible tsunami test case) you need
 See [Section 5.2](#markdown-header-52-ncar-topography) for instruction on how to use NCAR global topography data.
 5. Ensure that `gtar` is installed (required for file tar-ing and compression).
 
-<a id="markdown-header-32-checkpointing-and-restarting"></a>
-### 3.2 Checkpointing and restarting  
+<a id="markdown-header-22-checkpointing-and-restarting"></a>
+### 2.2 Checkpointing and restarting
 The code checkpoints the data at an interval defined by the test case.  The checkpoint module serializes each domain and writes one compressed archive. Rank zero streams the payloads into a temporary file. Before publication, the ranks compare the decompressed archive against the in-memory directory and every payload byte. The verified archive is renamed into place.
 
 This build writes checkpoint version 6 and reads versions 1 and 6. Any other version stops the restart with `read_checkpoint_directory: checkpoint version N is not supported: this build reads versions 1 and 6`; version 5 stops it with a message saying that version 5 is no longer read. Versions 2 to 5 were written only by development builds of December 2026 (version 5 by those up to main 38a9ffcf4, which still read it); earlier executables stop with `unsupported version` when given a version 6 checkpoint. When both compressed and uncompressed files exist, the compressed archive is authoritative.
 
-**Version 6.** Each Domain's record holds, with the model clock, the vertical remap counter. A checkpoint holds the end-of-step state, the grid the adapt just set, with nothing pending ([Section 7.13](#markdown-header-713-split-steps)). The record also holds the values of the coarsest computed level (`MIN_LEVEL`), which lies above the root: the restart starts the inverse wavelet transform from them. In a computational-root layout (`ROOT_LEVEL = MIN_LEVEL`, [Section 2.3](#markdown-header-23-domains-and-tasks)) `MIN_LEVEL` is the root itself: its values are the record's coarsest-scale solution, nothing is added, and the restart starts the inverse transform at `MIN_LEVEL`. A run that saves, or restarts from its own checkpoint, therefore continues exactly as one that does not. Each run writes checkpoint 0 after its initial adaptation and restarts from it, and a save during a run is followed by such a restart. The restart checks that the Domains' clocks, step and output counters and remap counters agree. The size of the step taken (`dt_taken` in `main_mod`, which `print_log` reports) is not saved: a restart during a run leaves it unchanged, and a new process takes a step before it logs. A fresh Simple Physics restart uses the surface and soil temperatures restored from the checkpoint.
+**Version 6.** Each Domain's record holds, with the model clock, the vertical remap counter. A checkpoint holds the end-of-step state, the grid the adapt just set, with nothing pending ([Section 7.13](#markdown-header-713-split-steps)). The record also holds the values of the coarsest computed level (`MIN_LEVEL`), which lies above the root: the restart starts the inverse wavelet transform from them. In a computational-root layout (`ROOT_LEVEL = MIN_LEVEL`, [Section 1.3](#markdown-header-13-coarsest-grid)) `MIN_LEVEL` is the root itself: its values are the record's coarsest-scale solution, nothing is added, and the restart starts the inverse transform at `MIN_LEVEL`. A run that saves, or restarts from its own checkpoint, therefore continues exactly as one that does not. Each run writes checkpoint 0 after its initial adaptation and restarts from it, and a save during a run is followed by such a restart. The restart checks that the Domains' clocks, step and output counters and remap counters agree. The size of the step taken (`dt_taken` in `main_mod`, which `print_log` reports) is not saved: a restart during a run leaves it unchanged, and a new process takes a step before it logs. A fresh Simple Physics restart uses the surface and soil temperatures restored from the checkpoint.
 
 **Version 5** (December 2026 builds up to main 38a9ffcf4). Version 6 plus, after the remap counter, a flag for pending split steps and remap (`remap_pending`) and the size of the step taken before the save. Builds of the earlier step order (D, A, P, R) saved after the adapt, before the step's split steps and remap (`remap_pending` = 1), and the restart ran them; builds of the order P, D, R, A wrote it 0. Version 5 is no longer read: resume such a checkpoint with a build that reads it.
 
@@ -406,10 +350,10 @@ Note that patches that do not include significant cells (i.e. cells in the activ
 
 Even though non-significant patches are deleted, the adaptive grid always ensures the at least the 4 nearest neighbours of significant cells (i.e. cells outside the adjacent zone) are included in each direction. This allows computation of operators that require at most 5 nearest  neighbours. Any such neighbours that are not significant have the mask value `ZERO`. The inverse wavelet transform onto the adaptive grid ensures these `ZERO` cells have correct data (by interpolation). The trend is computed on the `ADJZONE` mask plus the nearest two neighbouring nodes edges and the support of the flux restriction (all labelled `TRSK`, [Section 7.10](#markdown-header-710-calculations-on-adapted-grid)), but only cells in the `ADJZONE` are used for grid adaptation.
 
-Data is written for post processing in VTK XML format, one file per export ([Section 4.1](#markdown-header-41-viewing-spherical-data-with-paraview)), by the routine `io_vtk_mod/write_and_export` at an interval defined by the test case. Only significant cells are saved (i.e. cells in the active zone plus adjacent zone). These files can be analyzed using the python routines described in [VTK data analysis](#markdown-header-9-VTK-data-analysis) and visualized using `paraview`.
+Data is written for post processing in VTK XML format, one file per export ([Section 3.1](#markdown-header-31-viewing-spherical-data-with-paraview)), by the routine `io_vtk_mod/write_and_export` at an interval defined by the test case. Only significant cells are saved (i.e. cells in the active zone plus adjacent zone). These files can be analyzed using the python routines described in [VTK data analysis](#markdown-header-9-vtk-data-analysis) and visualized using `paraview`.
 
-<a id="markdown-header-33-Running-a-test-case"></a>
-### 3.3 Running a test case
+<a id="markdown-header-23-running-a-test-case"></a>
+### 2.3 Running a test case
 1. To run test case climate with input file `test_case.in` on a local machine with shared memory 160 cores
 <pre>
 <code>
@@ -432,10 +376,10 @@ srun ./climate test_case.in
 </pre>
 Submit using `sbatch up_job.sh` (where `up_job.sh` is the name of the slurm script file)   
 
-<a id="markdown-header-4-post-processing"></a>
-## 4. Post-processing  
-<a id="markdown-header-41-viewing-spherical-data-with-paraview"></a>
-### 4.1 Viewing spherical data with paraview  
+<a id="markdown-header-3-post-processing"></a>
+## 3. Post-processing
+<a id="markdown-header-31-viewing-spherical-data-with-paraview"></a>
+### 3.1 Viewing spherical data with paraview
 WAVETRISK saves prognostic variables and some diagnostic variables of every vertical layer on a single adaptive grid of triangular cells, in one VTK XML file per export: `run_tttt_tri.vtp` (`vtkPolyData`; `tttt` is the export number). With `vtk_grid = "hex"` the file is `run_tttt_hex.vtu` (`vtkUnstructuredGrid` of hexagons, see [Section 8](#markdown-header-8-paraview-visualization)).
 
 The grid is the same in every layer, so the file holds it once: the points (vertices on the sphere, `(x,y,z)` coordinates) and the triangles. The cell arrays are:
@@ -465,13 +409,13 @@ In python, `post/paraview/wt_vtk.py` reads an export and returns any layer as a 
 `wt_vtk.py` also reads exports of earlier versions (one legacy `run_tri_kkk_tttt.vtk` file per layer, archived in `run_tri_tttt.vtk.tgz`), and `post/paraview/wt_vtk_expand.py run t [--layers 1,60]` writes layers of an export as such separate legacy `.vtk` files, for tools that need one file per layer.
 
 See [Section 8](#markdown-header-8-paraview-visualization) for tips for visualizing data and making movies using [paraview.org](https://paraview.org).
-<a id="markdown-header-42-data-analysis-of-vtk-files-using-python-scripts"></a>
-### 4.2 Data analysis of vtk files using python scripts 
+<a id="markdown-header-32-data-analysis-of-vtk-files-using-python-scripts"></a>
+### 3.2 Data analysis of vtk files using python scripts
 In addition to visualization of the spherical data, vtk files are used for data analysis, either using the built-in paraview filters, or by using python code. Some python codes are included in `~/post/paraview`:  
 <pre>
 <code>
     wt_vtk.py       : Reads an export (run_tttt_tri.vtp, or the per-layer archives of earlier versions): layers with
-                      the plain field names, or numpy arrays of chosen fields (Section 4.1).
+                      the plain field names, or numpy arrays of chosen fields (Section 3.1).
 
     wt_vtk_expand.py: Writes layers of an export as separate legacy .vtk files (run_tri_zzz_tttt.vtk).
 
@@ -563,8 +507,8 @@ More information about the python codes, including input variables and output, i
 
 The `matlab` script `post/matlab/plot_vertical_profile.m` plots vertical profiles of diagnostic variables averaged over the sphere using the `.csv` file generated by `lonlat_to_3D.py`.
 
-<a id="markdown-header-43-spherical-harmonics-global-and-local-spectral-analysis"></a>
-### 4.3 Spherical harmonics global and local spectral analysis 
+<a id="markdown-header-33-spherical-harmonics-global-and-local-spectral-analysis"></a>
+### 3.3 Spherical harmonics global and local spectral analysis
 The test case spherical_harmonics provides tools for computing spherical harmonics energy spectra. The energy spectra may be computed over the entire sphere, or over a local spherical cap region.  This test case uses the `SHTOOLS` package, which is available at [shtools.github.io/SHTOOLS/index.html](https://shtools.github.io/SHTOOLS/index.html).  The algorithms used in `SHTOOLS` are described in:
 
 * Wieczorek, M. A. and F. J. Simons 2007 Minimum-variance multitaper spectral estimation on the sphere, *J Fourier Anal Appl*, **13**, [doi.org/10.1007/s00041-006-6904-1](http:/doi.org/10.1007/s00041-006-6904-1), 665-692.
@@ -575,12 +519,54 @@ The test case spherical_harmonics provides tools for computing spherical harmoni
 
 An example matlab m-file `spherical_harmonic_analysis.m` is also provided for visualizing the spectra produced by this test case.
  
+
+<a id="markdown-header-4-test-cases"></a>
+## 4. Test cases
+Test cases are defined in separate subdirectories of `test/` (e.g. `test/climate`).  Each test case consists of three files:
+1. The main program (e.g. `climate.f90, drake.f90`). This file specifies parameters and sub-models that are likely to be fixed for the given test case.  It also includes the time stepping loop, initializations and specifies output.
+2. A file setting various case-specific properties: `test_case_module.f90` (sets initial conditions, defines the vertical grid, defines and reads/prints parameters for this test case).
+3. An example input parameter file: file `test_case.in`. This file is test-case specific and defines parameters that are likely to be modified for different runs.
+New test cases can be defined by including a new sub-directory in `~/wavetrisk_hydrostatic/test` and adding the three files above.
+
+The maintained test cases are `climate`, `drake`, `make_NCAR_topo` and `spherical_harmonics`. `drake` is the standard model for an ocean (incompressible, `compressible = .false.`) case and `climate` the standard model for an atmosphere (compressible, `compressible = .true.`) case: a new case should start from a copy of the one of its kind, whose settings are those validated in production. The other test cases are archived and no longer maintained ([Section 4.5](#markdown-header-45-archived-test-cases)).
+<a id="markdown-header-41-climate"></a>
+### 4.1 climate
+The standard atmosphere (compressible) test case, and the template for a new atmosphere case. Climate simulation for global atmosphere using Held and Suarez (1994) or Simple Physics (Hourdin 1993) subgrid scale model. Can also use multiscale NCAR topography. See [Section 5](#markdown-header-5-atmosphere-model-specifics)  for details of the sub-models. 
+
+With dynamic thresholds (`default_thresholds = .false.`) each variable's threshold in layer k is `tol` times its L2 norm in that layer, and in `climate` only the velocity refines the grid. A run starts from rest, so the velocity norms start at zero and `tol` times them would refine nearly the whole grid until the circulation develops. `set_thresholds_case` therefore holds each layer's velocity threshold to at least `tol` times `u_floor` (set in `climate.f90`, default 1 m/s): threshold(u,k) = `tol` · max(‖u<sub>k</sub>‖, `u_floor`), with ‖u<sub>k</sub>‖ the layer's area-weighted root-mean-square velocity (each node's from its own active edges only, mask ≥ `ADJZONE`). The floor acts only while a layer's root-mean-square velocity is below `u_floor`, during the first tenth of a day or so of a start from rest; a developed circulation has at least about 2 m/s in every layer, and its thresholds are then `tol` times the norm exactly. With the floor the initial grid follows the mass and potential-temperature thresholds rather than refining to `max_level`. `u_floor = 0` switches the floor off. The mass and potential-temperature thresholds need no floor: their norms are those of the full fields, never small.
+
+With default thresholds (`default_thresholds = .true.`) the thresholds are fixed scales of each layer, set once in `initialize_thresholds_case`: `tol` times the layer's reference mass ρΔz (from the vertical grid at the standard sea-level pressure) for the mass, `tol` times ρΔz θ<sub>0</sub>(p) for the potential temperature, and `tol` times `u_0` for the velocity. θ<sub>0</sub>(p) is the initial potential temperature at the equator, the Held-Suarez equilibrium profile (a constant temperature with `topo_test`), because every physics type starts from that state; the thresholds then measure the departures from the state the run starts in.
+<a id="markdown-header-42-drake"></a>
+### 4.2 drake
+The standard ocean (incompressible) test case, and the template for a new ocean case. Simplified Drake passage test case on a small planet (inspired by [Ferreira, Marshall and Rose (2011)](https://doi.org/10.1175/2010JCLI3580.1). Used to investigate western boundary current generated turbulence ([Kevlahan and Poulin 2022](http:doi.org/10.1175/JPO-D-21-0318.1)). 
+
+The standard configuration is J6-J8 with 60 vertical layers. The input file `test/drake/test_case.in` sets `max_level = 8` and `zlevels = 60`. The coarsest grid is a compile option ([Section 1.3](#markdown-header-13-coarsest-grid)); the standard one is `param_J6`, with 640 Domains, for up to 640 tasks:
+
+    make TEST_CASE=drake PARAM=param_J6
+
+With dynamic thresholds (`default_thresholds = .false.`) each variable's threshold in layer k is `tol` times its L2 norm in that layer. Below the pycnocline the buoyancy is zero (or nearly so), and the norm of the potential temperature Θ is then round-off, so `tol` times it would refine the grid on round-off. `set_thresholds_case` therefore holds each layer's Θ threshold, per unit of mass, to at least `theta_floor` = 10<sup>-3</sup> times the column's largest: threshold(Θ,k) ≥ `theta_floor` · max<sub>j</sub>(threshold(Θ,j)/‖μ<sub>j</sub>‖) · ‖μ<sub>k</sub>‖. Only nearly unstratified layers reach the floor (in production `drake`, layers 1 and 2: any value between about 10<sup>-6</sup> and 0.09 floors the same layers), so the grid follows the velocity and the stratified layers. The mass thresholds need no floor, and the velocity's threshold is zero only at a start from rest, where the first step's grid is refined on purpose. With one layer there is no buoyancy: Θ is zero in every layer and its thresholds are the default ones (`threshold_def`), so the grid adapts to the mass and the velocity.
+<a id="markdown-header-43-make-ncar-topo"></a>
+### 4.3 make NCAR topo
+Computes and saves NCAR topography data (see [Section 5.2](#markdown-header-52-ncar-topography)). 
+<a id="markdown-header-44-spherical-harmonics"></a>
+### 4.4 spherical harmonics
+Uses SHTOOLS package to compute global and local spherical harmonics power spectra from checkpoint data interpolated to a uniform grid and projected to a uniform latitude longitude grid ([Wieczorek  and F. J. Simons 2007](http:/doi.org/10.1007/s00041-006-6904-1)). 
+<a id="markdown-header-45-archived-test-cases"></a>
+### 4.5 Archived test cases
+The test cases in `test/archive` are kept for reference only: they are not maintained or validated with the current version. The `Makefile` still builds them (for example `make TEST_CASE=jet PARAM=param_J5`), taking the sources from `test/archive/<TEST_CASE>`.
+- `DCMIP2008c5`: DCMIP 2008 test case 5, mountain-induced Rossby wave.
+- `DCMIP2012c4`: DCMIP 2012 test case 4, baroclinic instability (Jablonowski and Williamson 2006, QJR Meteorol Soc 132, 2943–2975).
+- `jet`: baroclinic jet on the beta plane configuration of Soufflet et al (Ocean Modelling 98, 36-50, 2016), used in [Kevlahan and Lemarié (2022)](http:doi.org/10.5194/gmd-15-6521-2022).
+- `seamount`: pressure gradient error over an isolated Gaussian seamount (Beckmann and Haidvogel 1993), used in [Kevlahan and Lemarié (2022)](http:doi.org/10.5194/gmd-15-6521-2022).
+- `tke1d`: one-dimensional tests of the TKE closure: Kato and Phillips (1969) wind-driven boundary layer thickening and Willis and Deardorff (1974) free convection.
+- `upwelling`: wind-driven upwelling and downwelling in a periodic zonal channel (an extension to the sphere of a ROMS and CROCO test case), used in [Kevlahan and Lemarié (2022)](http:doi.org/10.5194/gmd-15-6521-2022).
+
 <a id="markdown-header-5-atmosphere-model-specifics"></a>
 ## 5. Atmosphere model specifics
 The default time integrator is `RK4` and the default safety factor is `cfl_safety = 0.9`. If `adapt_dt = .true.` the time step is the smallest over the grid allowed by the rule `dt_rule` with the local acoustic wave speed ([Section 7.14](#markdown-header-714-time-step)); `climate` uses `"gershgorin"`.
 <a id="markdown-header-51-physics-models-for-the-atmosphere"></a>
 ### 5.1 Physics models for the atmosphere
-Physics submodels for the atmosphere (e.g. turbulent vertical diffusion of temperature and momentum, seasons, orbit, radiation, convection ) are defined in the directory `~/wavetrisk_hydrostatic/src/physics`.  The atmosphere physics model is turned by including the following line in the test case (see [Section 1.1](#markdown-header-11-climate)):
+Physics submodels for the atmosphere (e.g. turbulent vertical diffusion of temperature and momentum, seasons, orbit, radiation, convection ) are defined in the directory `~/wavetrisk_hydrostatic/src/physics`.  The atmosphere physics model is turned by including the following line in the test case (see [Section 4.1](#markdown-header-41-climate)):
 <pre>
 <code>
     physics_model = .true.
@@ -627,7 +613,7 @@ More physics models could be added to the physics module directory. When using t
 </pre> 
 This flag is automatically set for the `climate` test case.
 <a id="markdown-header-52-ncar-topography"></a>
-### 5.2 NCAR topography  
+### 5.2 NCAR topography
 Generates smoothed multiscale topography data for WAVETRISK from NCAR topography NetCDF files using `cube_to_target` program that remaps topography data from cubed-sphere grid to target grid (non-adaptive WAVETRISK grid at max_level) grid using rigorous remapping ([Lauritzen, Nair and Ullrich 2015](http:/doi.org/10.5194/gmd-8-3975-2015)).  
 
 The modules `netcdf` and `netcdf-fortran` must be loaded.
@@ -723,7 +709,7 @@ A test case using the SSO  must initialize and update at each time step the four
     sso_param(S_SIGMA)%data(d)%elts
 </code>
 </pre>
-by calling the subroutine `cal_sso_param` included in the `sso_mod` module. This is done in the routines `/test_case_module/apply_initial_conditions_case` and `/test_case_module/update_case` of the test case (see [Section 1.1](#markdown-header-11-climate) for an example), for the new patches after each adaptation.
+by calling the subroutine `cal_sso_param` included in the `sso_mod` module. This is done in the routines `/test_case_module/apply_initial_conditions_case` and `/test_case_module/update_case` of the test case (see [Section 4.1](#markdown-header-41-climate) for an example), for the new patches after each adaptation.
 
 `cal_sso_param` gathers the nodes of the file at `topo_max_level` (four values each: height, its two gradients and the surface pressure) that lie within a disk of the cell's radius around the node, and computes from them the subgrid statistics of Lott and Miller (1997): mu, the standard deviation of the subgrid heights about the node's height; theta, gamma and sigma, the orientation, anisotropy and mean slope of the subgrid orography, from the covariances of the height gradients. The statistics are those of the finest data under the cell, so a coarse cell carries the orography that its own grid does not resolve. A disk with no node of the file would give 0/0 for all four, so `cal_sso_param` stops with a message naming `topo_file` when the disk of a node holds no topography node (a file made for another grid, Section 5.2).
 
@@ -731,7 +717,7 @@ The drag (`sso_drag`, the Japan Meteorological Agency 2019 form of Lott and Mill
 <a id="markdown-header-6-ocean-model-specifics"></a>
 ## 6. Ocean model specifics
 <a id="markdown-header-61-barotropic-baroclinic-mode-splitting"></a>
-### 6.1 Barotropic-baroclinic mode splitting 
+### 6.1 Barotropic-baroclinic mode splitting
 Incompressible (i.e. ocean) simulations can be run with 2D barotropic - 3D baroclinic mode splitting to avoid the stability constraint of the fast external mode with speed c = sqrt(g H). Setting <code>mode_split = .true.</code> (the default) chooses mode splitting, which integrates the barotropic component implicitly in time on the slow geostrophic time scale. The computation is stable with CFL_barotropic = sqrt(g H) dt/dx < = 30, and often at larger values. With `mode_split` the time step follows the first baroclinic mode and advection (`dt_rule = "baroclinic"`, Section 7.14). The method is similar to the "implicit free surface" option in MITgcm. Mode splitting applies only to incompressible equations: with <code>compressible = .true.</code>, `mode_split` is ignored.  
 
 The splitting uses a semi-implicit theta-method for the barotropic mode, with parameters theta1 (for the external pressure gradient) and theta2 for the barotropic flow divergence.  Theta1 = theta2 = 1 gives a backwards Euler (fully implicit scheme), and theta1 > 0.5, theta2 > 0.5 to avoid the free surface standing wave instability.  The defaults are the NEMO values theta1 = theta2 = 0.55, which ensure stability while avoiding over-damping.
@@ -745,7 +731,7 @@ The associated elliptic equation is solved using a simple multigrid scheme on th
 The parameter `level_fill` can be set `> min_level` to make active all `levels <= level_fill`. This sometimes improves the efficiency of the multigrid solver by reducing the size of of the coarsest grid where the elliptic equation is solved exactly.
  
 <a id="markdown-header-62-vertical-turbulent-diffusion-model-and-surface-fluxes"></a>
-### 6.2 Vertical turbulent diffusion model and surface fluxes    
+### 6.2 Vertical turbulent diffusion model and surface fluxes
 **Options.** <code>vert_diffuse = .true.</code> turns on the vertical diffusion of buoyancy and the vertical viscosity of the velocity, with the surface and bottom fluxes (module `vert_diffusion_mod`). <code>tke_closure = .true.</code> computes the eddy viscosity K<sub>v</sub> and the eddy diffusivity K<sub>t</sub> from a turbulent kinetic energy (TKE) equation, as NEMO does (`zdftke`; [NEMO book 2015](http:epic.awi.de/id/eprint/39698/1/NEMO_book_v6039.pdf)). With <code>tke_closure = .false.</code> (the default) they are analytic functions of depth: K = K<sub>min</sub> + K<sub>max</sub> exp(−20 (z − η)/`z_mixed`), with `z_mixed` = −200 m (`Kt_analytic`, `Kv_analytic`). <code>enhance_diff = .true.</code> adds enhanced diffusion in unstable columns, and a nonzero `Q_sr` (W/m<sup>2</sup>) adds solar heating. The constants of the closure (`C_k`, `C_eps`, `C_e`, `C_srf`, `Kv_min`, `Kt_min`, `Kv_max`, `Kt_max`, `Kt_enh`, ...) are variables of `vert_diffusion_mod` that a test case may set; most defaults are NEMO's values.
 
 **Time integration.** Vertical diffusion is a split step ([Section 7.13](#markdown-header-713-split-steps)). Once per step, each column is advanced by backward Euler: one tridiagonal solve per column (LAPACK `dgtsv`) for the TKE, then for buoyancy and for the velocity of each edge. The surface and bottom fluxes enter as flux (Neumann) conditions of these solves. The implicit scheme is stable for any K<sub>v</sub>Δt/Δz<sup>2</sup>, which thin surface layers make large; NEMO, MOM6 and ROMS also treat vertical mixing implicitly.
@@ -779,7 +765,7 @@ with Dirichlet values e = max(C<sub>srf</sub>|τ|/ρ<sub>0</sub>, `e_min_srf`) a
 **Solar radiation.** With `Q_sr` ≠ 0 the irradiance at depth z is NEMO's two-band profile I(z) = Q<sub>sr</sub>(R e<sup>−z/ξ<sub>1</sub></sup> + (1 − R) e<sup>−z/ξ<sub>2</sub></sup>), with R = 0.58, ξ<sub>1</sub> = 0.35 m and ξ<sub>2</sub> = 23 m. Each layer absorbs the radiation that enters its top less what leaves its base, and the bottom layer absorbs all that reaches it, so a column absorbs Q<sub>sr</sub> exactly, as in NEMO (`traqsr`) and ROMS. The heating enters the buoyancy as α Q/(ρ<sub>0</sub>c<sub>p</sub>). The buoyancy fluxes at the surface and the bottom are given by the test case (`top_buoy_flux`, `bottom_buoy_flux`).
 
 <a id="markdown-header-63-penalization-of-solid-boundaries"></a>
-### 6.3 Penalization of solid boundaries  
+### 6.3 Penalization of solid boundaries
 In ocean test cases solid lateral boundaries are modelled using Brinkman volume penalization (see [doi.org/10.5194/gmd-8-3891-2015](http:doi.org/10.5194/gmd-8-3891-2015)).  The permeability parameter eta is set equal to dt (Rasmussen, Cottet & Walther J Comput Phys 230, 2011) and the porosity parameter alpha is set by the user (default value alpha = 0.01). The penalization term is added to the velocity source term in physics_velo_source_case for the test case.
 
 <a id="markdown-header-7-model-details"></a>
@@ -802,13 +788,13 @@ The variables are stored in a `Type(Float_Array)` variable `sol` (see below), wi
 </code>
 </pre> 
 <a id="markdown-header-72-parameters"></a>
-### 7.2 Parameters  
+### 7.2 Parameters
 The full list of parameters is given in <code>shared.f90</code>, together with their default values.
 <a id="markdown-header-73-horizontal-coordinates"></a>
 ### 7.3 Horizontal coordinates
 Cartesian `(x,y,z)` coordinates are used with spherical geometry for lengths and areas on the sphere.  Since the equations are written in vector invariant form, there are no explicit metric terms.   
 <a id="markdown-header-74-vertical-coordinates"></a>
-### 7.4 Vertical coordinates 
+### 7.4 Vertical coordinates
 The zero level of the vertical coordinate is at mean sea level and vertical layers are indexed starting at the lowest level in both the atmosphere and ocean models.  The coordinate of the local topography is given by <code>dom%topo%elts(id_i)</code> (or by the test case function surf_geopot in the case of analytical topography), which is positive for orography and negative for bathymetry.  For incompressible (i.e. ocean) simulations the mean depth is defined to be negative, <code>H0 = dom%topo%elts(id_i) < 0</code>, and positive perturbations to the free surface are positive.  The local total depth is <code> H = sum_zlev ( sol(S_MASS,zlev)%data(d)%elts(id_i) ) / ref_density</code> and the free surface perturbation is therefore H + H0.
 
 The vertical coordinates are Lagrangian (i.e. they move as material surfaces) with periodic conservative remapping onto a target (e.g. initial grid).
@@ -826,7 +812,7 @@ The method is third-order accurate where the profile is smooth, creates no new e
 
 The older routines of Shchepetkin remain selectable (`remap_type` = `0`, `1`, `2PPM`, `2S`, `2W`, `4`).
 <a id="markdown-header-75-horizontal-grid-structure"></a>
-### 7.5 Horizontal grid structure  
+### 7.5 Horizontal grid structure
 The icosahedron is divided into a network of ten regular lozenge grids (with the exception of the two `POLE`). Each lozenge is then divided into <code>N_SUB_DOM = 2<sup>2 DOMAIN_LEVEL</sup> </code> regular sub-domains with the number of subdomains on each processor given by `n_domain(rank+1)`. The lozenges are in turn composed of patches of sub-lozenges, each composed of two triangular (primal) cells.  The lozenge cells each include one hexagon centre `NODE` (for scalars), three `EDGES` (for velocities/fluxes) and 
 two triangle centre `NODE`s (for circulation). (See Sections [7.7](#markdown-header-77-grid-elements) and [7.8](#markdown-header-78-indexing-of-grid-elements-and-neighbours).)
 
@@ -846,13 +832,13 @@ The data structure on each domain `d` is selected as `grid(d)` or `dom=grid(d)`,
 </code>
 </pre>
 
-The domains are the basic unit of parallelization, and domains are distributed over cores for load balancing. See [Section 2.3](#markdown-header-23-coarsest-grid) for details of how the mpi parallelization uses the domain and patch hybrid data structure. 
+The domains are the basic unit of parallelization, and domains are distributed over cores for load balancing. See [Section 1.3](#markdown-header-13-coarsest-grid) for details of how the mpi parallelization uses the domain and patch hybrid data structure. 
 
 If <code>optimize_grid = NO_OPTIM</code> the coarsest grid is just the grid produced by bisecting the icosahedron the `MIN_LEVEL` times. The size of patches is PATCH_LEVEL (e.g. if <code>PATCH_LEVEL = 2</code> then the patches are `4x4`).  The larger <code>PATCH_LEVEL</code> is the fewer levels of tree structure must be 
 traversed before reaching a uniform grid (which will in general contain inactive nodes).  Each computation patch element is made up of one node for scalars and three edges for vectors
 <code>U, V, W</code> (see also [Section 7.7](#markdown-header-77-grid-elements)).
 <a id="markdown-header-76-basic-grid-data-types"></a>
-### 7.6 Basic grid data types 
+### 7.6 Basic grid data types
 <code>Type(Coord_Array)</code> has components <code>elts(:)%length</code> (where <code>elts</code> is <code>Type(Coord)</code> array of <code>x%y%z</code> coordinates on the sphere for each grid element and length is an integer giving the size of `elts`).
 
 <code>Type(Float_Array)</code> has components <code>elts(:)%length</code> (where <code>elts</code> is a real array of variable values on each grid element on each sub-domain and and length is an integer giving the size of elts). It is used for physical variables such as <code>coriolis, divu, vort</code> etc.
@@ -869,7 +855,7 @@ traversed before reaching a uniform grid (which will in general contain inactive
 
 Various other dynamical data types and subroutines for allocating them are defined in <code>dyn_array.f90</code>.   
 <a id="markdown-header-77-grid-elements"></a>
-### 7.7 Grid elements    
+### 7.7 Grid elements
 The fundamental data structure element is a lozenge composed of 1 hexagon centre node `H` (stores scalars), 3  edges `RT, DG, UP` (store velocities and fluxes) and 2 triangular nodes `UPLT, LORT` (store circulations):
 <pre>
 <code>
@@ -913,7 +899,7 @@ Note that within a patch similar notation is used for shifts in the regular grid
 </code>
 </pre>
 <a id="markdown-header-78-indexing-of-grid-elements-and-neighbours"></a>
-### 7.8 Indexing of grid elements and neighbours  
+### 7.8 Indexing of grid elements and neighbours
 Quantities (e.g. mass, velocities) are all stored in a single array, whose elements are organized in patches.  Each patch has regular array coordinates <code>(i,j)</code>.
 
 Patch offset array <code>offs(N_BDRY+1)</code> contains the starting index in the single array for the current patch as <code>offs(0)</code>. The starting indices for neighbouring patches are given by <code>offs(NORTH)</code> etc.
@@ -977,7 +963,7 @@ applies the subroutine `routine` to a single scale `l`, while the subroutine
 </pre>
 applies a subroutine `routine` which involves the coarser scale `l` and the finer scale `l-1`.  
 <a id="markdown-header-79-domain-boundary-cells"></a>
-### 7.9 Domain boundary cells 
+### 7.9 Domain boundary cells
 To support domain-based parallelization, each domain is extended by `BDRY_THICKNESS` rows and columns of cells associated to the 8 neighbouring domains ("halos" or "ghost cells").
 
 A routine is applied to nodes (scalars) using commands like:
@@ -1071,7 +1057,7 @@ At a level below `level_end`, the trend is obtained by restriction where restric
 A node whose `comp_SW` writes across a south or west Domain boundary is never skipped. The results are identical to computing every node. In the ZERO-node poison build the skipped outputs are written as NaN instead, so a reader would show.
 <a id="markdown-header-711-diagnostic-variables"></a>
 ### 7.11 Diagnostic variables
-Diagnostic variables are derived from the prognostic variables defined in [Section 7.1](#markdown-header-71-prognostic-variables). Diagnostic variables (or quantities) include temperature, zonal velocity, meridional velocity, `OMEGA` (vertical velocity `D_t P = OMEGA [Pa/s]`), vorticity, eddy kinetic energy, eddy momentum flux. Many of these diagnostics are computed in provided routines (e.g. in the data saving routines `write_tri`, or dedicated routines such as `omega_velocity`). In the VTK files, `OMEGA` of layer k (compressible runs) is B<sub>k</sub> **u**<sub>k</sub>·∇p<sub>s</sub> − g Σ<sub>j above k</sub> ∇·(μ<sub>j</sub>**u**<sub>j</sub>), the sum taken as the mean of its values at the layer's two interfaces; **u**·∇p<sub>s</sub> is computed as ∇·(p<sub>s,e</sub>**u**) − p<sub>s</sub>∇·**u**, with p<sub>s,e</sub> the mean of the two nodes of each edge, so both terms are flux divergences restricted from finer levels. In incompressible runs `Velocity_Vertical` is w<sub>k</sub> = dz<sub>k</sub>/dt + **u**<sub>k</sub>·∇z<sub>k</sub> [m/s] at the layer's mid height z<sub>k</sub>: the layers are material between remaps, so dz<sub>k</sub>/dt = −Σ<sub>j below k</sub> ∇·(μ<sub>j</sub>**u**<sub>j</sub>)/ρ<sub>j</sub> (mean of the layer's two interfaces, ρ the porous density), which includes the free-surface tendency; **u**·∇z is the hexagon mean (1/2A) Σ (z<sub>head</sub> − z<sub>tail</sub>) u<sub>e</sub> l<sub>e</sub>, l<sub>e</sub> the dual edge length. `Eta` (incompressible) is the free-surface height η [m] above mean sea level: with `mode_split` the barotropic variable φη divided by the porosity φ, otherwise the total thickness of the layers plus the topography. Routines for test case specific diagnostic variables are usually provided in the file `test_case_module.f90` for that test case. You can also compute diagnostic quantities from vtk files during post-processing in paraview, python, or matlab (see [Section 4](#markdown-header-4-post-processing)).
+Diagnostic variables are derived from the prognostic variables defined in [Section 7.1](#markdown-header-71-prognostic-variables). Diagnostic variables (or quantities) include temperature, zonal velocity, meridional velocity, `OMEGA` (vertical velocity `D_t P = OMEGA [Pa/s]`), vorticity, eddy kinetic energy, eddy momentum flux. Many of these diagnostics are computed in provided routines (e.g. in the data saving routines `write_tri`, or dedicated routines such as `omega_velocity`). In the VTK files, `OMEGA` of layer k (compressible runs) is B<sub>k</sub> **u**<sub>k</sub>·∇p<sub>s</sub> − g Σ<sub>j above k</sub> ∇·(μ<sub>j</sub>**u**<sub>j</sub>), the sum taken as the mean of its values at the layer's two interfaces; **u**·∇p<sub>s</sub> is computed as ∇·(p<sub>s,e</sub>**u**) − p<sub>s</sub>∇·**u**, with p<sub>s,e</sub> the mean of the two nodes of each edge, so both terms are flux divergences restricted from finer levels. In incompressible runs `Velocity_Vertical` is w<sub>k</sub> = dz<sub>k</sub>/dt + **u**<sub>k</sub>·∇z<sub>k</sub> [m/s] at the layer's mid height z<sub>k</sub>: the layers are material between remaps, so dz<sub>k</sub>/dt = −Σ<sub>j below k</sub> ∇·(μ<sub>j</sub>**u**<sub>j</sub>)/ρ<sub>j</sub> (mean of the layer's two interfaces, ρ the porous density), which includes the free-surface tendency; **u**·∇z is the hexagon mean (1/2A) Σ (z<sub>head</sub> − z<sub>tail</sub>) u<sub>e</sub> l<sub>e</sub>, l<sub>e</sub> the dual edge length. `Eta` (incompressible) is the free-surface height η [m] above mean sea level: with `mode_split` the barotropic variable φη divided by the porosity φ, otherwise the total thickness of the layers plus the topography. Routines for test case specific diagnostic variables are usually provided in the file `test_case_module.f90` for that test case. You can also compute diagnostic quantities from vtk files during post-processing in paraview, python, or matlab (see [Section 3](#markdown-header-3-post-processing)).
 
 For computing quantities integrated over the entire adapted grid, you should use `integrate_tri` (`fun, zlev`), which integrates the function defined by the routine fun over the entire adaptive triangular grid at vertical level `zlev`. `integrate_tri3` (`fun1, fun2, fun3, zlo, zhi, vals`) integrates three functions on all layers `zlo` to `zhi` in one pass, with the same result as calling `integrate_tri` for each; the functions must depend only on the node value (as for the L2 norms used to set the adaptive thresholds).  The routine integrate_hex (`fun, zlev, level`) integrates fun on the grid defined at scale level and vertical level `zlev`.  Note that the triangular cells are not overlapping, but the hexagonal cells overlap between levels.  To compute over a portion of the grid, modify fun by including the appropriate mask.
 <a id="markdown-header-712-horizontal-diffusion"></a>
@@ -1232,7 +1218,7 @@ Simple Physics places the sun at `time`, the time of the state it receives.
 
 The TKE closure's `tke` is restricted and transformed like `sol`. Its inverse transform waits for the next reader of `tke` or the next adapt, whichever comes first (`tke_inv_pending`); both rebuild `tke` from the same coarse values and wavelets.
 
-**Saves.** A checkpoint holds the end-of-step state, the grid the adapt just set, and nothing pending: version 6 ([Section 3.2](#markdown-header-32-checkpointing-and-restarting)).
+**Saves.** A checkpoint holds the end-of-step state, the grid the adapt just set, and nothing pending: version 6 ([Section 2.2](#markdown-header-22-checkpointing-and-restarting)).
 
 **The free surface.** With `mode_split` the free surface and the layer correction of `free_surface_update` are computed at each level from that level's own values, and `WT_after_step` keeps the coarse ones. This conserves mass to round-off, because the coarse values stay authoritative. The increment form was tried here and drifted mass by about 3×10<sup>-8</sup> over 300 drake steps, so it is not used. The velocity update (`u_update`) takes the restricted free-surface gradient: `restrict_edge_field` replaces it at each kept parent edge by R<sub>u</sub> of the finer level's, as the Runge-Kutta stages do for the explicit gradient. A free surface consistent across levels needs a composite elliptic solve, planned as a separate change.
 
@@ -1288,7 +1274,7 @@ the edge rule's step is constant in time to 0.1-1 %.
 
 <a id="markdown-header-8-paraview-visualization"></a>
 ## 8. Paraview visualization
-WAVETRISK saves prognostic variables and some diagnostic variables of all vertical layers in one VTK XML file (https://vtk.org) per export ([Section 4.1](#markdown-header-41-viewing-spherical-data-with-paraview)) on initialization and at time intervals specified by `dt_write` (in days). The type of grid is specified by `vtk_grid` which takes the values `"tri"` (triangular grid, default) or `"hex"` (hexagonal grid).  The `tri` format saves a single adaptive grid of triangular cells from all active levels. The cells do not overlap and cover the sphere once. The `hex` format saves the hexagonal cells (pentagonal at the 12 pentagons) of all active nodes, once per node and level; each pole cell is written once per level, by the Domain that owns the pole, so a complete level l has 10·4<sup>l</sup> + 2 cells. Hexagons of different levels overlap: where a level is active, the coarser cells below it are in the file too. A sum over the whole `hex` file is therefore not a global integral, even if weighted by area; use the `tri` file, with cell areas as weights, for integrals and statistics. The field `Level` selects the hexagons of one level. The data of each layer can be viewed directly in `(x,y,z)` coordinates on paraview as a spherical shell, by colouring with that layer's array. 
+WAVETRISK saves prognostic variables and some diagnostic variables of all vertical layers in one VTK XML file (https://vtk.org) per export ([Section 3.1](#markdown-header-31-viewing-spherical-data-with-paraview)) on initialization and at time intervals specified by `dt_write` (in days). The type of grid is specified by `vtk_grid` which takes the values `"tri"` (triangular grid, default) or `"hex"` (hexagonal grid).  The `tri` format saves a single adaptive grid of triangular cells from all active levels. The cells do not overlap and cover the sphere once. The `hex` format saves the hexagonal cells (pentagonal at the 12 pentagons) of all active nodes, once per node and level; each pole cell is written once per level, by the Domain that owns the pole, so a complete level l has 10·4<sup>l</sup> + 2 cells. Hexagons of different levels overlap: where a level is active, the coarser cells below it are in the file too. A sum over the whole `hex` file is therefore not a global integral, even if weighted by area; use the `tri` file, with cell areas as weights, for integrals and statistics. The field `Level` selects the hexagons of one level. The data of each layer can be viewed directly in `(x,y,z)` coordinates on paraview as a spherical shell, by colouring with that layer's array. 
 <a id="markdown-header-81-selecting-objects-to-display"></a>
 ### 8.1 Selecting objects to display
 Load `vtk` data files. Click on the window and then in the pipeline browser: toggle `eye` icon to left of object to activate or de-activate its display in window. May need to open "Properties" window.
@@ -1481,8 +1467,8 @@ To load a saved state:
 </code>
 </pre>
 
-<a id="markdown-header-9-VTK-data-analysis"></a>
+<a id="markdown-header-9-vtk-data-analysis"></a>
 ## 9. VTK data analysis
-An extensive set of python codes are provided in `~/post/paraview` for performing various conversions (e.g., from `vtk` to `vti` or `vtp` format), for constructing a 3D data set from the layer data and performing statistical analysis using the `vtk` data files. For example, `xyz2lonlat.py` computes the longitude-latitude projection from the spherical data, while `xyz2lonlat_layers.py` is a parallel version to do the conversion for all layers. The scripts are listed in [Section 4.2](#markdown-header-42-data-analysis-of-vtk-files-using-python-scripts).
+An extensive set of python codes are provided in `~/post/paraview` for performing various conversions (e.g., from `vtk` to `vti` or `vtp` format), for constructing a 3D data set from the layer data and performing statistical analysis using the `vtk` data files. For example, `xyz2lonlat.py` computes the longitude-latitude projection from the spherical data, while `xyz2lonlat_layers.py` is a parallel version to do the conversion for all layers. The scripts are listed in [Section 3.2](#markdown-header-32-data-analysis-of-vtk-files-using-python-scripts).
 
-The scripts that read the exports themselves (`run_tttt_tri.vtp`, [Section 4.1](#markdown-header-41-viewing-spherical-data-with-paraview)) do so through `wt_vtk.py`, one layer at a time and with the plain field names: `xyz2lonlat.py`, `xyz2lonlat_layers.py`, `native_zonal_statistics.py`, `average_vti_vtp_vtk_data.py`, `diff_vti_vtp_vtk_data.py` and `count_triangles.py` (which reads only the file header). They also read the per-layer archives of earlier versions. The other scripts read the longitude-latitude files `run_tri_lonlat_zzz_tttt.vtp` written by `xyz2lonlat.py`, or the `.vti` images made from them, whose arrays have the plain field names layer by layer (`Penalization` is that layer's mask), so ParaView state files and scripts written for them are unchanged. In the per-layer archives of earlier versions `Penalization` is layer 1's mask in every layer, so with longitude-latitude files made from them `--penalization-max` in `statistics.py` and `rms.py` leaves out land correctly at depth only in flat-bottom runs. A tool that needs one legacy file per layer gets it from `wt_vtk_expand.py`.
+The scripts that read the exports themselves (`run_tttt_tri.vtp`, [Section 3.1](#markdown-header-31-viewing-spherical-data-with-paraview)) do so through `wt_vtk.py`, one layer at a time and with the plain field names: `xyz2lonlat.py`, `xyz2lonlat_layers.py`, `native_zonal_statistics.py`, `average_vti_vtp_vtk_data.py`, `diff_vti_vtp_vtk_data.py` and `count_triangles.py` (which reads only the file header). They also read the per-layer archives of earlier versions. The other scripts read the longitude-latitude files `run_tri_lonlat_zzz_tttt.vtp` written by `xyz2lonlat.py`, or the `.vti` images made from them, whose arrays have the plain field names layer by layer (`Penalization` is that layer's mask), so ParaView state files and scripts written for them are unchanged. In the per-layer archives of earlier versions `Penalization` is layer 1's mask in every layer, so with longitude-latitude files made from them `--penalization-max` in `statistics.py` and `rms.py` leaves out land correctly at depth only in flat-bottom runs. A tool that needs one legacy file per layer gets it from `wt_vtk_expand.py`.
