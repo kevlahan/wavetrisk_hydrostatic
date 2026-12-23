@@ -4,7 +4,8 @@ module arch_mod
   use iso_fortran_env, only : int64
 
   use kind_mod,   only : dp
-  use shared_mod, only : MIN_LEVEL, N_GLO_DOMAIN, N_SUB_DOM, N_SUB_DOM_PER_DIM, n_domain, ROOT_LEVEL, run_id
+  use shared_mod, only : MIN_LEVEL, N_GLO_DOMAIN, N_SUB_DOM, N_SUB_DOM_PER_DIM, n_domain, ROOT_LEVEL, run_id, &
+       WAVETRISK_VERSION
 
   implicit none
 
@@ -41,6 +42,8 @@ contains
 
     call MPI_Comm_Size (comm, n_process)
     call MPI_Comm_Rank (comm, rank)
+
+    if (rank == 0) write (6,'(a,/)') WAVETRISK_VERSION
 
     allocate (n_domain(n_process))
     n_domain = 0
