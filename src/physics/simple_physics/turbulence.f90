@@ -7,7 +7,6 @@ module turbulence
   real    :: Ri_c      = 4e-1         ! critical Richardson number
   real    :: LmixMin   = 1e+2         ! minimum mixing length
   real    :: p_0       = 1e+5         ! reference pressure [Pa]
-  real    :: Kv_max    = 1e+0         ! maximum turbulent diffusivity
   public ::  LmixMin, p_0, Ri_c, Vdif
 contains
   subroutine Vdif (ngrid, nlay, pTime, pTimestep, pCapCal, pEmis, pFluxSrf, pZ0, pPlay, pPint, pZlay, pZint, pUmag, &
