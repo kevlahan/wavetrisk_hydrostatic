@@ -4,12 +4,11 @@ module turbulence
   save
   private
   real    :: Karman    = 4e-1         ! Karman constant
-  real    :: dVdZ2_min = 1e-6         ! minimum vertical gradient^2 of speed
-  real    :: Ri_c      = 4e-1         ! critical Reynolds number
+  real    :: Ri_c      = 4e-1         ! critical Richardson number
   real    :: LmixMin   = 1e+2         ! minimum mixing length
   real    :: p_0       = 1e+5         ! reference pressure [Pa]
   real    :: Kv_max    = 1e+0         ! maximum turbulent diffusivity
-  public ::  dVdZ2_min, LmixMin, p_0, Ri_c, Vdif
+  public ::  LmixMin, p_0, Ri_c, Vdif
 contains
   subroutine Vdif (ngrid, nlay, pTime, pTimestep, pCapCal, pEmis, pFluxSrf, pZ0, pPlay, pPint, pZlay, pZint, pUmag, &
        pdU2, pU, pV, pW, pTheta, pTsrf)
@@ -214,7 +213,7 @@ contains
     real, dimension(ngrid,nlay+1), intent(out) :: pKtheta, pKv ! turbulent diffusivities at interfaces
 
     integer :: ig, il
-    real    :: Lmix, Ri
+    real    :: Lmix
     real    :: dTheta, dUdZ2, Theta, N2
     real    :: dZ, z1
 
@@ -231,16 +230,13 @@ contains
           dZ     = pZlay (ig,il) - pZlay (ig,il-1)
           dUdZ2  = pdU2(ig,il) / dZ**2 ! squared vertical shear of the wind vector (as the original package)
 
-          if (dUdZ2 > dVdZ2_min) then
-             Theta = 0.5 * (pTheta(ig,il) + pTheta(ig,il-1)) ! potential temperature at interface below layer il
-             N2    = pG/Theta * dTheta/dZ                    ! Brunt-Vaisala frequency squared
-             Ri    = N2 / dUdZ2                              ! gradient Richardson number
+          Theta = 0.5 * (pTheta(ig,il) + pTheta(ig,il-1))    ! potential temperature at interface below layer il
+          N2    = pG/Theta * dTheta/dZ                       ! Brunt-Vaisala frequency squared
 
-             ! Turbulent diffusivity
-             pKv(ig,il) = Lmix * sqrt (max (Lmix**2 * dUdZ2 * (1.0 - Ri/Ri_c), Emin_turb))
-          else
-             pKv(ig,il) = Lmix * sqrt (Emin_turb)
-          end if
+          ! Turbulent diffusivity K = l sqrt (e), with the turbulent kinetic energy e = l^2 (shear^2 - N^2/Ri_c) bounded below
+          ! by Emin_turb (Hourdin 1992, eq. 3.15). Equal to l^2 |shear| sqrt (1 - Ri/Ri_c) with Ri = N^2/shear^2, but
+          ! continuous in the shear and defined when the shear vanishes.
+          pKv(ig,il) = Lmix * sqrt (max (Lmix**2 * (dUdZ2 - N2/Ri_c), Emin_turb))
        end do
     end do
     pKtheta = pKv
