@@ -1,0 +1,3 @@
+# Valgrind Memcheck suppressions for the standard test suite (suite.py, group valgrind).
+# suite.py classifies every error by its stack (errors in our code, in libraries called from our code, other), so
+# library noise does not need to be listed here; add a suppression only for a reviewed false positive, with a comment.
