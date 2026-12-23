@@ -1,6 +1,6 @@
-# WAVETRISK 2.6
+# WAVETRISK 3.0
 ## Users manual and code description
-2026-12-22
+2026-12-23
 
 **Nicholas Kevlahan** 															 
 
@@ -35,6 +35,22 @@ There are two basic sub-models:
 * Dubos, T & Kevlahan, NK-R 2013 A conservative adaptive wavelet method for the shallow-water equations on staggered grids.  *Q J R Meteorol Soc* **139**, 1997-2020 [doi:10.1002/qj.2097](http:doi.org/10.1002/qj.2097).
 
 ### Version history
+##### WAVETRISK 3.0
+The main changes since 2.6 (the detailed record of the work is `docs/wavetrisk-2.6-notes.md`). Results of `drake` and `climate` differ from those of 2.6.
+
+- Computational-root layouts for any coarse grid (`param_J4_160`, `param_J5_640`, `param_J6_2560` to `param_J9_2560`), with four times as many Domains, and so tasks, as `param_Jn` on the same coarsest grid; the coarsest grid is made at start-up from the grid files, with nothing to prepare ([Section 2.3](#markdown-header-23-coarsest-grid)).
+- Results do not depend on the number of tasks, on VTK output, or on saves and restarts: a run that saves continues exactly as one that does not (checkpoint version 6, [Section 3.2](#markdown-header-32-checkpointing-and-restarting)). Checkpoints of version 1 (2.6 and earlier) still load.
+- Split steps: every change of the solution outside the Runge-Kutta stages (physics, vertical diffusion and TKE (turbulent kinetic energy), the vertical remap, relaxation, nudging, Held-Suarez forcing) is restricted from the finest level down, so coarse values stay the restriction of the finer ones ([Section 7.13](#markdown-header-713-split-steps)).
+- Time step and viscosity: one step rule, `dt_rule`, for the whole run, and `C_visc`, the diffusion number of the step taken, set per type ([Section 7.14](#markdown-header-714-time-step), [Section 7.12](#markdown-header-712-horizontal-diffusion)).
+- Free surface with `mode_split` (the default for incompressible equations): the source of the elliptic equation uses each level's own flux, as its operator does; the solver tolerances are run parameters ([Section 6.1](#markdown-header-61-barotropic-baroclinic-mode-splitting)).
+- Vertical diffusion and the TKE closure consistent with NEMO ([Section 6.2](#markdown-header-62-vertical-turbulent-diffusion-model-and-surface-fluxes)).
+- Simple Physics: double precision, a closed surface energy budget and a turbulent diffusivity continuous in the shear and the stratification ([Section 5.1](#markdown-header-51-physics-models-for-the-atmosphere)); it is built as part of the main build, and the build system recompiles only what an edit affects, in one build directory per configuration ([Section 2.2](#markdown-header-22-optimization), [Section 2.4](#markdown-header-24-examples)).
+- Vertical remap by the PPR (piecewise parabolic) library ([Section 7.4](#markdown-header-74-vertical-coordinates)).
+- VTK export: one compressed XML file per export, with the grid once and every layer's fields ([Section 4.1](#markdown-header-41-viewing-spherical-data-with-paraview)).
+- Regrid: the grid is rebuilt in memory between saves when the stored patches have grown well beyond those the adapt needs, and Domains are distributed over the tasks by the size of their stored data ([Section 3.2](#markdown-header-32-checkpointing-and-restarting), [Section 2.1](#markdown-header-21-load-balancing)).
+- Also: dynamic thresholds have floors (`theta_floor` in `drake`, [Section 1.4](#markdown-header-14-drake); `u_floor` in `climate`, [Section 1.1](#markdown-header-11-climate)); `nsmth_Laplace` smooths each level of the NCAR topography files, and a run stops when the file does not match the grid (files made before June 2025 must be made again, [Section 5.2](#markdown-header-52-ncar-topography)).
+- Speed: `climate` with Simple Physics (J5-J7, 30 layers) at 160 tasks runs about 4-5 times as many simulated days per hour as 2.5. With the same layout and task count a step takes 0.87-0.90 of the time of the December 2026 version of 2.6 for `drake` (60 layers, TKE closure) and 0.91-0.95 for `climate`.
+
 ##### WAVETRISK 2.6
 Faster regular time step for the native domain solver (see `docs/wavetrisk-2.6-notes.md` and [Section 2.2](#markdown-header-22-optimization)). At 160 MPI tasks the adaptive J5–J7 `climate` case with Simple Physics and 30 layers runs 2.0× faster at tolerance 0.025 and 2.3× faster at 0.05. The elliptic solver used by `mode_split` is faster too.
 
@@ -43,22 +59,6 @@ Faster regular time step for the native domain solver (see `docs/wavetrisk-2.6-n
 - The parent velocity source is computed in a single sweep, and flux restriction indices are computed once per RHS evaluation.
 - The L2 norms used to set the adaptive thresholds are computed in one pass over all layers and variables (`integrate_tri3`).
 - Release builds use link-time optimization and disable floating-point contraction (`-ffp-contract=off`), so that results do not depend on how the compiler inlines code. The Simple Physics package is compiled with optimization, in double precision.
-
-December 2026 update (see `docs/wavetrisk-2.6-notes.md`, "December 2026 update"). Results of `drake` and `climate` differ from those of earlier versions.
-
-- Results do not depend on the number of tasks, on VTK output, or on saves and restarts: a run that saves continues exactly as one that does not (checkpoint version 6, [Section 3.2](#markdown-header-32-checkpointing-and-restarting)). Checkpoints of version 1 (2.6 and earlier) still load.
-- Faster steps, saves and restarts, and much faster VTK export.
-- `mode_split = .true.` is the default for incompressible equations ([Section 6.1](#markdown-header-61-barotropic-baroclinic-mode-splitting)).
-- Split steps ([Section 7.13](#markdown-header-713-split-steps)): every change of the solution outside the Runge-Kutta stages (physics, vertical diffusion and TKE, the vertical remap, relaxation, nudging, Held-Suarez forcing) is restricted as an increment from the finest level down, so coarse values stay the restriction of the finer ones. A step runs the split steps, the dynamics, the remap when due and the adapt, in that order; checkpoints, exports and regrids see the end-of-step state.
-- Dynamic thresholds have floors: `theta_floor` for `drake`'s potential temperature ([Section 1.4](#markdown-header-14-drake)) and `u_floor` for `climate`'s velocity ([Section 1.1](#markdown-header-11-climate)).
-- Every node or edge that a computation reaching the solution reads, the support of the flux restriction included, is computed (`TRSK`, [Section 7.10](#markdown-header-710-calculations-on-adapted-grid)).
-- Time step and viscosity ([Section 7.14](#markdown-header-714-time-step), [Section 7.12](#markdown-header-712-horizontal-diffusion)): the step rule `dt_rule` (`"edge"`, `"gershgorin"`, `"baroclinic"`); `C_visc` is the diffusion number of the step taken, set per type with production values for `climate` and `drake`.
-- Regrid ([Section 3.2](#markdown-header-32-checkpointing-and-restarting)): the grid is rebuilt in memory during a run when the stored patches have grown well beyond those the adapt needs, and Domains are distributed over the tasks by the size of their stored data ([Section 2.1](#markdown-header-21-load-balancing)).
-- Free surface with `mode_split` ([Section 6.1](#markdown-header-61-barotropic-baroclinic-mode-splitting), [Section 7.13](#markdown-header-713-split-steps)): the source of the elliptic equation uses each level's own flux, as its operator does; the solver tolerances `fine_tol` and `coarse_tol` are run parameters, and `drake` reads an optional input line `solver_tol`.
-
-Vertical diffusion and the TKE closure ([Section 6.2](#markdown-header-62-vertical-turbulent-diffusion-model-and-surface-fluxes)) follow NEMO: the diffusion and N<sup>2</sup> use the total buoyancy, the shear production is NEMO's edge form, the eddy viscosity of an edge is the mean of its two end nodes, the eddy diffusivity has NEMO's floor, enhanced diffusion acts after the closure, and a column absorbs the solar flux exactly. The wind stress in `drake` is the flux φ<sub>e</sub>τ/ρ<sub>0</sub> over the top layer. Results of `drake` with vertical diffusion change; `climate` is unchanged.
-
-NCAR topography and SSO ([Section 5.2](#markdown-header-52-ncar-topography), [Section 5.3](#markdown-header-53-subgrid-scale-orography)): `nsmth_Laplace` smooths each level of the files made by `make_NCAR_topo`, and the surface pressure follows the smoothed heights; runs stop when the topography file does not match the grid (files made before June 2025 must be made again); with Held-Suarez physics each layer receives its own SSO drag.
 
 ##### WAVETRISK 2.5
 The adaptive checkpoint implementation was significantly revised to improve scalability, robustness, and storage efficiency.
