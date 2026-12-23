@@ -5,6 +5,12 @@
 #   diff_vti_vtp_vtk_data.py A.vtp B.vtp out.vtk --layer K    layer K under the plain array names (Temperature, ...),
 #                                                             as the per-layer files <run>_tri_<kkk>_<tttt>.vtk
 # --layer K also reads old exports (<run>_tri_<tttt>.vtk.tgz archives).
+#
+# The relative L2 errors in out_errors.txt are area weighted: mesh cells (native x, y, z or lon-lat
+# degrees) by their areas on the sphere, mesh points by a share of the areas of their cells, and
+# zonal VTIs (x = longitude, y = latitude in degrees, z = vertical) by sin(latitude) band area times
+# longitude width times vertical thickness. Field data, and datasets of other geometry, are unweighted.
+# The relative Linf errors are unweighted.
 
 import argparse
 import sys
@@ -25,6 +31,7 @@ from vtkmodules.util.numpy_support import vtk_to_numpy, numpy_to_vtk
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))   # wt_vtk.py, also when this script is linked
 from wt_vtk import open_export, parse_export
+from utilities import sphere_cell_areas, sphere_point_areas
 
 
 def dataset_type_from_extension(path):
@@ -108,11 +115,21 @@ def average_fine_vti(A, B):
             c = oc[axis] + ec[2 * axis + end] * sc[axis]
             if not np.isclose(f, c, rtol=1e-8, atol=1e-10):
                 raise ValueError("VTI physical bounds differ")
+    geographic = vti_is_geographic(coarse)
     point_weights, cell_weights = [], []
     for axis in range(3):
         if nc[axis] == 1:
             point_weights.append(np.ones((1, 1)))
             cell_weights.append(np.ones((1, 1)))
+            continue
+        if geographic and axis == 1:
+            # Latitude: overlaps of sin(latitude), so that each coarse band receives the
+            # area-weighted mean of the fine bands (and points) that it covers.
+            fine_lat, coarse_lat = vti_axis(fine, 1), vti_axis(coarse, 1)
+            point_weights.append(overlap_weights(np.sin(np.deg2rad(half_cell_edges(fine_lat))),
+                                                 np.sin(np.deg2rad(half_cell_edges(coarse_lat)))))
+            cell_weights.append(overlap_weights(np.sin(np.deg2rad(fine_lat)),
+                                                np.sin(np.deg2rad(coarse_lat))))
             continue
         fine_edges = np.linspace(0.0, 1.0, nf[axis])
         coarse_edges = np.linspace(0.0, 1.0, nc[axis])
@@ -122,14 +139,11 @@ def average_fine_vti(A, B):
         point_weights.append(weights / weights.sum(axis=1, keepdims=True))
         # Exact fractional overlap of fine and coarse cells, normalized by
         # the width of each coarse cell. This also handles noninteger ratios.
-        left = np.maximum(fine_edges[:-1, None], coarse_edges[None, :-1])
-        right = np.minimum(fine_edges[1:, None], coarse_edges[None, 1:])
-        cell_weights.append((np.maximum(0.0, right - left) /
-                             np.diff(coarse_edges)[None, :]).T)
+        cell_weights.append(overlap_weights(fine_edges, coarse_edges))
 
     print(f"VTI resolution differs: averaging finer {fine_label} {tuple(map(int, nf))} "
           f"to coarser {tuple(map(int, nc))} (point neighborhood means; "
-          "cell overlap-weighted means).")
+          "cell overlap-weighted means; latitude overlaps weighted by area).")
     averaged = coarse.NewInstance()
     averaged.CopyStructure(coarse)
     averaged.GetFieldData().ShallowCopy(fine.GetFieldData())
@@ -155,6 +169,63 @@ def average_fine_vti(A, B):
             converted.SetName(name)
             target.AddArray(converted)
     return (averaged, B) if fine_label == "A" else (A, averaged)
+
+
+def vti_axis(image, axis):
+    """Coordinates of the points of an image along one axis."""
+    extent = image.GetExtent()
+    return image.GetOrigin()[axis] + image.GetSpacing()[axis] * np.arange(
+        extent[2 * axis], extent[2 * axis + 1] + 1)
+
+
+def vti_is_geographic(image):
+    """A zonal or lon-lat VTI: y is latitude in degrees and x, if it varies, longitude."""
+    lat, lon = vti_axis(image, 1), vti_axis(image, 0)
+    return (lat.min() >= -90 - 1e-9 and lat.max() <= 90 + 1e-9
+            and (len(lon) == 1 or (lon.min() >= -360 - 1e-9 and lon.max() <= 360 + 1e-9)))
+
+
+def half_cell_edges(nodes):
+    """Edges of the cells around each point: midpoints, and the end points themselves."""
+    return np.r_[nodes[0], (nodes[:-1] + nodes[1:]) / 2, nodes[-1]]
+
+
+def overlap_weights(fine_edges, coarse_edges):
+    """Fraction of each fine interval in each coarse interval, normalized by the coarse width.
+    Rows are coarse intervals. Edges are increasing and share the same end points."""
+    left = np.maximum(fine_edges[None, :-1], coarse_edges[:-1, None])
+    right = np.minimum(fine_edges[None, 1:], coarse_edges[1:, None])
+    return np.maximum(0.0, right - left) / np.diff(coarse_edges)[:, None]
+
+
+def vti_weights(image, kind):
+    """Area times thickness of the point or cell neighbourhoods of a geographic VTI, in VTK order."""
+    widths = []
+    for axis in range(3):
+        nodes = vti_axis(image, axis)
+        if len(nodes) == 1:
+            widths.append(np.ones(1))
+            continue
+        edges = half_cell_edges(nodes) if kind == "Point" else nodes
+        if axis == 1:
+            edges = np.sin(np.deg2rad(edges))
+        widths.append(np.abs(np.diff(edges)))
+    # x varies fastest in VTK order.
+    return np.einsum("i,j,k->kji", *widths).ravel()
+
+
+def area_weights(data, dtype, kind):
+    """Weight of each tuple of the point or cell data of a dataset, or None (unweighted)."""
+    if kind == "Field" or getattr(data, f"Get{kind}Data")().GetNumberOfArrays() == 0:
+        return None
+    try:
+        if dtype == "vti":
+            return vti_weights(data, kind) if vti_is_geographic(data) else None
+        cell_area = sphere_cell_areas(data)
+        return cell_area if kind == "Cell" else sphere_point_areas(data, cell_area)
+    except (AttributeError, ValueError) as e:
+        print(f"WARNING: unweighted L2 errors for {kind}Data ({e})", file=sys.stderr)
+        return None
 
 
 def list_arrays(dobj):
@@ -217,7 +288,8 @@ def subtract_arrays(arrA, arrB, out_name):
     return out
 
 
-def normalized_errors(a, b):
+def normalized_errors(a, b, weights=None):
+    """Relative L2 error (weighted by the area of each tuple, if weights are given) and Linf error."""
     na = vtk_to_numpy(a)
     nb = vtk_to_numpy(b)
 
@@ -231,8 +303,15 @@ def normalized_errors(a, b):
     diff_f = diff.astype(np.float64, copy=False)
     da_f = da.astype(np.float64, copy=False)
 
-    num_l2 = float(np.linalg.norm(diff_f))
-    den_l2 = float(np.linalg.norm(da_f))
+    if weights is None:
+        num_l2 = float(np.linalg.norm(diff_f))
+        den_l2 = float(np.linalg.norm(da_f))
+    else:
+        if len(weights) != a.GetNumberOfTuples():
+            raise ValueError(f"{len(weights)} weights for {a.GetNumberOfTuples()} tuples")
+        w = np.repeat(weights, a.GetNumberOfComponents())
+        num_l2 = float(np.sqrt(np.sum(w * diff_f ** 2)))
+        den_l2 = float(np.sqrt(np.sum(w * da_f ** 2)))
 
     num_inf = float(np.max(np.abs(diff_f))) if diff_f.size else 0.0
     den_inf = float(np.max(np.abs(da_f))) if da_f.size else 0.0
@@ -245,7 +324,7 @@ def normalized_errors(a, b):
     return safe_div(num_l2, den_l2), safe_div(num_inf, den_inf)
 
 
-def process(label, DA_A, DA_B, DA_out, args, err_fh):
+def process(label, DA_A, DA_B, DA_out, args, err_fh, weights=None):
     mapA = build_map(DA_A, label + " A", strict_dupes=args.strict_dupes)
     mapB = build_map(DA_B, label + " B", strict_dupes=args.strict_dupes)
 
@@ -273,7 +352,7 @@ def process(label, DA_A, DA_B, DA_out, args, err_fh):
         try:
             DA_out.AddArray(subtract_arrays(a, b, nA))
 
-            l2n, linfn = normalized_errors(a, b)
+            l2n, linfn = normalized_errors(a, b, weights)
             if err_fh is not None:
                 err_fh.write(
                     f"{label + ':' + nA:<40} "
@@ -402,6 +481,7 @@ def main():
                 output.GetPointData(),
                 args,
                 err_fh,
+                area_weights(A, dtypeA, "Point"),
             )
 
         if args.mode in ("cell", "all"):
@@ -412,6 +492,7 @@ def main():
                 output.GetCellData(),
                 args,
                 err_fh,
+                area_weights(A, dtypeA, "Cell"),
             )
 
         if args.mode in ("field", "all"):
