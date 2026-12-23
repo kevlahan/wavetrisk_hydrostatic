@@ -20,6 +20,7 @@ module wavelet_mod
   use geom_mod,       only : arc_intersect_test, cross, direction, dist, inner, mid_pt, normalize_Coord, vector, triarea
   use patch_mod,      only : init_Overl_Area, init_Iu_Wgt, init_RF_Wgt, Iu_wgt, LAST, LAST_BDRY, PATCH_SIZE
   use utils_mod,      only : zero_float
+  use zero_poison_mod, only : ZERO_POISON_BUILD
 
   use domain_mod, only : Domain, Float_Field, grid, velo, wav_coeff, wav_tke, wc_s, wc_u, scalar, idx, is_penta, &
        nidx, tri_idx, idx2, idx__fast, ed_idx
@@ -69,6 +70,7 @@ module wavelet_mod
   type :: Visit_List
      integer, allocatable :: p_par(:), c(:)     ! level l patch and number of its child patch
      integer, allocatable :: i_chd(:), j_chd(:) ! the visit's node in the child patch (one or both are PATCH_SIZE)
+     integer, allocatable :: zero_e(:)          ! u only: bit e-1 set if the first half of edge e is set to zero after the visit
   end type Visit_List
   type :: Extra_Row_List
      logical          :: found = .false.
@@ -711,7 +713,20 @@ contains
        call abort_run
     end if
 
-    call update_bdry1 (wavelet, max (jmin, level_start), jmax, 802)
+    ! The wavelets' halos: the scalar wavelets only. Prolong_scalar reads the scalar wavelets around every even node.
+    ! The kernels read a velocity wavelet only at an edge they write, which lies in the patch itself except at the
+    ! extra-row visits of Reconstruct_outer_velo, made only where an edge they write is unfed (extra_row_visits). Such
+    ! a visit reads the wavelet of the second half of each parent edge and derives both halves from it:
+    ! - where the second half is unfed, no exchange brings its wavelet;
+    ! - where both halves are fed, the exchange of the velocity at level l+1 replaces them before anything reads them;
+    ! - where the second half is fed and the first is not (beyond a pole corner: 10 visits a level where the grid is
+    !   refined there), the first half would depend on the wavelet's halo. It is a corner halo edge of the kind that
+    !   the halo-row parents of a pentagon corner write (zero_penta_corners, group 2), with no value of its own, and
+    !   nothing reads it: extra_row_visits sets it to zero, so that it does not depend on what an earlier exchange
+    !   left in the halo (in the ZERO-node poison build to NaN, which a reader would spread into the results).
+    ! So no velocity wavelet from a fed halo slot is needed. The halos of the velocity wavelets stay marked as not
+    ! current (HALO RULES 1: a later reader exchanges them).
+    call update_bdry1 (wavelet(scalars(1):scalars(2),:), max (jmin, level_start), jmax, 802)
     call update_bdry1 (scaling, jmin,                    jmax, 803)
 
     scaling%bdry_uptodate = .false.
@@ -1197,6 +1212,10 @@ call update_bdry__start (scaling(S_VELO,:),                 l+1)
     ! Only the other visits are made here: those that write an unfed halo slot, which nothing else sets (HALO RULES 6:
     ! Reconstruct_scalar and the next level's stencils read them), and those of a region without storage, as before.
     ! find_extra_rows lists them once per grid change.
+    !
+    ! Reconstruct_outer_velo derives both halves of a parent edge from the wavelet of the second half. Where that half
+    ! is fed and the first is not, the first half would depend on a velocity wavelet in the halo, which is not
+    ! exchanged (inverse_wavelet_transform): it is set to zero here instead (zero_e, zero_first_halves).
     implicit none
 
     type(Domain), intent(inout) :: dom
@@ -1232,11 +1251,32 @@ call update_bdry__start (scaling(S_VELO,:),                 l+1)
        if (velocity) then
           call Reconstruct_outer_velo (dom, i_par, j_par, visits%i_chd(m), visits%j_chd(m), z_null, &
                offs_par, dims_par, offs_chd, dims_chd)
+          if (visits%zero_e(m) /= 0) call zero_first_halves (visits%i_chd(m), visits%j_chd(m), visits%zero_e(m))
        else
           call Prolong_scalar (dom, i_par, j_par, visits%i_chd(m), visits%j_chd(m), z_null, &
                offs_par, dims_par, offs_chd, dims_chd)
        end if
     end do
+  contains
+    subroutine zero_first_halves (i_chd, j_chd, zero_e)
+      ! Zero (NaN in the ZERO-node poison build) at the first halves of the edges e of zero_e, at the visit (i_chd, j_chd)
+      use, intrinsic :: ieee_arithmetic, only : ieee_value, ieee_quiet_nan
+      integer, intent(in) :: i_chd, j_chd, zero_e
+
+      integer  :: e, id1
+      real(dp) :: val
+
+      if (ZERO_POISON_BUILD) then
+         val = ieee_value (1.0_dp, ieee_quiet_nan)
+      else
+         val = 0.0_dp
+      end if
+      do e = 1, EDGE
+         if (.not. btest (zero_e, e-1)) cycle
+         id1 = idx (i_chd + end_pt(1,1,e), j_chd + end_pt(2,1,e), offs_chd, dims_chd)
+         velo(EDGE*id1+e) = val
+      end do
+    end subroutine zero_first_halves
   end subroutine extra_row_visits
 
 
@@ -1271,14 +1311,14 @@ call update_bdry__start (scaling(S_VELO,:),                 l+1)
     integer,              intent(in)    :: l
     type(Extra_Row_List), intent(inout) :: rows
 
-    integer                        :: c, d, e, i_chd, id1, id2, j, j_chd, m_s, m_u, n, p_chd, p_par, s
+    integer                        :: c, d, e, i_chd, id1, id2, j, j_chd, m_s, m_u, n, p_chd, p_par, s, zero_e
     integer, dimension(N_BDRY+1)   :: offs_chd
     integer, dimension(2,N_BDRY+1) :: dims_chd
     logical                        :: keep_s, keep_u
 
     n = dom%lev(l)%length * N_CHDRN * (PATCH_SIZE+1) ! at most PATCH_SIZE+1 extra-row visits per child patch (trimmed below)
     allocate (rows%s%p_par(n), rows%s%c(n), rows%s%i_chd(n), rows%s%j_chd(n))
-    allocate (rows%u%p_par(n), rows%u%c(n), rows%u%i_chd(n), rows%u%j_chd(n))
+    allocate (rows%u%p_par(n), rows%u%c(n), rows%u%i_chd(n), rows%u%j_chd(n), rows%u%zero_e(n))
 
     d   = dom%id + 1
     m_s = 0
@@ -1305,6 +1345,7 @@ call update_bdry__start (scaling(S_VELO,:),                 l+1)
 
                 keep_s = .true.
                 keep_u = .true.
+                zero_e = 0
                 if (n < 0) then ! a halo strip: needed if a slot the visit writes is unfed
                    keep_s = .not. halo_slot_fed (d, idx (i_chd, j_chd, offs_chd, dims_chd))
                    keep_u = .false.
@@ -1312,6 +1353,8 @@ call update_bdry__start (scaling(S_VELO,:),                 l+1)
                       id1 = idx (i_chd + end_pt(1,1,e), j_chd + end_pt(2,1,e), offs_chd, dims_chd)
                       id2 = idx (i_chd + end_pt(1,2,e), j_chd + end_pt(2,2,e), offs_chd, dims_chd)
                       if (.not. (halo_edge_fed (d, EDGE*id1+e-1) .and. halo_edge_fed (d, EDGE*id2+e-1))) keep_u = .true.
+                      ! an unfed first half that the visit derives from the wavelet of a fed second half (extra_row_visits)
+                      if (halo_edge_fed (d, EDGE*id2+e-1) .and. .not. halo_edge_fed (d, EDGE*id1+e-1)) zero_e = ibset (zero_e, e-1)
                    end do
                 end if
 
@@ -1328,6 +1371,7 @@ call update_bdry__start (scaling(S_VELO,:),                 l+1)
                    rows%u%c(m_u)     = c
                    rows%u%i_chd(m_u) = i_chd
                    rows%u%j_chd(m_u) = j_chd
+                   rows%u%zero_e(m_u) = zero_e
                 end if
              end do
           end do
@@ -1342,6 +1386,7 @@ call update_bdry__start (scaling(S_VELO,:),                 l+1)
     rows%u%c     = rows%u%c(1:m_u)
     rows%u%i_chd = rows%u%i_chd(1:m_u)
     rows%u%j_chd = rows%u%j_chd(1:m_u)
+    rows%u%zero_e = rows%u%zero_e(1:m_u)
     rows%found = .true.
   end subroutine find_extra_rows
 

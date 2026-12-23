@@ -40,6 +40,9 @@
 !    The velocity transforms set to zero the unfed pentagon corner edges that Interp_outer_velo reads
 !    (zero_penta_corners): where a pentagon correction cancels the term this makes the cancellation exact, elsewhere
 !    it makes the unfed fine halo values deterministic.
+!    inverse_wavelet_transform exchanges only the scalar wavelets: the one kind of edge whose value would depend on a
+!    velocity wavelet in the halo (an unfed first half beside a fed second half, beyond a pole corner) is set to
+!    zero by extra_row_visits; nothing reads it (the ZERO-node poison build writes NaN there).
 ! 7. The poles. Five Domains meet at each pole and none holds it as an interior node: it is the halo slot
 !    (PATCH_SIZE,0) of the SOUTHEAST corner patch, or (0,PATCH_SIZE) of the NORTHWEST one. One Domain owns the pole
 !    (pole_master; Domain%pole_owner names it on all five) and computes it there: most writers reach it through

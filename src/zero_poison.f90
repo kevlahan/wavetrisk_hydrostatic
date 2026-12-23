@@ -16,6 +16,8 @@ module zero_poison_mod
   !        > ZERO by class, lo (0 < mask < TRSK), T (TRSK <= mask < ADJZONE) and A (mask >= ADJZONE), and print the first
   !        of each (ZXNAN lines). A clean run prints none: the log rows of a poison build then match those of a plain build
   !        byte for byte
+  !   extra_row_visits (wavelet_mod, in inverse_wavelet_transform) writes NaN instead of zero at the corner halo edges
+  !        whose value would depend on a velocity wavelet in the halo, which is not exchanged: nothing may read them
   ! Owned slots are the patch interior, i, j = 0..PATCH_SIZE-1, of the patches of levels level_start..level_end
   use, intrinsic :: ieee_arithmetic, only : ieee_value, ieee_quiet_nan, ieee_is_nan
   use kind_mod,   only : dp
