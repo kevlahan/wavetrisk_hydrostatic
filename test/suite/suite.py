@@ -90,7 +90,7 @@ run('vC-R', 'climate-J5', 'climate', 4, dict(HS, dt_write=0.0024), src=('vC', 'f
 run('vD', 'drake-J6', 'drake', 8, dict(DR, zlevels=12, dt_write=0.01), {'WT_TKE': '1'}, group='valgrind', nsteps=3, vg=True)
 run('vD-R', 'drake-J6', 'drake', 4, dict(DR, zlevels=12, dt_write=0.01), {'WT_TKE': '1'}, src=('vD', 'first'),
     group='valgrind', nsteps=2, vg=True)
-REFERENCE_RUNS = ['dO-B', 'dT-M', 'mJ5-A', 'mD-A', 'L5', 'rS']   # fresh starts only: no generated state
+REFERENCE_RUNS = ['dO-B', 'dT-M', 'mJ5-A', 'L5', 'rS']   # fresh starts only (no generated state); not dense: its thresholds are 0
 
 # ---------------------------------------------------------------------------------------------------------------------
 # Execution
@@ -408,7 +408,7 @@ def layout(label, x, a):   # J5_640 run x vs J5 run a: thresholds identical, dof
 
 def vtk_onoff(label, v, a):
     same(label, v, a, ck=True)
-    nv = len(list((W / 'runs' / v).glob('*.vtu'))); na = len(list((W / 'runs' / a).glob('*.vtu')))
+    nv = len(list((W / 'runs' / v).glob('*.vt[pu]'))); na = len(list((W / 'runs' / a).glob('*.vt[pu]')))
     if nv == 0 or na != 0:
         BAD.append(label + ' (export)'); print(f'{label} (export): FAIL | VTK files {nv} with export on, {na} with it off')
 
@@ -554,13 +554,22 @@ def needed(groups):   # runs the groups' tests read, and their sources
     return [t for t in RUNS if t in todo]
 
 
+def slurm_cores():   # cores of the allocation: SLURM_JOB_CPUS_PER_NODE, e.g. '64(x2)' or '64,32'
+    s = os.environ.get('SLURM_JOB_CPUS_PER_NODE')
+    if not s: return None
+    n = 0
+    for part in s.split(','):
+        m = re.match(r'(\d+)(?:\(x(\d+)\))?', part); n += int(m.group(1)) * int(m.group(2) or 1)
+    return n
+
+
 def main():
     global W, A
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--work', default='suite-work', help='work directory (build.sh output; runs go to WORK/runs)')
     ap.add_argument('--groups', default=','.join(DEFAULT), help='comma-separated groups (default: %(default)s)')
-    ap.add_argument('--cores', type=int, default=int(os.environ.get('SLURM_NTASKS', os.cpu_count())),
-                    help='cores to use at once (default: SLURM_NTASKS or all)')
+    ap.add_argument('--cores', type=int, default=slurm_cores() or os.cpu_count(),
+                    help='cores to use at once (default: the Slurm allocation\'s, else this machine\'s)')
     ap.add_argument('--launch', default=None, help="MPI launch template with {n} (default: srun under Slurm, else mpirun)")
     ap.add_argument('--grids', default=None, help='directory of the grid files (default: WORK/grids from build.sh)')
     ap.add_argument('--store-ref', action='store_true', help='store the reference runs\' results in test/suite/ref')
@@ -587,8 +596,9 @@ def main():
     print(f'runs done in {time.time() - t0:.0f} s\n')
     for g in groups:
         print(f'== {g}')
+        if g == 'reference' and A.store_ref:
+            print('reference results are being stored by this run: not compared'); continue
         for label, fn, args, kw in TESTS[g]:
-            if fn is None: continue
             try: fn(label, *args, **kw)
             except Exception as ex: verdict(label, False, [f'suite error {type(ex).__name__}: {ex}'])
     if A.store_ref: store_ref()

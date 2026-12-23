@@ -137,6 +137,7 @@ Consolidated common communication interfaces by reusing shared abstract interfac
 >[4.3 make NCAR topo](#markdown-header-43-make-ncar-topo)  
 >[4.4 spherical harmonics](#markdown-header-44-spherical-harmonics)  
 >[4.5 Archived test cases](#markdown-header-45-archived-test-cases)  
+>[4.6 Standard test suite](#markdown-header-46-standard-test-suite)  
 
 [5. Atmosphere model specifics](#markdown-header-5-atmosphere-model-specifics)  
 >[5.1 Physics models for the atmosphere](#markdown-header-51-physics-models-for-the-atmosphere)  
@@ -558,6 +559,50 @@ The test cases in `test/archive` are kept for reference only: they are not maint
 - `seamount`: pressure gradient error over an isolated Gaussian seamount (Beckmann and Haidvogel 1993), used in [Kevlahan and Lemarié (2022)](http:doi.org/10.5194/gmd-15-6521-2022).
 - `tke1d`: one-dimensional tests of the TKE closure: Kato and Phillips (1969) wind-driven boundary layer thickening and Willis and Deardorff (1974) free convection.
 - `upwelling`: wind-driven upwelling and downwelling in a periodic zonal channel (an extension to the sphere of a ROMS and CROCO test case), used in [Kevlahan and Lemarié (2022)](http:doi.org/10.5194/gmd-15-6521-2022).
+
+<a id="markdown-header-46-standard-test-suite"></a>
+### 4.6 Standard test suite
+`test/suite` checks the code after a change or on a new installation: short `drake` and `climate` runs, on a few tasks, compared with each other and with stored results. Each test prints one line, `PASS` or `FAIL` followed by what was compared and, on a failure, the first difference found (quantity, step, layer, variable, Domain), and the suite ends with `SUITE PASS` or `SUITE FAIL: <tests>`; the exit status is 0 only if every test passed. On bbserv (two nodes, from the top of the tree):
+<pre>
+<code>
+    sbatch -J SU-suite -N2 --exclusive -x bb13 -t 1:00:00 -o suite-%j.out test/suite/suite.sbatch /mnt/beeond/$USER/suite
+</code>
+</pre>
+`suite.sbatch` loads the modules of [Section 1](#markdown-header-1-compiling), builds (`build.sh`) and runs the tests (`suite.py`) inside the allocation, several runs at a time. Elsewhere, with the compiler and MPI loaded:
+<pre>
+<code>
+    test/suite/build.sh WORK 16
+    test/suite/suite.py --work WORK [--groups climate,drake] [--cores 128] [--launch "mpirun -n {n}"]
+</code>
+</pre>
+`build.sh` copies `src`, `test`, `tools` and the `Makefile` as they are on disk (uncommitted changes included) to `WORK/tree`, applies the suite's harness to that copy and builds five executables in `WORK/bin`: `drake-J6` (`param_J6`), `climate-J5` (`param_J5`), `climate-J5_640` (`param_J5_640`) and the ZERO-node poison builds `drake-J6-poison` and `climate-J5-poison` (`ZERO_POISON=true`), all with the default optimized flags; `WORK/bin/BUILDINFO` records the tree, the compiler and the executables' checksums. The repository itself is never modified. Every run keeps its directory `WORK/runs/<run>` (`run.log`, `thr.txt`, `energy.txt`, checkpoints, `command.txt`); `suite.py --analyse-only` reads them again without running.
+
+**Harness.** `test/suite/harness.py` adds, to the copy only, switches read from environment variables; unset, each leaves the stock behaviour: `WT_NSTEPS` (number of steps), `WT_SAVES` (stop after that many checkpoints), the thresholds of every layer after each step in hex (`thr.txt`, rank 0), `WT_TKE=1` (`drake` with the TKE closure), `WT_ENERGY=1` (`log_total_mass`, and for `drake` the total kinetic energy and the TKE range in `energy.txt`), `WT_REGRID=0` (no regrid between saves) and `WT_EXPORT=K` (no VTK export). Run lengths are set by step counts, never by `time_end`: a restart keeps the saved step counter only if `time_end` is unchanged ([Section 2.2](#markdown-header-22-checkpointing-and-restarting)), so all runs of a family share one `time_end`. A harness anchor that no longer matches the drivers stops `build.sh` with the anchor's text.
+
+**Self-consistency tests** compare runs of the same build bitwise: rows of the log (the CPU time masked), the thresholds of every layer at every step and, where written, the checkpoints (decompressed; when the task counts differ, Domain by Domain, since the placement of the Domain records in the file follows the ranks). They hold on any machine and compiler.
+
+| Group | Runs | Tests |
+|---|---|---|
+| `climate` | Held-Suarez J5-J7, 30 layers, `tol` 0.05: a day-1 state made by the suite (`cH0`, 64 tasks), then 60 steps. Simple Physics the same (`cS0`, 40 steps) | 24 tasks == 64 tasks (checkpoints included); saves every 0.02 day == no saves; restart from the first save on 16 tasks == the uninterrupted run (Domains rebalanced: fewer tasks than Domains); VTK export on == off; no regrid == regrid (the test fails if the run did not regrid); mass conservation (relative error of the coarsest-level mass at most 10<sup>-12</sup> at every step, and logging it does not change the run) |
+| `minimal` | Held-Suarez from a fresh start: uniform J5 (40 steps), dense J5-J7 (`tol` 0, 30 steps) with `param_J5` and with `param_J5_640` | each restarts from its first save on another task count byte-identically (J5-J7 adaptive: the `climate` group's restart test) |
+| `layout` | Held-Suarez J5-J7 fresh start, 300 steps (level 6 appears), and dense J5-J7, on `param_J5` and `param_J5_640` | thresholds and dof identical at every step (a printed `Jmax` that differs while dof agree is reported as INFO: `param_J5_640` may hold an allocated empty level) |
+| `drake` | J6-J7 (`max_level` 7), 60 layers, `mode_split`, fresh start, 24 steps, TKE closure off and on | 40 tasks == 64 tasks; saves every 0.06 day == no saves; restart on 24 tasks; with TKE: VTK on == off, no regrid == regrid, mass conservation |
+| `poison` | the poison builds on the Held-Suarez day-1 state, dense J5-J7 and `drake` with TKE | no NaN reaches a computed node (no `ZXNAN` line) and the log rows and thresholds equal those of the plain build |
+| `reference` | fresh starts only: `drake` TKE off (24 steps) and on (with the kinetic energy), Held-Suarez J5 (40 steps) and J5-J7 (300 steps), Simple Physics J5-J7 (30 steps) | against `test/suite/ref` (below) |
+| `valgrind` | Memcheck, 4-8 tasks: Held-Suarez J5-J7 from the day-1 state and `drake` (12 layers, TKE), a few steps with a save, then a restart from it on 4 tasks | errors whose innermost frame is in WAVETRISK (invalid reads and writes, uses of uninitialised values) fail; errors inside libraries called from WAVETRISK are listed as WARN; `valgrind.supp` holds reviewed suppressions only |
+
+**Cost.** The default groups make 36 runs of 12 to 64 tasks. On two bbserv Zen 3 nodes (128 cores) the build takes under a minute and the runs 27 minutes (the day-1 states 3 and 6 minutes, a 24-step `drake` run 1.5 to 3 minutes on 64 tasks); on one node about twice as long. `--groups` selects fewer: `minimal,layout` takes 9 minutes on one node.
+
+The suite's runs are short and use `max_level` 7 for `drake`: they check the code, not the production configurations (J6-J8 for `drake`, [Section 4.2](#markdown-header-42-drake)). The `drake` runs start from rest, where the first step refines the whole grid to `max_level` and the next ones coarsen it; the `climate` adaptive tests need a developed circulation, so the suite first makes the day-1 states itself (a few minutes) rather than storing them.
+
+**Reference tests** compare the runs started from rest (which depend on nothing generated by the suite) with the results stored in `test/suite/ref` (gzipped rows, thresholds and energy; `ref/BUILDINFO` says which build and machine stored them). Identical results give `PASS` (bitwise). Otherwise the test passes if, at every step, the thresholds agree to a relative 10<sup>-6</sup>, the dof to 1%, the time step to 10<sup>-6</sup> and the kinetic energy to 10<sup>-6</sup>, and prints the largest differences: a different compiler, library or machine changes round-off, which the adaptive grid amplifies, and then gives `PASS` within tolerances rather than a false failure. Only the same build on the same machine is expected to be bitwise identical. After a change that is meant to change the results, store new references with `suite.py --store-ref` (on the `suite.sbatch` line, after WORK and the groups: `... suite.sbatch WORK "" --store-ref`) and commit `test/suite/ref`.
+
+**Valgrind** is slow and not in the default groups; run it as its own job on a node without AVX-512 (on bbserv a Zen 3 node, not bb13), after a job that made `cH0` in the same `WORK`:
+<pre>
+<code>
+    sbatch -J SU-valgrind -N1 --exclusive -x bb06,bb13 -t 2:00:00 -o valgrind-%j.out test/suite/suite.sbatch /mnt/beeond/$USER/suite valgrind
+</code>
+</pre>
 
 <a id="markdown-header-5-atmosphere-model-specifics"></a>
 ## 5. Atmosphere model specifics

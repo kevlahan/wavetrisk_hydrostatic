@@ -19,7 +19,7 @@ rm -rf "$W/tree" "$W"/build-* "$W/bin"; mkdir -p "$W/tree" "$W/bin"
 ( cd "$repo" && tar cf - --exclude='build' --exclude='bin' src test tools Makefile ) | tar xf - -C "$W/tree" || exit 3
 python3 -B "$here/harness.py" "$W/tree" || { echo "BUILD FAILED: harness"; exit 4; }
 if [ ! -d "$W/grids" ]; then
-  tar xJf "$repo/data/grids.tar.xz" -C "$W" || { echo "BUILD FAILED: grids"; exit 5; }
+  tar xJf "$repo/data/grids.tar.xz" -C "$W" 2> "$W/grids-tar.err" || { cat "$W/grids-tar.err"; echo "BUILD FAILED: grids"; exit 5; }
 fi
 
 one() { # case param poison
@@ -40,7 +40,7 @@ done
 wait
 cat "$W"/build-*.out
 {
-  echo "tree $repo: $(cd "$repo" && git describe --always --dirty --abbrev=12 2>/dev/null || echo 'not a git tree')"
+  echo "tree $repo: $(cd "$repo" && git describe --always --dirty --abbrev=12 2>/dev/null || cat COMMIT 2>/dev/null || echo 'not a git tree')"
   echo "compiler $(mpif90 --version 2>/dev/null | head -1); mpi $(mpif90 -show 2>/dev/null | cut -c1-120)"
   echo "built $(date '+%F %T %Z') on $(hostname) in $(( $(date +%s) - t0 )) s"
   grep -h '^BUILD' "$W"/build-*.out
