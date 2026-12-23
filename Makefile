@@ -334,9 +334,11 @@ MAIN_OBJ    := $(BUILD_DIR)/main.o
 TESTMOD_OBJ := $(BUILD_DIR)/test_case_module.o
 TEST_OBJ    := $(BUILD_DIR)/test.o
 
-# The test case's two sources are compiled from its directory
-TESTMOD_SRC := test/$(TEST_CASE)/test_case_module.f90
-TEST_SRC    := test/$(TEST_CASE)/$(TEST_CASE).f90
+# The test case's two sources are compiled from its directory: test/<TEST_CASE> for a maintained case, otherwise
+# test/archive/<TEST_CASE> (unmaintained cases)
+TEST_DIR    := $(if $(wildcard test/$(TEST_CASE)/$(TEST_CASE).f90),test/$(TEST_CASE),test/archive/$(TEST_CASE))
+TESTMOD_SRC := $(TEST_DIR)/test_case_module.f90
+TEST_SRC    := $(TEST_DIR)/$(TEST_CASE).f90
 
 # Link order
 OBJ := $(CORE_OBJ) $(PHYS_IF_OBJ) $(MAIN_OBJ) $(TESTMOD_OBJ) $(TEST_OBJ)
