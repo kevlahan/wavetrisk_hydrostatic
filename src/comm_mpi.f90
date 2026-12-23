@@ -26,15 +26,17 @@
 !    That advances halo_epoch, so no exchange made before the change counts, for any field; nobody marks fields.
 !    halo_epoch advances on every rank together. What depends only on the grid and its receive lists may be kept
 !    until it changes (other modules read it, only this module changes it): get_halo_free_runs and the Domain pair
-!    lists (domain_pairs) here, and in wavelet_mod the slot lists of fill_unowned_even and the global count of
-!    inverse_wavelet_transform's diagnostic.
+!    lists (domain_pairs) here, and in wavelet_mod the slot lists of fill_unowned_even, the visit lists of
+!    extra_row_visits and the global count of inverse_wavelet_transform's diagnostic.
 ! 6. Unfed slots. A halo slot is unfed when it is in no receive list (halo_slot_fed, halo_edge_fed in comm_mod are
 !    false), so no exchange writes it. There are three kinds: (a) slots with no patch at their level in any Domain (rule 11);
 !    (b) the degenerate corner slots of a pentagon, which duplicate a node or stand for one that does not exist;
 !    (c) the pole slot of the Domain that owns the pole (rule 7), which that Domain computes and sends.
 !    A routine may read a slot of kind (a) or (b) only if something sets it first:
 !    in the inverse wavelet transforms Prolong_scalar sets the even scalar slots at PATCH_SIZE and
-!    fill_unowned_even those at -2, which are the ones Reconstruct_scalar reads.
+!    fill_unowned_even those at -2, which are the ones Reconstruct_scalar reads. inverse_wavelet_transform makes
+!    the visits at PATCH_SIZE only where they write such a slot (extra_row_visits): in a patch of the same Domain
+!    the slot is that patch's own, and a fed slot is replaced by the exchange that follows.
 !    The velocity transforms set to zero the unfed pentagon corner edges that Interp_outer_velo reads
 !    (zero_penta_corners): where a pentagon correction cancels the term this makes the cancellation exact, elsewhere
 !    it makes the unfed fine halo values deterministic.

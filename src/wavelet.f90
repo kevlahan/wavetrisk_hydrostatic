@@ -63,6 +63,21 @@ module wavelet_mod
   type(Unowned_Even_List), allocatable, target :: unowned_even(:,:) ! (local Domain, min_level-1:max_level)
   integer                                      :: unowned_epoch = 0 ! halo_epoch of unowned_even
 
+  ! inverse_wavelet_transform's extra-row visits of Prolong_scalar and Reconstruct_outer_velo, per local Domain and
+  ! level l (extra_row_visits). Like fill_unowned_even's slots they depend only on the grid and its receive lists, so
+  ! they are listed once per halo_epoch (HALO RULES 5)
+  type :: Visit_List
+     integer, allocatable :: p_par(:), c(:)     ! level l patch and number of its child patch
+     integer, allocatable :: i_chd(:), j_chd(:) ! the visit's node in the child patch (one or both are PATCH_SIZE)
+  end type Visit_List
+  type :: Extra_Row_List
+     logical          :: found = .false.
+     type(Visit_List) :: s ! Prolong_scalar
+     type(Visit_List) :: u ! Reconstruct_outer_velo
+  end type Extra_Row_List
+  type(Extra_Row_List), allocatable, target :: extra_row(:,:)      ! (local Domain, min_level-1:max_level)
+  integer                                   :: extra_row_epoch = 0 ! halo_epoch of extra_row
+
   
   real(dp), parameter :: Iu_Base_Wgt(9) = [16.0_dp, -1.0_dp, 1.0_dp, 1.0_dp, -1.0_dp, -1.0_dp, -1.0_dp, 1.0_dp, 1.0_dp] / 16.0_dp
   
@@ -708,9 +723,10 @@ contains
              do v = scalars(1), scalars(2)
                 scalar => scaling(v,k)%data(d)%elts
                 wc_s   => wavelet(v,k)%data(d)%elts
-                call apply_interscale_d2 (Prolong_scalar, grid(d), l, z_null, 0, 1) 
+                call apply_interscale_d2 (Prolong_scalar, grid(d), l, z_null, 0, 0)
+                call extra_row_visits (grid(d), l, velocity = .false.) ! the slots at PATCH_SIZE that nothing else writes
                 call fill_unowned_even (grid(d), l, count_parents = k == 1 .and. v == scalars(1)) ! Reconstruct_scalar reads them
-                nullify (scalar, wc_s)
+nullify (scalar, wc_s)
              end do
           end do
        end do
@@ -725,14 +741,15 @@ contains
              velo => scaling(S_VELO,k)%data(d)%elts
              wc_u => wavelet(S_VELO,k)%data(d)%elts
              call apply_to_penta_d (zero_penta_corners, grid(d), l, z_null) ! Interp_outer_velo reads them at level l
-             call apply_interscale_d2 (Reconstruct_outer_velo, grid(d), l, z_null, 0, 1) 
+             call apply_interscale_d2 (Reconstruct_outer_velo, grid(d), l, z_null, 0, 0)
+             call extra_row_visits (grid(d), l, velocity = .true.) ! the edges at PATCH_SIZE that nothing else writes
              call apply_to_penta_d (Reconstruct_velo_penta, grid(d), l, z_null)
              nullify (velo, wc_u)
           end do
        end do
 
        call update_bdry__finish (scaling(scalars(1):scalars(2),:), l+1)
-       call update_bdry__start (scaling(S_VELO,:),                 l+1)
+call update_bdry__start (scaling(S_VELO,:),                 l+1)
 
        ! Prolong scalars at finer nodes not existing at coarser grid (interpolate and add wavelet coefficients)
        do k = 1, size(scaling,2)
@@ -1163,8 +1180,174 @@ contains
   end subroutine Prolong_scalar
   
 
+  subroutine extra_row_visits (dom, l, velocity)
+    ! inverse_wavelet_transform: Prolong_scalar (velocity false, on scalar and wc_s) or Reconstruct_outer_velo (velocity
+    ! true, on velo and wc_u) at the visits of the extra row that are needed.
+    !
+    ! A visit at child node (i_chd, j_chd) writes the scalar at that node, or the six outer edges at that node and its
+    ! E, NE and N neighbours. The transform visits i_chd, j_chd = 0, 2, .., PATCH_SIZE-2 of every child patch: the slots
+    ! of the patch itself. The visits of the extra row (i_chd or j_chd = PATCH_SIZE) write the first row or column of
+    ! the neighbouring patch (regions JPLUS, IPLUS, IJPLUS), and all but a few of them compute values that are never
+    ! read:
+    ! - where that neighbour is a patch of this Domain (neigh > 0), it is a child of a level l patch as well, so the
+    !   loop over the patches computes the same slots in it, from the same parent values and wavelets;
+    ! - where it is a halo strip (neigh < 0) and every slot the visit writes is fed (halo_slot_fed, halo_edge_fed),
+    !   the exchange of level l+1 that follows in inverse_wavelet_transform replaces what the visit wrote before
+    !   anything reads it, and a send list never holds a halo slot (HALO RULES 2).
+    ! Only the other visits are made here: those that write an unfed halo slot, which nothing else sets (HALO RULES 6:
+    ! Reconstruct_scalar and the next level's stencils read them), and those of a region without storage, as before.
+    ! find_extra_rows lists them once per grid change.
+    implicit none
+
+    type(Domain), intent(inout) :: dom
+    integer,      intent(in)    :: l
+    logical,      intent(in)    :: velocity
+
+    integer                        :: c, i_par, j_par, m, p_chd, p_par
+    integer, dimension(N_BDRY+1)   :: offs_chd, offs_par
+    integer, dimension(2,N_BDRY+1) :: dims_chd, dims_par
+    type(Extra_Row_List), pointer  :: rows
+    type(Visit_List),     pointer  :: visits
+
+    rows => extra_rows (dom, l)
+    if (velocity) then
+       visits => rows%u
+    else
+       visits => rows%s
+    end if
+
+    p_par = -1
+    c     = -1
+    do m = 1, size (visits%p_par)
+       if (visits%p_par(m) /= p_par .or. visits%c(m) /= c) then ! the visits of a child patch follow each other
+          p_par = visits%p_par(m)
+          c     = visits%c(m)
+          p_chd = dom%patch%elts(p_par+1)%children(c)
+          call get_offs_Domain (dom, p_par, offs_par, dims_par)
+          call get_offs_Domain (dom, p_chd, offs_chd, dims_chd)
+       end if
+       i_par = visits%i_chd(m)/2 + chd_offs(1,c)
+       j_par = visits%j_chd(m)/2 + chd_offs(2,c)
+
+       if (velocity) then
+          call Reconstruct_outer_velo (dom, i_par, j_par, visits%i_chd(m), visits%j_chd(m), z_null, &
+               offs_par, dims_par, offs_chd, dims_chd)
+       else
+          call Prolong_scalar (dom, i_par, j_par, visits%i_chd(m), visits%j_chd(m), z_null, &
+               offs_par, dims_par, offs_chd, dims_chd)
+       end if
+    end do
+  end subroutine extra_row_visits
+
+
+  function extra_rows (dom, l) result (rows)
+    ! extra_row_visits' lists of Domain dom at level l, made at the first call after each grid change
+    implicit none
+
+    type(Domain),         intent(in) :: dom
+    integer,              intent(in) :: l
+    type(Extra_Row_List), pointer    :: rows
+
+    if (allocated (extra_row)) then
+       if (extra_row_epoch /= halo_epoch .or. size (extra_row,1) /= size (grid)) deallocate (extra_row)
+    end if
+    if (.not. allocated (extra_row)) then
+       allocate (extra_row(size(grid),min_level-1:max_level))
+       extra_row_epoch = halo_epoch
+    end if
+
+    rows => extra_row(dom%id+1,l)
+    if (.not. rows%found) call find_extra_rows (dom, l, rows)
+  end function extra_rows
+
+
+  subroutine find_extra_rows (dom, l, rows)
+    ! The visits of extra_row_visits, in the order of the former loop over (0,1): for each child of a level l patch, the
+    ! visits with i_chd or j_chd = PATCH_SIZE whose region (JPLUS, IPLUS or IJPLUS: every slot a visit writes lies in
+    ! one region) is not a patch of this Domain and, if it is a halo strip, holds a slot the visit writes that is unfed
+    implicit none
+
+    type(Domain),         intent(in)    :: dom
+    integer,              intent(in)    :: l
+    type(Extra_Row_List), intent(inout) :: rows
+
+    integer                        :: c, d, e, i_chd, id1, id2, j, j_chd, m_s, m_u, n, p_chd, p_par, s
+    integer, dimension(N_BDRY+1)   :: offs_chd
+    integer, dimension(2,N_BDRY+1) :: dims_chd
+    logical                        :: keep_s, keep_u
+
+    n = dom%lev(l)%length * N_CHDRN * (PATCH_SIZE+1) ! at most PATCH_SIZE+1 extra-row visits per child patch (trimmed below)
+    allocate (rows%s%p_par(n), rows%s%c(n), rows%s%i_chd(n), rows%s%j_chd(n))
+    allocate (rows%u%p_par(n), rows%u%c(n), rows%u%i_chd(n), rows%u%j_chd(n))
+
+    d   = dom%id + 1
+    m_s = 0
+    m_u = 0
+    do j = 1, dom%lev(l)%length
+       p_par = dom%lev(l)%elts(j)
+
+       do c = 1, N_CHDRN
+          p_chd = dom%patch%elts(p_par+1)%children(c)
+          if (p_chd == 0) cycle
+          call get_offs_Domain (dom, p_chd, offs_chd, dims_chd)
+
+          do j_chd = 0, PATCH_SIZE, 2
+             do i_chd = 0, PATCH_SIZE, 2
+                if (i_chd < PATCH_SIZE .and. j_chd < PATCH_SIZE) cycle ! inside the patch
+
+                if (i_chd < PATCH_SIZE) then
+                   s = JPLUS
+                else
+                   s = merge (IPLUS, IJPLUS, j_chd < PATCH_SIZE)
+                end if
+                n = dom%patch%elts(p_chd+1)%neigh(s)
+                if (n > 0) cycle ! a patch of this Domain: it computes these slots itself
+
+                keep_s = .true.
+                keep_u = .true.
+                if (n < 0) then ! a halo strip: needed if a slot the visit writes is unfed
+                   keep_s = .not. halo_slot_fed (d, idx (i_chd, j_chd, offs_chd, dims_chd))
+                   keep_u = .false.
+                   do e = 1, EDGE
+                      id1 = idx (i_chd + end_pt(1,1,e), j_chd + end_pt(2,1,e), offs_chd, dims_chd)
+                      id2 = idx (i_chd + end_pt(1,2,e), j_chd + end_pt(2,2,e), offs_chd, dims_chd)
+                      if (.not. (halo_edge_fed (d, EDGE*id1+e-1) .and. halo_edge_fed (d, EDGE*id2+e-1))) keep_u = .true.
+                   end do
+                end if
+
+                if (keep_s) then
+                   m_s = m_s + 1
+                   rows%s%p_par(m_s) = p_par
+                   rows%s%c(m_s)     = c
+                   rows%s%i_chd(m_s) = i_chd
+                   rows%s%j_chd(m_s) = j_chd
+                end if
+                if (keep_u) then
+                   m_u = m_u + 1
+                   rows%u%p_par(m_u) = p_par
+                   rows%u%c(m_u)     = c
+                   rows%u%i_chd(m_u) = i_chd
+                   rows%u%j_chd(m_u) = j_chd
+                end if
+             end do
+          end do
+       end do
+    end do
+
+    rows%s%p_par = rows%s%p_par(1:m_s)
+    rows%s%c     = rows%s%c(1:m_s)
+    rows%s%i_chd = rows%s%i_chd(1:m_s)
+    rows%s%j_chd = rows%s%j_chd(1:m_s)
+    rows%u%p_par = rows%u%p_par(1:m_u)
+    rows%u%c     = rows%u%c(1:m_u)
+    rows%u%i_chd = rows%u%i_chd(1:m_u)
+    rows%u%j_chd = rows%u%j_chd(1:m_u)
+    rows%found = .true.
+  end subroutine find_extra_rows
+
+
   subroutine fill_unowned_even (dom, l, count_parents)
-    ! Prolong_scalar with zero wavelets, for slots outside Prolong_scalar's range that no exchange feeds.
+! Prolong_scalar with zero wavelets, for slots outside Prolong_scalar's range that no exchange feeds.
     !
     ! Reconstruct_scalar reads the even level l+1 nodes at -2 and PATCH_SIZE around each patch. Prolong_scalar
     ! (range 0..PATCH_SIZE) writes those at PATCH_SIZE, with the update step of this patch's own wavelets. The
