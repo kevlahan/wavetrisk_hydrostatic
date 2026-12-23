@@ -133,17 +133,15 @@ def average_fine_vti(A, B):
             continue
         fine_edges = np.linspace(0.0, 1.0, nf[axis])
         coarse_edges = np.linspace(0.0, 1.0, nc[axis])
-        midpoints = (coarse_edges[:-1] + coarse_edges[1:]) / 2
-        groups = np.searchsorted(midpoints, fine_edges, side="left")
-        weights = (groups[None, :] == np.arange(nc[axis])[:, None]).astype(float)
-        point_weights.append(weights / weights.sum(axis=1, keepdims=True))
-        # Exact fractional overlap of fine and coarse cells, normalized by
-        # the width of each coarse cell. This also handles noninteger ratios.
+        # Exact fractional overlap of fine and coarse cells, normalized by the width
+        # of each coarse cell. Points use the cells around them (half cells at the ends),
+        # so the thickness-weighted mean is preserved. This also handles noninteger ratios.
+        point_weights.append(overlap_weights(half_cell_edges(fine_edges), half_cell_edges(coarse_edges)))
         cell_weights.append(overlap_weights(fine_edges, coarse_edges))
 
     print(f"VTI resolution differs: averaging finer {fine_label} {tuple(map(int, nf))} "
-          f"to coarser {tuple(map(int, nc))} (point neighborhood means; "
-          "cell overlap-weighted means; latitude overlaps weighted by area).")
+          f"to coarser {tuple(map(int, nc))} (overlap-weighted means of points and cells; "
+          "latitude overlaps weighted by area).")
     averaged = coarse.NewInstance()
     averaged.CopyStructure(coarse)
     averaged.GetFieldData().ShallowCopy(fine.GetFieldData())
