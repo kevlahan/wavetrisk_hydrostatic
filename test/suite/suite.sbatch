@@ -3,7 +3,7 @@
 #   sbatch -J SU-suite -N2 --exclusive -t 1:00:00 -o suite-%j.out test/suite/suite.sbatch [WORK] [GROUPS] [suite.py options]
 # Builds (test/suite/build.sh), then runs the suite (test/suite/suite.py) inside the allocation; the verdict is the last
 # line of the output (SUITE PASS or SUITE FAIL). Submit from the top of the tree. Valgrind (slow) is a separate job:
-#   sbatch -J SU-valgrind -N1 --exclusive -t 2:00:00 -o valgrind-%j.out test/suite/suite.sbatch WORK valgrind
+#   sbatch -J SU-valgrind -N1 --exclusive -t 1:00:00 -o valgrind-%j.out test/suite/suite.sbatch WORK valgrind
 # (on bbserv: a Zen 3 node, -x bb13; WORK must already hold the builds and the day-1 run cH0, made by the first job).
 set -u
 # SU_MODULES replaces the module list, e.g. another compiler to check a new installation against the stored references

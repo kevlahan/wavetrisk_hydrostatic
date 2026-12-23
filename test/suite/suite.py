@@ -477,33 +477,48 @@ def reference(label, t):
 
 
 # ---- valgrind ---------------------------------------------------------------------------------------------------------
-def vg_ours(fr, exe):
-    f = fr.findtext('file') or ''; o = fr.findtext('obj') or ''
-    return f.endswith('.f90') and (o == exe or not o or 'libgfortran' not in o)
+MPI_LIBS = ('libmpi', 'libucp', 'libuct', 'libucs', 'libucm', 'libibverbs', 'libmlx5', 'librdmacm', 'libxpmem', 'libfabric',
+            'libpmi', 'libhwloc', 'libpsm')
+
+
+def vg_ours(fr):
+    return (fr.findtext('file') or '').endswith('.f90')
 
 
 def valgrind(label, t):
+    """Memcheck XML of every process. Each error is classified by its stack: 'ours' if the innermost frame is a WAVETRISK
+    source (FAIL); 'MPI' if a frame below WAVETRISK's first is in an MPI, UCX or InfiniBand library (counted only: their
+    internals, MPI_Init and MPI_Finalize included); 'library' if it is in another library called from WAVETRISK (WARN, listed);
+    'other' if no frame is ours. Files of processes forked to run zstd (no error, cut at the exec) are skipped."""
     r = RES.get(t)
     if r is None or r.get('err'): verdict(label, False, [f'{t} not run' + (f': {r["err"]}' if r else '')]); return
-    exe = os.path.realpath(W / 'bin' / RUNS[t]['exe'])
     files = sorted((W / 'runs' / t).glob('vg-*.xml'))
     if not files: verdict(label, False, [f'no valgrind output (rc {r["rc"]})']); return
-    ours, via, other = {}, {}, 0
+    ours, lib = {}, {}; nmpi = nother = nproc = nfork = 0
     for p in files:
         try: root = ET.parse(p).getroot()
-        except ET.ParseError: root = ET.fromstring(p.read_text(errors='replace').split('</valgrindoutput>')[0] + '</valgrindoutput>')
+        except ET.ParseError:
+            if '<error>' not in p.read_text(errors='replace'): nfork += 1; continue
+            raise
+        nproc += 1
         for e in root.iter('error'):
             kind = e.findtext('kind'); st = e.find('stack')
             frs = list(st.iter('frame')) if st is not None else []
-            our = [f for f in frs if vg_ours(f, exe)]
-            if not our: other += 1; continue
+            our = [f for f in frs if vg_ours(f)]
+            if not our: nother += 1; continue
             f = our[0]; key = (kind, f.findtext('fn'), f'{f.findtext("file")}:{f.findtext("line")}')
-            (ours if frs and frs[0] is f else via)[key] = (ours if frs and frs[0] is f else via).get(key, 0) + 1
+            if f is frs[0]: ours[key] = ours.get(key, 0) + 1; continue
+            inner = frs[:frs.index(f)]   # the library frames below WAVETRISK's first
+            if any((x.findtext('obj') or '').split('/')[-1].startswith(MPI_LIBS) for x in inner): nmpi += 1; continue
+            obj = (frs[0].findtext('obj') or '').split('/')[-1]
+            key = key + ((frs[0].findtext('fn') or obj),)
+            lib[key] = lib.get(key, 0) + 1
     ok = not ours and r['rc'] == 0
-    msg = [f'{len(files)} ranks, rc {r["rc"]}, errors in our code {sum(ours.values())} ({len(ours)} sites), '
-           f'in libraries called from our code {sum(via.values())} ({len(via)} sites), other {other}']
+    msg = [f'{nproc} processes ({nfork} forked for zstd skipped), rc {r["rc"]}: errors in WAVETRISK {sum(ours.values())} '
+           f'({len(ours)} sites), in other libraries called from it {sum(lib.values())} ({len(lib)} sites), inside MPI '
+           f'{nmpi}, without a WAVETRISK frame {nother}']
     for k, n in sorted(ours.items(), key=lambda x: -x[1])[:8]: msg.append(f'{k[0]} in {k[1]} ({k[2]}) x{n}')
-    for k, n in sorted(via.items(), key=lambda x: -x[1])[:6]: msg.append(f'WARN {k[0]} via {k[1]} ({k[2]}) x{n}')
+    for k, n in sorted(lib.items(), key=lambda x: -x[1])[:6]: msg.append(f'WARN {k[0]} in {k[3]} called from {k[1]} ({k[2]}) x{n}')
     verdict(label, ok, msg)
 
 
