@@ -414,7 +414,11 @@ def vtk_onoff(label, v, a):
 
 
 # ---- reference results ----------------------------------------------------------------------------------------------
-TOL = dict(thr=1e-6, dof=0.01, dt=1e-6, ke=1e-6)
+# Tolerances, from the same runs built with gcc 13.2 + netlib LAPACK against references from gcc 16.2 + OpenBLAS
+# (bbserv, 23 Dec 2026): thresholds of every variable within 1e-15 relative, except drake's mass thresholds (variable 1:
+# norms of the small layer-mass perturbation, which the free-surface solve sets only to its tolerance) within 3.2e-7;
+# kinetic energy within 1.2e-10; dof and dt identical
+TOL = dict(thr=1e-8, thr_mass_drake=1e-5, dof=0.01, dt=1e-6, ke=1e-8)
 
 
 def store_ref():
@@ -449,23 +453,26 @@ def reference(label, t):
     msg = []; ok = len(ra) == len(rr) and len(ta) == len(rt)
     if not ok:
         verdict(label, False, [f'steps {len(ra)}/{len(rr)}, thr.txt lines {len(ta)}/{len(rt)}']); return
-    L = nlayers(t); worst = (0.0, None)
+    L = nlayers(t); worst = {}   # variable -> (largest relative difference, where)
     for i, (x, y) in enumerate(zip(ta, rt)):
         for j, (p, q) in enumerate(zip(x.split()[1:], y.split()[1:])):
             fp, fq = hexf(p), hexf(q); d = abs(fp - fq) / max(abs(fq), 1e-300)
-            if d > worst[0]: worst = (d, f'step {i // L + 1}, layer {x.split()[0]}, variable {j + 1}')
+            if d > worst.get(j + 1, (-1.0,))[0]: worst[j + 1] = (d, f'step {i // L + 1}, layer {x.split()[0]}')
     dd = max(abs(num(x, 'dof') - num(y, 'dof')) / num(y, 'dof') for x, y in zip(ra, rr))
     dt_key = r'dt \[s\]' if t.startswith('d') else r'dt'
     ddt = max(abs(num(x, dt_key) - num(y, dt_key)) / abs(num(y, dt_key)) for x, y in zip(ra, rr))
-    msg.append(f'thresholds max rel diff {worst[0]:.1e}' + (f' ({worst[1]})' if worst[1] else ''))
+    tol = {v: TOL['thr_mass_drake'] if v == 1 and RUNS[t]['case'] == 'drake' else TOL['thr'] for v in worst}
+    msg.append('thresholds max rel diff by variable ' + ', '.join(
+        f'{v}: {d:.1e}' + (f' ({w}) > {tol[v]:.0e}' if d > tol[v] else '') for v, (d, w) in sorted(worst.items())))
     msg.append(f'dof max rel diff {dd:.1e}, dt max rel diff {ddt:.1e}')
-    ok = worst[0] <= TOL['thr'] and dd <= TOL['dof'] and ddt <= TOL['dt']
+    ok = all(d <= tol[v] for v, (d, _) in worst.items()) and dd <= TOL['dof'] and ddt <= TOL['dt']
     if re_ is not None:
         dk = max((abs(float(x.split()[0]) - float(y.split()[0])) / abs(float(y.split()[0]))
                   for x, y in zip(ea, re_) if float(y.split()[0])), default=0.0)
         msg.append(f'KE max rel diff {dk:.1e}'); ok &= dk <= TOL['ke']
     msg.insert(0, f'not bitwise; {len(ra)} steps ' + ('within' if ok else 'OUTSIDE') +
-               f' tolerances (thr {TOL["thr"]:.0e}, dof {TOL["dof"]:.0e}, dt {TOL["dt"]:.0e}, KE {TOL["ke"]:.0e})')
+               f' tolerances (thresholds {TOL["thr"]:.0e}, drake mass thresholds {TOL["thr_mass_drake"]:.0e}, dof {TOL["dof"]:.0e},'
+               f' dt {TOL["dt"]:.0e}, KE {TOL["ke"]:.0e})')
     verdict(label, ok, msg)
 
 
