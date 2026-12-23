@@ -64,16 +64,14 @@ def delete_files(pattern) :
             except Exception as e:
                 print(f"Failed to delete {file_path}: {e}")
 
-def spherical_areas(data):
-    """Areas on the unit sphere of the cells of a lon-lat (degrees) polygonal mesh.
+def fan_areas(xyz, cells):
+    """Areas on the unit sphere of polygons with vertices xyz (unit vectors).
 
-    Each polygon is split into a fan of spherical triangles, whose areas are their
-    spherical excesses. Cells that collapse on the sphere (map edge at a pole) get 0.
+    cells is a vtkCellArray. Each polygon is split into a fan of spherical triangles,
+    whose areas are their spherical excesses; cells that collapse on the sphere get 0.
     """
-    lon, lat = np.deg2rad(vtk_to_numpy(data.GetPoints().GetData())[:, :2].astype(float)).T
-    xyz = np.column_stack((np.cos(lat) * np.cos(lon), np.cos(lat) * np.sin(lon), np.sin(lat)))
-    offsets = vtk_to_numpy(data.GetPolys().GetOffsetsArray())
-    points = vtk_to_numpy(data.GetPolys().GetConnectivityArray())
+    offsets = vtk_to_numpy(cells.GetOffsetsArray())
+    points = vtk_to_numpy(cells.GetConnectivityArray())
     start, size = offsets[:-1], np.diff(offsets)
     def dot(p, q):
         return np.einsum("ij,ij->i", p, q)
@@ -85,6 +83,54 @@ def spherical_areas(data):
     area = np.abs(area)
     area[area < 1e-14] = 0.0
     return area
+
+
+def lonlat_to_xyz(lon_lat):
+    lon, lat = np.deg2rad(np.asarray(lon_lat, dtype=float)[:, :2]).T
+    return np.column_stack((np.cos(lat) * np.cos(lon), np.cos(lat) * np.sin(lon), np.sin(lat)))
+
+
+def spherical_areas(data):
+    """Areas on the unit sphere of the cells of a lon-lat (degrees) polygonal mesh.
+
+    Each polygon is split into a fan of spherical triangles, whose areas are their
+    spherical excesses. Cells that collapse on the sphere (map edge at a pole) get 0.
+    """
+    return fan_areas(lonlat_to_xyz(vtk_to_numpy(data.GetPoints().GetData())), data.GetPolys())
+
+
+def is_lonlat(data):
+    """True for a mesh in lon-lat degrees (z = 0), False for a mesh on the sphere in x, y, z."""
+    p = vtk_to_numpy(data.GetPoints().GetData())
+    return (np.abs(p[:, 2]).max(initial=0) == 0 and np.abs(p[:, 0]).max(initial=0) <= 360
+            and np.abs(p[:, 1]).max(initial=0) <= 90)
+
+
+def sphere_cell_areas(data):
+    """Areas on the unit sphere of the cells of a vtkPolyData or vtkUnstructuredGrid of
+    polygons, in lon-lat degrees (xyz2lonlat.py) or in x, y, z on the sphere (WaveTRISK
+    exports). Multiply by the radius squared for physical areas."""
+    p = vtk_to_numpy(data.GetPoints().GetData()).astype(float)
+    if is_lonlat(data):
+        xyz = lonlat_to_xyz(p)
+    else:
+        xyz = p / np.linalg.norm(p, axis=1)[:, None]
+    cells = data.GetPolys() if data.IsA("vtkPolyData") else data.GetCells()
+    if cells.GetNumberOfCells() != data.GetNumberOfCells():
+        raise ValueError("the mesh has cells that are not polygons")
+    return fan_areas(xyz, cells)
+
+
+def sphere_point_areas(data, cell_area=None):
+    """Area of each point: each cell gives an equal share of its area to its vertices."""
+    if cell_area is None:
+        cell_area = sphere_cell_areas(data)
+    cells = data.GetPolys() if data.IsA("vtkPolyData") else data.GetCells()
+    offsets = vtk_to_numpy(cells.GetOffsetsArray())
+    size = np.diff(offsets)
+    share = np.repeat(np.divide(cell_area, size, out=np.zeros(len(size)), where=size > 0), size)
+    return np.bincount(vtk_to_numpy(cells.GetConnectivityArray()), weights=share,
+                       minlength=data.GetNumberOfPoints())
 
 
 def extract_band_with_area(data, lat1, lat2):
