@@ -1,5 +1,6 @@
 module adapt_mod
   use kind_mod,         only : dp
+  use shared_mod,       only : ROOT_LEVEL
   
   use shared_mod,       only : ADJZONE, EDGE, level_start, level_end, N_BDRY, n_node_old, n_patch_old, NONE, &
        scalars, S_VELO, z_null
@@ -22,7 +23,8 @@ module adapt_mod
 
   use wavelet_mod, only : compute_scalar_wavelets, compute_velo_wavelets, compute_velo_wavelets_penta, zero_penta_corners, &
        inverse_scalar_transform, inverse_velo_transform, inverse_wavelet_transform, restrict_velo, &
-       restrict_increment, split_increment, split_interp_init
+       root_scalar_wavelets, root_velo_wavelets, prepare_root_corner_velo, restrict_increment, split_increment, &
+       split_interp_init
 
   implicit none
 
@@ -259,27 +261,54 @@ contains
     logical,           optional, intent(in)    :: inverse
 
     integer :: d, k, l, l_start, v
+    logical :: root_details
 
-
-    call zero_float (wavelet)
-
+    ! l_start0 = level_start-1 also computes the wavelets of level_start (relative to the level below)
+    root_details = .false.
     if (present(l_start0)) then
        l_start = l_start0
-       do k = 1, size(scaling,2)
-          do d = 1, size(grid)
-             velo => scaling(S_VELO,k)%data(d)%elts
-             call apply_interscale_d (restrict_velo, grid(d), level_start-1, k, 0, 0)
-             nullify (velo)
-          end do
-       end do
-       scaling(S_VELO,:)%bdry_uptodate = .false. ! restriction changed level_start-1
+       if (l_start0 < level_start) then
+          if (ROOT_LEVEL < level_start) then ! restrict velocity onto the scaffold level below level_start
+             do k = 1, size(scaling,2)
+                do d = 1, size(grid)
+                   velo => scaling(S_VELO,k)%data(d)%elts
+                   call apply_interscale_d (restrict_velo, grid(d), level_start-1, k, 0, 0)
+                   nullify (velo)
+                end do
+             end do
+             scaling(S_VELO,:)%bdry_uptodate = .false. ! restriction changed level_start-1
+          else ! computational root level: no level below (see root_scalar_wavelets and root_velo_wavelets)
+             root_details = .true.
+             l_start      = level_start
+          end if
+       end if
     else
        l_start = level_start
     end if
 
     call update_bdry (scaling, NONE, 904)
+    if (root_details) call prepare_root_corner_velo (scaling(S_VELO,:))
 
+    ! One layer at a time from the zeros to the compression, so that a layer's wavelets stay in the cache throughout. Layers
+    ! are independent of each other
     do k = 1, size(scaling,2)
+       call zero_float (wavelet(:,k))
+
+       if (root_details) then
+          do d = 1, size(grid)
+             do v = scalars(1), scalars(2)
+                scalar => scaling(v,k)%data(d)%elts
+                wc_s   => wavelet(v,k)%data(d)%elts
+                call root_scalar_wavelets (grid(d))
+                nullify (scalar, wc_s)
+             end do
+             velo => scaling(S_VELO,k)%data(d)%elts
+             wc_u => wavelet(S_VELO,k)%data(d)%elts
+             call root_velo_wavelets (grid(d), d, k)
+             nullify (velo, wc_u)
+          end do
+          wavelet(:,k)%bdry_uptodate = .false.
+       end if
        do l = l_start, level_end-1
           do d = 1, size(grid)
              do v = scalars(1), scalars(2)
@@ -297,8 +326,9 @@ contains
           end do
           wavelet(:,k)%bdry_uptodate = .false.
        end do
+
+       call compress_wavelets (wavelet(:,k:k))
     end do
-    call compress_wavelets (wavelet)
     if (present (inverse)) then
        if (.not. inverse) then
           call poison_zero (scaling) ! ZERO-node poison build only (zero_poison_mod)
@@ -430,15 +460,16 @@ contains
     implicit none
     type(Float_Field), intent(inout) :: dst
     type(Float_Field), intent(in)    :: src
-    integer :: d
+    integer :: d, n
 
     dst%pos           = src%pos
     dst%bdry_tag      = src%bdry_tag
     dst%bdry_uptodate = src%bdry_uptodate
     dst%bdry_epoch    = src%bdry_epoch
     do d = 1, size (src%data)
-       dst%data(d)%length  = src%data(d)%length
-       dst%data(d)%elts(:) = src%data(d)%elts(:)
+       n = src%data(d)%length ! the storage beyond it is spare (dyn_arrays grown_size) and is never read
+       dst%data(d)%length    = n
+       dst%data(d)%elts(1:n) = src%data(d)%elts(1:n)
     end do
   end subroutine copy_field
 
@@ -516,8 +547,6 @@ contains
     
     integer :: d, k, l, l_start
 
-    call zero_float (wavelet)
-
     if (.not. present(l_start0)) then
        l_start = level_start
     else
@@ -526,7 +555,8 @@ contains
 
     call update_bdry (scaling, NONE, 906)
 
-    do k = 1, size (scaling)
+    do k = 1, size (scaling) ! one layer at a time (WT_after_step)
+       call zero_float (wavelet(k))
        do l = l_start, level_end-1
           do d = 1, size(grid)
              scalar => scaling(k)%data(d)%elts
@@ -536,8 +566,8 @@ contains
           end do
           wavelet(k)%bdry_uptodate = .false.
        end do
+       call compress_wavelets_scalar (wavelet(k))
     end do
-    call compress_wavelets_scalar (wavelet)
     if (present (inverse)) then
        if (.not. inverse) return
     end if
@@ -561,6 +591,7 @@ contains
        l_start = level_start
     else
        l_start = l_start0
+       if (l_start0 < level_start) then ! restrict velocity onto the scaffold level below level_start
        do k = 1, size(scaling)
           do d = 1, size(grid)
              velo => scaling(k)%data(d)%elts
@@ -569,6 +600,7 @@ contains
           end do
        end do
        scaling%bdry_uptodate = .false. ! restriction changed level_start-1
+       end if
     end if
 
     call update_bdry (scaling, NONE, 907)

@@ -1,6 +1,8 @@
 module refine_patch_mod
   use kind_mod,   only : dp
   
+  use shared_mod, only : MIN_LEVEL_PATCH ! first patch at MIN_LEVEL
+  
   use shared_mod, only : ADJSPACE, BDRY_THICKNESS, EDGE, N_BDRY, N_CHDRN, IMINUSJPLUS, IPLUSJMINUS, N_CHDRN, NONE, POLE, RESTRCT, &
        IJMINUS, JMINUS, WEST, EAST, NORTH, NORTHEAST, &
        min_level, NORTHWEST, SOUTHEAST, z_null, S_DIVU, S_ROTU, S_VELO, RT, DG, UP, ORIGIN, TRIAG, ZERO, FALSE, TRUE, sso,  &
@@ -18,7 +20,8 @@ module refine_patch_mod
   use comm_mpi_mod,   only : comm_masks_mpi, comm_communication_mpi, comm_nodes9_mpi, comm_patch_conn_mpi, &
        merge_halo_marks, sum_int, sync_max_int
 
-  use domain_mod, only : add_patch_Domain, chd_offs, get_offs_Domain, grid, Domain, exner_fun, penal_node, penal_edge, idx, &
+  use domain_mod, only : add_patch_Domain, chd_offs, extend_fields, get_offs_Domain, grid, Domain, exner_fun, penal_node, &
+       penal_edge, idx, &
        id_edge, is_penta, Kt, Kv, sso_param, tke, wav_tke, &
        topography, trend, wav_coeff, horiz_flux, Laplacian_scalar, Laplacian_vector, &
        find_neigh_patch_Domain, add_bdry_patch_Domain
@@ -31,8 +34,9 @@ module refine_patch_mod
 
   private
   public :: refine, refine_patch, refine_patch1, refine_patch2
-  public :: add_second_level, check_child_required, kept_storage, max_level_exceeded, post_refine
+  public :: add_second_level, check_child_required, comm_root_areas, kept_storage, max_level_exceeded, post_refine
   public :: fill_up_level, supp_refresh
+  public :: area_post_comm, connect_children, get_areas, set_areas
   public :: check_pole_rings, pole_ring_exists, pole_ring_required, pole_rings_on
   
   integer, parameter :: DOF_PER_PATCH = PATCH_SIZE * PATCH_SIZE * (EDGE + 1)
@@ -81,7 +85,7 @@ contains
        old_n_patch = grid(d)%patch%length
        allocate (marked(old_n_patch), bdry_marked(grid(d)%bdry_patch%length))
        marked = -1; bdry_marked = -1
-       do p_par = 3, grid(d)%patch%length
+       do p_par = MIN_LEVEL_PATCH+1, grid(d)%patch%length
           do c = 1, N_CHDRN
              p_chd = grid(d)%patch%elts(p_par)%children(c)
              
@@ -141,7 +145,7 @@ contains
        level_end = sync_max_int (level_end)
 
        do d = 1, n_domain(rank+1)
-          do p = 3, grid(d)%patch%length
+          do p = MIN_LEVEL_PATCH+1, grid(d)%patch%length
              call connect_children (grid(d), p-1)
           end do
        end do
@@ -384,7 +388,7 @@ contains
     
     integer, dimension(N_BDRY+1)   :: offs_par, offs_chd
     integer, dimension(2,N_BDRY+1) :: dims_par, dims_chd
-    integer                        :: c, d, i, i_chd, i_par, j, j_chd, j_par, k, lev, num, p_chd, v
+    integer                        :: c, i, i_chd, i_par, j, j_chd, j_par, k, lev, num, p_chd
     integer                        :: id_chd, idE_chd, idNE_chd, idN_chd
     integer                        :: id_par, idE_par, idNE_par, idN_par
 
@@ -454,7 +458,6 @@ contains
     ! Set geometric quantities
     ! (circumcentres, midpoints, primal/dual edge lengths, areas, hexagon/triangle areas and coriolis)
     num = dom%node%length - dom%areas%length
-    d   = dom%id + 1
 
     call extend (dom%ccentre,  TRIAG*num,  ORIGIN)
     call extend (dom%midpt,     EDGE*num,  ORIGIN)
@@ -472,6 +475,36 @@ contains
     call apply_onescale_to_patch  (cpt_triarea, dom, p_chd, z_null, -1, 1)
     call apply_onescale_to_patch  (coriolis,    dom, p_chd, z_null, -1, 1)
     call merged_triangle (dom, p_chd)
+
+    ! Field arrays of the new nodes (not for the scaffolds of root_startup_mod, which have none)
+    if (extend_fields) call extend_patch_fields (dom, num)
+
+    ! Initialize mask and wavelet variables to zero
+    call extend (dom%overl_areas, EDGE*num, Overl_Area(0.0_dp, 0.0_dp))
+    call extend (dom%I_u_wgt,     EDGE*num, Iu_Wgt (0.0_dp))
+    call extend (dom%R_F_wgt,          num, RF_Wgt (0.0_dp))
+    call extend (dom%mask_n,           num, ZERO)
+    call extend (dom%mask_e,      EDGE*num, ZERO)
+    
+    call apply_interscale_to_patch3 (set_WT_wgts, dom, p_par, c, z_null, 0, 0)
+    call apply_interscale_to_patch3 (set_RF_wgts, dom, p_par, c, z_null, 0, 0)
+
+    ! Extend patch level variable
+    num = dom%node%length - dom%level%length
+    call extend (dom%level, num, dom%patch%elts(p_chd+1)%level)
+  end subroutine refine_patch2
+
+
+  subroutine extend_patch_fields (dom, num)
+    ! Field arrays of the num nodes refine_patch2 adds to dom, initialized to zero
+    implicit none
+
+    type(Domain), intent(inout) :: dom
+    integer,      intent(in)    :: num
+
+    integer :: d, k, v
+
+    d = dom%id + 1
 
     ! Initialize domain variables to zero
     call extend (dom%surf_press,     num, 0.0_dp)
@@ -529,20 +562,7 @@ contains
        call extend (Laplacian_scalar(v)%data(d),      num, 0.0_dp)
     end do
     
-    ! Initialize mask and wavelet variables to zero
-    call extend (dom%overl_areas, EDGE*num, Overl_Area(0.0_dp, 0.0_dp))
-    call extend (dom%I_u_wgt,     EDGE*num, Iu_Wgt (0.0_dp))
-    call extend (dom%R_F_wgt,          num, RF_Wgt (0.0_dp))
-    call extend (dom%mask_n,           num, ZERO)
-    call extend (dom%mask_e,      EDGE*num, ZERO)
-    
-    call apply_interscale_to_patch3 (set_WT_wgts, dom, p_par, c, z_null, 0, 0)
-    call apply_interscale_to_patch3 (set_RF_wgts, dom, p_par, c, z_null, 0, 0)
-
-    ! Extend patch level variable
-    num = dom%node%length - dom%level%length
-    call extend (dom%level, num, dom%patch%elts(p_chd+1)%level)
-  end subroutine refine_patch2
+  end subroutine extend_patch_fields
   
 
   subroutine add_second_level
@@ -571,6 +591,16 @@ contains
     call comm_nodes9_mpi (get_areas, set_areas)
     call apply_to_penta (area_post_comm, NONE, z_null)
   end subroutine add_second_level
+
+
+  subroutine comm_root_areas
+    ! Hexagon areas in the halo of the root patches when the root is the coarsest computational level
+    ! (as add_second_level does for the patches it creates at that level)
+    implicit none
+
+    call comm_nodes9_mpi (get_areas, set_areas)
+    call apply_to_penta (area_post_comm, NONE, z_null)
+  end subroutine comm_root_areas
   
 
   subroutine kept_storage (keep)

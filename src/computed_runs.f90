@@ -1,13 +1,14 @@
 module computed_runs_mod
   ! The storage runs that a whole-field update (the Runge-Kutta updates of time_integr_mod, the explicit free-surface
-  ! updates of barotropic_2d_mod) writes, per position (AT_NODE, AT_EDGE) of one Domain: from the first slot of level
-  ! level_start-1 (patch 2) to the end of the field, the runs of get_halo_free_runs (HALO RULES 8 in comm_mpi: every
+  ! updates of barotropic_2d_mod) writes, per position (AT_NODE, AT_EDGE) of one Domain: from the first slot of the
+  ! storage advanced in time (first_step_node: level_start-1, or the root patch and its boundary patches with a
+  ! computational root) to the end of the field, the runs of get_halo_free_runs (HALO RULES 8 in comm_mpi: every
   ! caller runs WT_after_step next, whose exchange writes the fed halo slots) restricted to the computed slots, mask_n
   ! >= TRSK at nodes and mask_e >= TRSK at edges (domain_ops_mod, COMPUTED NODES). The trends are computed there only;
   ! the other slots keep their values until the next inverse wavelet transform rebuilds them.
   use kind_mod,     only : dp
   use shared_mod,   only : AT_EDGE, AT_NODE, EDGE, TRSK
-  use domain_mod,   only : Float_Field, grid
+  use domain_mod,   only : Float_Field, first_step_node, grid
   use patch_mod,    only : PATCH_SIZE
   use comm_mod,     only : halo_edge_fed, halo_slot_fed
   use comm_mpi_mod, only : Halo_Free_Runs, get_halo_free_runs, halo_epoch
@@ -44,7 +45,7 @@ contains
       logical :: on
       type(Halo_Free_Runs), pointer :: hf
 
-      ibeg = (1+2*(pos-1)) * grid(d)%patch%elts(2+1)%elts_start + 1
+      ibeg = (1+2*(pos-1)) * first_step_node (grid(d)) + 1
       hf => get_halo_free_runs (d, pos, ibeg, iend)
       associate (cr => computed_runs(pos))
         if (.not. allocated (cr%first)) allocate (cr%first(256), cr%last(256))

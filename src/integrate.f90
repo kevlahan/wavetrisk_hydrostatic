@@ -3,6 +3,7 @@ module integrate_mod
   ! Routines for integrating over hexagonal and triangular grid and for determing equivalent adaptive triangular grid
   
   use kind_mod,   only : dp
+  use shared_mod, only : ROOT_LEVEL
   use shared_mod, only : ADJZONE, AT_NODE, EDGE, N_BDRY, LORT, UPLT, RT, DG, UP, TRIAG, NORTHWEST, SOUTHEAST, &
        level_start, level_end, z_null
 
@@ -327,7 +328,9 @@ contains
 
   subroutine pre_levelout
     implicit none
-    integer :: d, l, num, t
+    integer :: d, i, j, l, num, t
+    integer :: offs(N_BDRY+1)
+    integer :: dims(2,N_BDRY+1)
 
     ! FIXME cleaner would be to use init_io routine
     call init_Field (active_level,   AT_NODE)
@@ -346,9 +349,20 @@ contains
        active_level%data(d)%elts = grid(d)%level%elts
     end do
 
-    do l = level_end-1, level_start-1, -1
+    do l = level_end-1, max (level_start-1, ROOT_LEVEL), -1
        call apply_interscale (mark_save_chd, l, z_null, 0, 0)
     end do
+
+    if (level_start == ROOT_LEVEL) then ! computational root: mark its triangles as the legacy pass at the level below does
+       do d = 1, size(grid)
+          call get_offs_Domain (grid(d), 1, offs, dims)
+          do j = 0, PATCH_SIZE/2-1
+             do i = 0, PATCH_SIZE/2-1
+                call mark_save_chd (grid(d), i, j, 2*i, 2*j, z_null, offs, dims, offs, dims)
+             end do
+          end do
+       end do
+    end if
     
     do l = level_start, level_end-1
        call apply_interscale (mark_save_par, l, z_null, 0, 0)

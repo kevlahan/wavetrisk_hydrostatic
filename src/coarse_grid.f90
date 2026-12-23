@@ -11,11 +11,13 @@ module coarse_grid_mod
   ! the linf error is smaller for the Heikes and Randall scheme.
 
   use kind_mod,   only : dp
+  use shared_mod, only : ROOT_LEVEL, N_GLO_DOMAIN
+  use patch_mod,  only : PATCH_SIZE
   use shared_mod, only : BDRY_THICKNESS, Coord, DOMAIN_LEVEL, EDGE, N_BDRY, N_ICOSAH_LOZENGE, &
        N_SUB_DOM, N_SUB_DOM_PER_DIM, PATCH_LEVEL, nghb_pt, NONE, ORIGIN, &
        RT, DG, UP, LORT, UPLT, TRIAG, SOUTHWEST, level_end, level_start, min_level, grid_type, z_null, theta_grid, dx_avg
   
-  use arch_mod,       only : loc_id, owner, rank
+  use arch_mod,       only : abort_run, loc_id, owner, rank
   use comm_mod,       only : get_coord, set_coord
   use comm_mpi_mod,   only : comm_nodes3_mpi, sum_real, sync_max_real
   use domain_mod,     only : Domain, get_offs_domain, grid, idx, idx2
@@ -29,11 +31,13 @@ module coarse_grid_mod
 
   private
   public :: read_optim_grid, smooth_Xu, update_geom_check_grid, zrotate
+  public :: dom_id_from_HR_id
   
   integer                                  :: next_fid = 100
   integer,     dimension(2,4), parameter   :: HR_offs = reshape ( [0,0, 1,0, 1,1, 0,1], [2,4] ) 
   real(dp)                                 :: dx_coarse, linf_err, l2_err, linf_err_loc, l2_err_loc
   type(coord), dimension(:,:), allocatable :: new_node
+  type(coord), dimension(:),   allocatable :: file_node ! nodes of the coarse grid file, in its order (read_grid_file)
 
   
 contains
@@ -42,15 +46,18 @@ contains
   subroutine read_optim_grid  
     ! Reads in optimized grid from directory grids
     ! Need to provide a symbolic link to grids directory in working directory
+    !
+    ! The file is read once in a process: at a regrid's in-run restart the nodes of the Domains the rank then has are set
+    ! from the nodes kept in memory
     
     implicit none
     
-    integer        :: d_glo, d_HR, d_sub, fid, loz, p
+    integer        :: d_glo, d_HR, d_sub, first, loz, p
     integer        :: offs(N_BDRY+1)
     integer        :: dims(2,N_BDRY+1)
     character(999) :: filename
 
-    dx_coarse = dx_avg (min_level-1) ! average edge lengths
+    dx_coarse = dx_avg (ROOT_LEVEL) ! average edge lengths
 
     ! Initial error
     call grid_error
@@ -62,28 +69,28 @@ contains
     end if
 
     ! Read optimized grid
-    fid = get_fid()
     if (level_start /= level_end) then
        write (0,'(i2,1x,i2)') level_end, level_start
        write (0,'(a)') "Reading optimized vertices for level_start not equal to level_end not implemented"
        return
     end if
 
-    ! Every rank reads at once: the file is only read, so no turn-taking (one rank at a time between barriers) is needed
-    write (filename, '(a,a,a,i3.3)')  "grids/", trim (grid_type), "_WT_", level_start-1
-    open (unit = fid, file = trim(filename), status = "old", form = "formatted", access = "stream", action = "read")
+    write (filename, '(a,a,a,i3.3)')  "grids/", trim (grid_type), "_WT_", ROOT_LEVEL
+    if (.not. allocated (file_node)) call read_grid_file (trim (filename))
 
-    p = 1
+    p     = 1
+    first = 0
     do d_HR = 1, N_ICOSAH_LOZENGE
        loz = dom_id_from_HR_id (d_HR)
        do d_sub = 1, N_SUB_DOM
           d_glo = loz * N_SUB_DOM + sub_dom_id_from_HR_sub_id (d_sub)
-          if (owner(d_glo+1) == rank) call get_offs_Domain (grid(loc_id(d_glo+1)+1), p, offs, dims)
-          
-          call coord_from_file (d_glo, PATCH_LEVEL, fid, offs, dims, [ 0, 0])
+          if (owner(d_glo+1) == rank) then
+             call get_offs_Domain (grid(loc_id(d_glo+1)+1), p, offs, dims)
+             call coord_from_file (d_glo, PATCH_LEVEL, first, offs, dims, [ 0, 0])
+          end if
+          first = first + 4**PATCH_LEVEL
        end do
     end do
-    close (fid)
 
     call update_geom_check_grid
 
@@ -97,6 +104,8 @@ contains
     end if
   end subroutine read_optim_grid
 
+
+
   
   subroutine smooth_Xu
     
@@ -104,7 +113,7 @@ contains
     
     real(dp) :: tol
 
-    dx_coarse = dx_avg (min_level-1)
+    dx_coarse = dx_avg (ROOT_LEVEL)
     allocate (new_node(maxval(grid(:)%node%length), size(grid)))
     
     ! Initial error
@@ -119,8 +128,8 @@ contains
     tol = 1e-6_dp
     do while (linf_err > tol)
        linf_err_loc = 0.0_dp
-       call apply_onescale (Xu_smooth_cpt,    min_level-1, z_null, 0, 0)
-       call apply_onescale (Xu_smooth_assign, min_level-1, z_null, 0, 0)
+       call apply_onescale (Xu_smooth_cpt,    ROOT_LEVEL, z_null, 0, 0)
+       call apply_onescale (Xu_smooth_assign, ROOT_LEVEL, z_null, 0, 0)
        linf_err = sync_max_real (linf_err_loc)
        
        call update_geom_check_grid
@@ -137,39 +146,52 @@ contains
     deallocate (new_node)
 
     ! Rotate grid
-    call apply_onescale (rotate_grid, min_level-1, z_null,  0, 0)
+    call apply_onescale (rotate_grid, ROOT_LEVEL, z_null,  0, 0)
   end subroutine smooth_Xu
 
   
-  recursive subroutine coord_from_file (d_glo, l, fid, offs, dims, ij0)
+  subroutine read_grid_file (filename)
+    ! Reads the coarse grid file. Every rank reads at once: the file is only read, so no turn-taking is needed
+
+    implicit none
+
+    character(*), intent(in) :: filename
+
+    integer :: fid, n
+
+    allocate (file_node(N_ICOSAH_LOZENGE * N_SUB_DOM * 4**PATCH_LEVEL))
+    fid = get_fid()
+    open (unit = fid, file = filename, status = "old", form = "formatted", access = "stream", action = "read")
+    do n = 1, size (file_node)
+       read (fid,*) file_node(n)
+    end do
+    close (fid)
+  end subroutine read_grid_file
+
+  
+  recursive subroutine coord_from_file (d_glo, l, first, offs, dims, ij0)
+    ! Sets a square of 2**l x 2**l nodes of a Domain of this rank: the nodes first+1 .. first+4**l of the file
     
     implicit none
 
-    integer, intent(in) :: d_glo, l, fid
+    integer, intent(in) :: d_glo, l, first
     integer, intent(in) :: ij0(2)
     integer, intent(in) :: offs(N_BDRY+1)
     integer, intent(in) :: dims(2,N_BDRY+1)
 
-    integer     :: d_loc, id, k
+    integer     :: id, k
     integer     :: ij(2)
-    type(Coord) :: node, node_rot
-
-    d_loc = loc_id(d_glo+1)
+    type(Coord) :: node_rot
 
     do k = 1, 4
        ij = ij0 + HR_offs(:,k)*2**(l-1)
-       id = idx(ij(1), ij(2), offs, dims)
 
        if (l == 1) then
-          read(fid,*) node
-
-          call zrotate (node, node_rot, theta_grid)
-
-          if (owner(d_glo+1) == rank) then
-             grid(d_loc+1)%node%elts(id+1) = project_on_sphere (node_rot)
-          end if
+          id = idx (ij(1), ij(2), offs, dims)
+          call zrotate (file_node(first+k), node_rot, theta_grid)
+          grid(loc_id(d_glo+1)+1)%node%elts(id+1) = project_on_sphere (node_rot)
        else
-          call coord_from_file (d_glo, l-1, fid, offs, dims, ij)
+          call coord_from_file (d_glo, l-1, first + (k-1)*4**(l-1), offs, dims, ij)
        end if
     end do
   end subroutine coord_from_file
@@ -185,14 +207,14 @@ contains
     call comm_nodes3_mpi (get_coord, set_coord)
 
     ! Update geometry
-    call apply_onescale2 (ccentre, min_level-1, z_null, -2, 1)
+    call apply_onescale2 (ccentre, ROOT_LEVEL, z_null, -2, 1)
     do d = 1, size(grid)
        call ccentre_penta (grid(d), 1)
     end do
-    call apply_onescale2 (midpt,   min_level-1, z_null, -1, 2)
+    call apply_onescale2 (midpt,   ROOT_LEVEL, z_null, -1, 2)
 
     ! Fix grid
-    call apply_onescale2 (check_grid, min_level-1, z_null,  0, 0)
+    call apply_onescale2 (check_grid, ROOT_LEVEL, z_null,  0, 0)
 
     ! Communicate new nodes
     call comm_nodes3_mpi (get_coord, set_coord)   

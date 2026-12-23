@@ -13,20 +13,21 @@
 !    Send lists hold only interior slots (create_pack_st2 keeps 0 <= i, j < PATCH_SIZE; pack uses idx__fast on the
 !    patch) and the owner's pole slot, rule 6 (c). The owner's pole slot is sent, so writing it needs the mark like
 !    any interior value.
-! 3. Full and ranged exchanges. update_bdry (f, NONE) exchanges levels level_start-1 .. level_end (coarser levels
-!    are never exchanged) and makes the halos current. update_bdry (f, l) and update_bdry1 (f, l1, l2) exchange
-!    those levels only, between Domains on the same rank (cp_bdry_inside) and on different ranks (MPI) alike, and
-!    leave the flag clear unless the range covers every level. Use a ranged exchange inside a level loop; the reader
-!    after the loop still calls update_bdry (f, NONE). Masks follow the same rule: comm_masks_mpi (l) moves level l
-!    only, comm_masks_mpi (l1, l2) levels l1 .. l2 and comm_masks_mpi (NONE) every level.
+! 3. Full and ranged exchanges. update_bdry (f, NONE) exchanges levels max (level_start-1, ROOT_LEVEL) .. level_end
+!    (coarser levels are never exchanged) and makes the halos current. update_bdry (f, l) and update_bdry1 (f, l1,
+!    l2) exchange those levels only, between Domains on the same rank (copy_local_cached) and on different ranks (MPI)
+!    alike, and leave the flag clear unless the range covers every level. Use a ranged exchange inside a level loop;
+!    the reader after the loop still calls update_bdry (f, NONE). Masks follow the same rule: comm_masks_mpi (l)
+!    moves level l only, comm_masks_mpi (l1, l2) levels l1 .. l2 and comm_masks_mpi (NONE) every level.
 ! 4. Split exchanges. update_bdry__start packs and sends; update_bdry__finish receives and installs. Work on
 !    other fields may run between them. Only ONE split exchange may be open at a time (the buffers and requests
 !    are shared), and the field must not be written, nor its flag changed, between start and finish.
 ! 5. Grid changes. When patches are added the receive lists and plans are rebuilt (comm_communication_mpi).
 !    That advances halo_epoch, so no exchange made before the change counts, for any field; nobody marks fields.
 !    halo_epoch advances on every rank together. What depends only on the grid and its receive lists may be kept
-!    until it changes (other modules read it, only this module changes it): get_halo_free_runs here, and in
-!    wavelet_mod the slot lists of fill_unowned_even and the global count of inverse_wavelet_transform's diagnostic.
+!    until it changes (other modules read it, only this module changes it): get_halo_free_runs and the Domain pair
+!    lists (domain_pairs) here, and in wavelet_mod the slot lists of fill_unowned_even and the global count of
+!    inverse_wavelet_transform's diagnostic.
 ! 6. Unfed slots. A halo slot is unfed when it is in no receive list (halo_slot_fed, halo_edge_fed in comm_mod are
 !    false), so no exchange writes it. There are three kinds: (a) slots with no patch at their level in any Domain (rule 11);
 !    (b) the degenerate corner slots of a pentagon, which duplicate a node or stand for one that does not exist;
@@ -52,10 +53,13 @@
 !    initialisation only (comm_nodes3) and inherited by child patches. Not exchanged, so per copy: areas%part and any
 !    field that is never passed to update_bdry (e.g. diagnostics computed over (0,1) and used in place).
 !    Sums over all nodes count the pole once, in its owner (integrate_hex, apply_to_pole_one_patch, apply_no_bdry).
+!    With a computational root level (ROOT_LEVEL == MIN_LEVEL) the root halo coordinates and geometry are those the
+!    legacy layout has, copied after the exchanges (root_startup_mod, copy_root_part parts 3 and 4). They are made at
+!    start-up with this rule (create_comm_pole on the legacy scaffolds), so the pole copies are identical there too.
 !    The five corner patches at a pole exist at a level together (complete_pole_rings in post_refine, pole_ring_required
 !    in the checkpoint save): the owner's stencil at the pole takes a node and an edge from each of the five.
 ! 8. Runge-Kutta updates. RK_sub_step, RK_sub_step1, RK_sub_step2 and RK_sub_step4 (time_integr) leave out the fed halo
-!    slots at levels level_start-1 .. level_end (get_halo_free_runs), because every caller runs WT_after_step
+!    slots at levels max (level_start-1, ROOT_LEVEL) .. level_end (get_halo_free_runs), because every caller runs WT_after_step
 !    next, whose update_bdry (f, NONE) writes those slots before anything reads them (its velocity restriction on a
 !    final stage reads interior child nodes only). Until that exchange they hold their previous values; the RK update
 !    marks the field stale as usual (rule 2). Slots on a send list (the owner's pole slot) and unfed slots are updated.
@@ -91,19 +95,20 @@ module comm_mpi_mod
   use mpi_f08
 
   use kind_mod,   only : dp
+  use shared_mod, only : ROOT_LEVEL
   use shared_mod, only : AT_NODE, AT_EDGE, Coord, EDGE, N_BDRY, N_GLO_DOMAIN, NONE, POLE, level_start, level_end, run_id, eps, &
        n_domain
 
-  use arch_mod,       only : abort_run, barrier, comm, MPI_IN, MPI_DP, MPI_SP, glo_id, n_process, owner, rank
+  use arch_mod,       only : abort_run, barrier, comm, MPI_IN, MPI_DP, MPI_SP, glo_id, loc_id, n_process, owner, rank
   use comm_mod,       only : init_comm
   use patch_mod,      only : PATCH_SIZE
   use shared_mod,     only : NORTHWEST, SOUTHEAST, ZERO, max_level, min_level
   use dyn_arrays,     only : Int_Array, Float_Array, append, extend, init
-  use domain_mod,     only : Domain, Float_Field, get_offs_Domain, grid, idx
+  use domain_mod,     only : add_partner, Domain, Float_Field, get_offs_Domain, grid, idx
   use domain_ops_mod, only : apply_onescale, apply_onescale__int, apply_to_pole, sub8
 
   use comm_mod,       only : coord_get, coord_set, get9, set9, sync_val, rot_direction, domain_load, &
-       comm_communication, comm_masks, comm_nodes3, comm_nodes9, comm_patch_conn, cp_bdry_inside, set_halo_fed, unpack, &
+       comm_communication, comm_masks, comm_nodes3, comm_nodes9, comm_patch_conn, set_halo_fed, unpack, &
        unpack_comm_struct
 
   implicit none
@@ -188,20 +193,31 @@ module comm_mpi_mod
   type :: Boundary_Group
      integer :: peer, domain
      type(Int_Array) :: slots(AT_NODE:AT_EDGE)
+     ! The slots as storage indices from 1 (abs (slot) + 1), and, for a received edge list, whether the value arrives with
+     ! the opposite sign (slot < 0): the copy loops of prepare/install_cached_boundary then need no index arithmetic or test
+     type(Int_Array) :: idx(AT_NODE:AT_EDGE)
+     logical, allocatable :: neg(:)
   end type Boundary_Group
 
   ! Storage runs (indices from 1) of one Domain and position, from ibeg to iend, without the halo slots that
   ! update_bdry (f, NONE) writes before anything reads them: the receive destinations (MPI and same-rank) whose level
-  ! lies in lo = level_start-1 .. hi = level_end and that no send list reads (HALO RULES 8).
+  ! lies in lo = max (level_start-1, ROOT_LEVEL) .. hi = level_end and that no send list reads (HALO RULES 8).
   ! Dropped with the boundary plans (every grid change), rebuilt when ibeg, iend, lo or hi change.
   type :: Halo_Free_Runs
      integer :: ibeg = -1, iend = -1, lo = -1, hi = -1
      integer, allocatable :: first(:), last(:)
   end type Halo_Free_Runs
 
+  ! Same-rank copies of one plan: the halo slots (to) of Domain dest that Domain src (both on this rank) feeds from its
+  ! interior slots (from), at the plan's levels (of the destination slot), in the order of the pack/unpk lists
+  type :: Local_Copy
+     integer :: src, dest
+     type(Int_Array) :: from(AT_NODE:AT_EDGE), to(AT_NODE:AT_EDGE)
+  end type Local_Copy
   type :: Boundary_Plan
      integer :: first_level, last_level
      type(Boundary_Group), allocatable :: outgoing(:), incoming(:)
+     type(Local_Copy), allocatable :: local(:)
      integer, allocatable :: outgoing_count(:,:), incoming_count(:,:)
      integer, allocatable :: send_peers(:), recv_peers(:)
      type(Boundary_Plan), pointer :: next => null()
@@ -213,6 +229,26 @@ module comm_mpi_mod
 
   type(Boundary_Plan), pointer :: boundary_plans => null()
   type(Halo_Free_Runs), allocatable, target :: halo_free(:,:)
+
+  ! The Domain pairs that exchange anything: a pair (Domain of this rank, Domain of rank r) is listed if one of its
+  ! lists (node or edge) is not empty. send_*: pack lists, in the order rank r, local Domain, Domain of r; recv_*:
+  ! unpk lists, in the order rank r, Domain of r, local Domain. Entry k: loc = local Domain, glo = global id + 1 of
+  ! the other Domain, idx = its index on rank r (glo_id(r,idx) = glo-1); rank r's entries are first(r)..first(r+1)-1.
+  ! Every rank is listed, this one included (same-rank pairs). A loop over the listed pairs visits the non-empty lists
+  ! in the order of the loop over all pairs it replaces, and an unlisted pair has only empty lists, so the loops give
+  ! the same results; their cost is the number of neighbouring pairs, not of all pairs (Domains on this rank x all
+  ! Domains). Built at the first use after a change of the communication structure (halo_epoch, rule 5) or of the
+  ! Domain distribution (n_domain, glo_id); the lists only grow between two changes, both ways together, so a list
+  ! that is empty at the build stays empty until the next change. The build looks at the partners of each Domain
+  ! (domain_mod add_partner) only. WT_PAIRS_CHECK=1 (test) rebuilds the lists from all pairs of Domains at every use and
+  ! stops if the kept lists differ.
+  type :: Pair_Lists
+     integer :: epoch = -1, n_grid = -1
+     integer, allocatable :: n_dom(:), glo_ids(:,:), send_first(:), recv_first(:)
+     type(Int_Array) :: send_loc, send_glo, send_idx, recv_loc, recv_glo, recv_idx
+  end type Pair_Lists
+  type(Pair_Lists), target :: domain_pairs
+  integer :: pairs_check = -1 ! WT_PAIRS_CHECK: -1 not read yet, 0 off, 1 on
 
   ! Counts the changes of the communication structure (new patches, so new halo slots and new plans).
   ! A field's halos are current only if its last full exchange was made in the present epoch.
@@ -240,7 +276,168 @@ contains
        deallocate(old)
     end do
     if (allocated(halo_free)) deallocate(halo_free)
+    domain_pairs%epoch = -1
   end subroutine invalidate_boundary_plans
+
+  subroutine ensure_domain_pairs
+    ! Makes domain_pairs current (see Pair_Lists)
+    type(Pair_Lists) :: fresh
+    character(len=8)   :: val
+    integer            :: st
+
+    if (pairs_check < 0) then
+       call get_environment_variable ('WT_PAIRS_CHECK', val, status = st)
+       pairs_check = 0
+       if (st == 0) then
+          if (trim (val) == '1') pairs_check = 1
+       end if
+    end if
+    if (pairs_current ()) then
+       if (pairs_check == 1) then
+          call build_domain_pairs (fresh, all_pairs = .true.)
+          if (.not. same_pairs (fresh, domain_pairs)) error stop 'domain_pairs: kept lists differ from a rebuild'
+       end if
+       return
+    end if
+    call build_domain_pairs (domain_pairs)
+  contains
+    logical function pairs_current ()
+      pairs_current = .false.
+      if (domain_pairs%epoch /= halo_epoch .or. domain_pairs%n_grid /= size(grid)) return
+      if (.not. allocated(domain_pairs%n_dom) .or. .not. allocated(domain_pairs%glo_ids)) return
+      if (size(domain_pairs%n_dom) /= size(n_domain)) return
+      if (any (domain_pairs%n_dom /= n_domain)) return
+      if (any (shape (domain_pairs%glo_ids) /= shape (glo_id))) return
+      if (any (domain_pairs%glo_ids /= glo_id)) return
+      pairs_current = .true.
+    end function pairs_current
+
+    logical function same_pairs (a, b)
+      type(Pair_Lists), intent(in) :: a, b
+
+      same_pairs = all (a%send_first == b%send_first) .and. all (a%recv_first == b%recv_first) &
+           .and. same_list (a%send_loc, b%send_loc) .and. same_list (a%send_glo, b%send_glo) &
+           .and. same_list (a%send_idx, b%send_idx) .and. same_list (a%recv_loc, b%recv_loc) &
+           .and. same_list (a%recv_glo, b%recv_glo) .and. same_list (a%recv_idx, b%recv_idx)
+    end function same_pairs
+
+    logical function same_list (a, b)
+      type(Int_Array), intent(in) :: a, b
+
+      same_list = a%length == b%length
+      if (same_list) same_list = all (a%elts(1:a%length) == b%elts(1:b%length))
+    end function same_list
+  end subroutine ensure_domain_pairs
+
+  subroutine build_domain_pairs (pairs, all_pairs)
+    ! The Domain pairs with a non-empty list, in the orders Pair_Lists gives. all_pairs (test, WT_PAIRS_CHECK): look at
+    ! every Domain, not at the partners only
+    type(Pair_Lists), intent(inout) :: pairs
+    logical, intent(in), optional   :: all_pairs
+
+    integer :: d, glo, k, n
+    logical :: every
+
+    every = .false.
+    if (present (all_pairs)) every = all_pairs
+
+    pairs%epoch  = halo_epoch
+    pairs%n_grid = size(grid)
+    pairs%n_dom  = n_domain
+    pairs%glo_ids = glo_id
+    call init (pairs%send_loc, 0); call init (pairs%send_glo, 0)
+    call init (pairs%recv_loc, 0); call init (pairs%recv_glo, 0)
+
+    do d = 1, size(grid)
+       n = merge (N_GLO_DOMAIN, grid(d)%partners%length, every)
+       do k = 1, n
+          if (every) then
+             glo = k
+          else
+             glo = grid(d)%partners%elts(k)
+          end if
+          if (grid(d)%pack(AT_NODE,glo)%length > 0 .or. grid(d)%pack(AT_EDGE,glo)%length > 0) then
+             call append (pairs%send_loc, d)
+             call append (pairs%send_glo, glo)
+          end if
+          if (grid(d)%unpk(AT_NODE,glo)%length > 0 .or. grid(d)%unpk(AT_EDGE,glo)%length > 0) then
+             call append (pairs%recv_loc, d)
+             call append (pairs%recv_glo, glo)
+          end if
+       end do
+    end do
+
+    ! From the order local Domain, other Domain. The index of a Domain on its rank increases with its global id
+    call sort_pairs_by_rank (pairs%send_loc, pairs%send_glo, pairs%send_first)
+    call sort_pairs_by_domain (pairs%recv_loc, pairs%recv_glo)
+    call sort_pairs_by_rank (pairs%recv_loc, pairs%recv_glo, pairs%recv_first)
+    call set_index (pairs%send_glo, pairs%send_idx)
+    call set_index (pairs%recv_glo, pairs%recv_idx)
+  contains
+    subroutine set_index (glos, idxs)
+      type(Int_Array), intent(in)    :: glos
+      type(Int_Array), intent(inout) :: idxs
+
+      integer :: i
+
+      call init (idxs, glos%length)
+      do i = 1, glos%length
+         idxs%elts(i) = loc_id(glos%elts(i)) + 1
+      end do
+    end subroutine set_index
+  end subroutine build_domain_pairs
+
+  subroutine sort_pairs_by_rank (loc, glo, first)
+    ! Sorts Domain pairs (local Domain loc, global id + 1 of the other Domain glo) by the rank that owns the other
+    ! Domain, keeping their order within a rank. first(r) is the place of the first pair of rank r, 1 <= r <= n_process,
+    ! and first(n_process+1) is one more than the number of pairs
+    type(Int_Array),      intent(inout) :: loc, glo
+    integer, allocatable, intent(out)   :: first(:)
+
+    integer :: key(glo%length)
+
+    allocate (first(n_process+1))
+    key = owner(glo%elts(1:glo%length)) + 1
+    call counting_sort (key, loc, glo, first)
+  end subroutine sort_pairs_by_rank
+
+  subroutine sort_pairs_by_domain (loc, glo)
+    ! Sorts Domain pairs by the other Domain (glo), keeping their order within a Domain
+    type(Int_Array), intent(inout) :: loc, glo
+
+    integer :: first(N_GLO_DOMAIN+1), key(glo%length)
+
+    key = glo%elts(1:glo%length) ! a copy: the sort changes glo
+    call counting_sort (key, loc, glo, first)
+  end subroutine sort_pairs_by_domain
+
+  subroutine counting_sort (key, loc, glo, first)
+    ! Stable sort of the pairs (loc, glo) by key, 1 <= key <= size (first) - 1; first(k): place of the first pair of key k
+    integer,         intent(in)    :: key(:)
+    type(Int_Array), intent(inout) :: loc, glo
+    integer,         intent(out)   :: first(:)
+
+    integer :: i, k
+    integer :: next(size(first)), loc0(size(key)), glo0(size(key))
+
+    next = 0
+    do i = 1, size (key)
+       next(key(i)+1) = next(key(i)+1) + 1
+    end do
+    next(1) = 1
+    do k = 2, size (next)
+       next(k) = next(k) + next(k-1)
+    end do
+    first = next
+
+    loc0 = loc%elts(1:size(key))
+    glo0 = glo%elts(1:size(key))
+    do i = 1, size (key)
+       loc%elts(next(key(i))) = loc0(i)
+       glo%elts(next(key(i))) = glo0(i)
+       next(key(i)) = next(key(i)) + 1
+    end do
+  end subroutine counting_sort
 
   function get_halo_free_runs (d, pos, ibeg, iend) result (runs)
     ! Runs of Domain d and position pos from ibeg to iend that update_bdry (f, NONE) does not write (HALO RULES 8)
@@ -253,7 +450,7 @@ contains
        if (size(halo_free,2) /= size(grid)) deallocate(halo_free)
     end if
     if (.not. allocated(halo_free)) allocate(halo_free(AT_NODE:AT_EDGE,size(grid)))
-    lo = level_start-1
+    lo = max (level_start-1, ROOT_LEVEL)
     hi = level_end
     runs => halo_free(pos,d)
     if (runs%ibeg == ibeg .and. runs%iend == iend .and. runs%lo == lo .and. runs%hi == hi) return
@@ -264,16 +461,18 @@ contains
     integer,              intent(in)    :: d, pos, ibeg, iend, lo, hi
     type(Halo_Free_Runs), intent(inout) :: runs
 
-    integer :: i, id, level, n, src, width
+    integer :: i, id, k, level, n, src, width
     logical, allocatable :: keep(:)
     integer, allocatable :: first(:), last(:)
 
+    call ensure_domain_pairs
     width = merge (EDGE, 1, pos == AT_EDGE)
     allocate (keep(ibeg:iend), first(iend-ibeg+1), last(iend-ibeg+1))
     keep = .true.
     ! Receive destinations at levels lo..hi: the exchange writes them
-    do src = 1, size(grid(d)%unpk,2)
-       if (.not. allocated(grid(d)%unpk(pos,src)%elts)) cycle
+    do k = 1, domain_pairs%recv_loc%length ! the Domains that feed d (any rank)
+       if (domain_pairs%recv_loc%elts(k) /= d) cycle
+       src = domain_pairs%recv_glo%elts(k)
        do i = 1, grid(d)%unpk(pos,src)%length
           id = abs (grid(d)%unpk(pos,src)%elts(i)) + 1
           if (id < ibeg .or. id > iend) cycle
@@ -283,8 +482,9 @@ contains
        end do
     end do
     ! A slot that an exchange reads (a send list: MPI packing or same-rank copy source) keeps its update
-    do src = 1, size(grid(d)%pack,2)
-       if (.not. allocated(grid(d)%pack(pos,src)%elts)) cycle
+    do k = 1, domain_pairs%send_loc%length ! the Domains that d feeds (any rank)
+       if (domain_pairs%send_loc%elts(k) /= d) cycle
+       src = domain_pairs%send_glo%elts(k)
        do i = 1, grid(d)%pack(pos,src)%length
           id = grid(d)%pack(pos,src)%elts(i) + 1
           if (id >= ibeg .and. id <= iend) keep(id) = .true.
@@ -323,6 +523,7 @@ contains
     plan%last_level = last_level
     call compile_boundary_groups(first_level, last_level, .true., plan%outgoing, plan%outgoing_count, plan%send_peers)
     call compile_boundary_groups(first_level, last_level, .false., plan%incoming, plan%incoming_count, plan%recv_peers)
+    call compile_local_copies(first_level, last_level, plan%local)
     plan%next => boundary_plans
     boundary_plans => plan
   end function get_boundary_plan
@@ -334,21 +535,28 @@ contains
     integer, allocatable, intent(out) :: counts(:,:), peers(:)
 
     type(Boundary_Group), allocatable :: work(:)
-    integer :: peer, source, dest, remote, local, sources, destinations, kind, used
+    integer :: peer, k, remote, local, kind, used
     integer :: all_peers(n_process)
 
-    allocate(work(size(grid)*sum(n_domain)))
+    ! The Domain pairs of the loops source x dest (outgoing: local x remote; incoming: remote x local) that have a
+    ! non-empty list, in that order (domain_pairs)
+    call ensure_domain_pairs
+    allocate(work(max(1, merge(domain_pairs%send_loc%length, domain_pairs%recv_loc%length, outgoing))))
     allocate(counts(AT_NODE:AT_EDGE,n_process))
     counts = 0
     used = 0
     do peer = 1, n_process
        if (peer == rank+1) cycle
-       sources = merge(size(grid), n_domain(peer), outgoing)
-       destinations = merge(n_domain(peer), size(grid), outgoing)
-       do source = 1, sources
-          do dest = 1, destinations
-             local = merge(source, dest, outgoing)
-             remote = glo_id(peer,merge(dest, source, outgoing))+1
+       associate (first => merge(domain_pairs%send_first(peer), domain_pairs%recv_first(peer), outgoing), &
+                  after => merge(domain_pairs%send_first(peer+1), domain_pairs%recv_first(peer+1), outgoing))
+       do k = first, after-1
+             if (outgoing) then
+                local  = domain_pairs%send_loc%elts(k)
+                remote = domain_pairs%send_glo%elts(k)
+             else
+                local  = domain_pairs%recv_loc%elts(k)
+                remote = domain_pairs%recv_glo%elts(k)
+             end if
              do kind = AT_NODE, AT_EDGE
                 if (outgoing) then
                    call filter_boundary_slots(grid(local)%pack(kind,remote), grid(local)%level, kind, &
@@ -362,9 +570,14 @@ contains
              used = used+1
              work(used)%peer = peer
              work(used)%domain = local
+             do kind = AT_NODE, AT_EDGE
+                work(used)%idx(kind)%length = work(used)%slots(kind)%length
+                work(used)%idx(kind)%elts   = abs(work(used)%slots(kind)%elts(:work(used)%slots(kind)%length)) + 1
+             end do
+             if (.not. outgoing) work(used)%neg = work(used)%slots(AT_EDGE)%elts(:work(used)%slots(AT_EDGE)%length) < 0
              counts(:,peer) = counts(:,peer) + work(used)%slots%length
-          end do
        end do
+       end associate
     end do
     groups = work(:used)
     all_peers = [(peer, peer=1,n_process)]
@@ -389,25 +602,115 @@ contains
     filtered%elts = kept(:filtered%length)
   end subroutine filter_boundary_slots
 
-  subroutine prepare_cached_boundary(fields, plan)
+  subroutine compile_local_copies(first_level, last_level, copies)
+    ! The same-rank copies of levels first_level..last_level: for each pair (src, dest) of Domains on this rank, in the
+    ! order src then dest, the entries of src's pack list for dest whose destination slot (dest's unpk list for src) lies
+    ! at those levels, in list order
+    integer, intent(in) :: first_level, last_level
+    type(Local_Copy), allocatable, intent(out) :: copies(:)
+
+    type(Local_Copy), allocatable :: work(:)
+    integer :: dest, dest_glo, i, k, kind, level, n, src, src_glo, used, width
+    integer, allocatable :: from(:), to(:)
+
+    ! The same-rank pairs src x dest with a non-empty pack list, in that order (domain_pairs)
+    call ensure_domain_pairs
+    allocate(work(max(1, domain_pairs%send_first(rank+2) - domain_pairs%send_first(rank+1))))
+    used = 0
+    do k = domain_pairs%send_first(rank+1), domain_pairs%send_first(rank+2) - 1
+       src  = domain_pairs%send_loc%elts(k)
+       dest = domain_pairs%send_idx%elts(k)
+       src_glo  = glo_id(rank+1, src)
+       dest_glo = glo_id(rank+1, dest)
+          do kind = AT_NODE, AT_EDGE
+             width = merge(EDGE, 1, kind == AT_EDGE)
+             associate(pk => grid(src)%pack(kind,dest_glo+1), up => grid(dest)%unpk(kind,src_glo+1))
+               allocate(from(pk%length), to(pk%length))
+               n = 0
+               do i = 1, pk%length
+                  level = grid(dest)%level%elts(abs(up%elts(i))/width+1)
+                  if (level < first_level .or. level > last_level) cycle
+                  n = n+1
+                  from(n) = pk%elts(i)
+                  to(n)   = up%elts(i)
+               end do
+             end associate
+             work(used+1)%from(kind)%length = n
+             work(used+1)%from(kind)%elts   = from(:n)
+             work(used+1)%to(kind)%length   = n
+             work(used+1)%to(kind)%elts     = to(:n)
+             deallocate(from, to)
+          end do
+          if (all(work(used+1)%to%length == 0)) cycle
+          used = used+1
+          work(used)%src  = src
+          work(used)%dest = dest
+    end do
+    copies = work(:used)
+  end subroutine compile_local_copies
+
+  logical function same_rank_copy (local)
+    logical, intent(in), optional :: local
+
+    same_rank_copy = .false.
+    if (present(local)) same_rank_copy = local
+  end function same_rank_copy
+
+  subroutine copy_local_cached(fields, plan)
+    ! Copies the halo slots of the plan's levels between Domains on this rank, field by field, pair by pair in the plan's
+    ! order (the order of the uncached copy it replaces: the same writes, the last one standing where two meet)
     type(Boundary_Field), intent(in) :: fields(:)
     type(Boundary_Plan), intent(in) :: plan
 
-    integer :: counts(AT_NODE:AT_EDGE), kind, peer, group, f, d, i, n
+    integer :: f, g, i, id, kind, s, d
+
+    do f = 1, size(fields)
+       kind = fields(f)%field%pos
+       do g = 1, size(plan%local)
+          s = plan%local(g)%src
+          d = plan%local(g)%dest
+          do i = 1, plan%local(g)%to(kind)%length
+             id = plan%local(g)%to(kind)%elts(i)
+             fields(f)%field%data(d)%elts(abs(id)+1) = fields(f)%field%data(s)%elts(plan%local(g)%from(kind)%elts(i)+1)
+             if (id < 0 .and. kind == AT_EDGE) &
+                  fields(f)%field%data(d)%elts(abs(id)+1) = -fields(f)%field%data(d)%elts(abs(id)+1)
+          end do
+       end do
+    end do
+  end subroutine copy_local_cached
+
+  subroutine prepare_cached_boundary(fields, plan)
+    ! Packs the send buffer: for each outgoing group (Domain pair) in the plan's order, the group's slots of each field in
+    ! turn. The buffer is filled field by field (each field's slots of all groups while the field is in cache), at the
+    ! same places as group by group; the lengths and offsets are those of every rank (zero for a rank that is no peer).
+    type(Boundary_Field), intent(in) :: fields(:)
+    type(Boundary_Plan), intent(in) :: plan
+
+    integer :: counts(AT_NODE:AT_EDGE), kind, peer, group, f, n, i, m
+    integer :: before(AT_NODE:AT_EDGE,size(fields)), base(size(plan%outgoing)+1)
 
     counts = 0
     do f = 1, size(fields)
        kind = fields(f)%field%pos
+       before(:,f) = counts ! fields of each kind before field f
        counts(kind) = counts(kind)+1
     end do
 
+    send_lengths = 0
+    recv_lengths = 0
+    do i = 1, size(plan%send_peers)
+       peer = plan%send_peers(i)
+       send_lengths(peer) = counts(AT_NODE)*plan%outgoing_count(AT_NODE,peer) + counts(AT_EDGE)*plan%outgoing_count(AT_EDGE,peer)
+    end do
+    do i = 1, size(plan%recv_peers)
+       peer = plan%recv_peers(i)
+       recv_lengths(peer) = counts(AT_NODE)*plan%incoming_count(AT_NODE,peer) + counts(AT_EDGE)*plan%incoming_count(AT_EDGE,peer)
+    end do
     send_buf%length = 0
     recv_buf%length = 0
     do peer = 1, n_process
        send_offsets(peer) = send_buf%length
        recv_offsets(peer) = recv_buf%length
-       send_lengths(peer) = sum(counts*plan%outgoing_count(:,peer))
-       recv_lengths(peer) = sum(counts*plan%incoming_count(:,peer))
        send_buf%length = send_buf%length + send_lengths(peer)
        recv_buf%length = recv_buf%length + recv_lengths(peer)
     end do
@@ -416,50 +719,97 @@ contains
     end if
     if (.not. allocated(send_buf%elts)) allocate(send_buf%elts(send_buf%length))
 
-    n = 0
+    ! base(group): place before the group's block (its slots of all fields, field by field)
+    base(1) = 0
     do group = 1, size(plan%outgoing)
-       d = plan%outgoing(group)%domain
-       do f = 1, size(fields)
-          kind = fields(f)%field%pos
-          if (plan%outgoing(group)%slots(kind)%length == 0) cycle
-          associate(slots => plan%outgoing(group)%slots(kind), data => fields(f)%field%data(d)%elts)
-            do i = 1, slots%length
-               n = n+1
-               send_buf%elts(n) = data(slots%elts(i)+1)
-            end do
-          end associate
+       base(group+1) = base(group) + sum(counts*plan%outgoing(group)%slots%length)
+    end do
+    do f = 1, size(fields)
+       kind = fields(f)%field%pos
+       do group = 1, size(plan%outgoing)
+          m = plan%outgoing(group)%slots(kind)%length
+          if (m == 0) cycle
+          n = base(group) + sum(before(:,f)*plan%outgoing(group)%slots%length)
+          call gather_slots(fields(f)%field%data(plan%outgoing(group)%domain)%elts, plan%outgoing(group)%idx(kind)%elts, &
+                            send_buf%elts(n+1:n+m), m)
        end do
     end do
-    if (n /= send_buf%length) error stop 'cached boundary send count mismatch'
+    if (base(size(plan%outgoing)+1) /= send_buf%length) error stop 'cached boundary send count mismatch'
   end subroutine prepare_cached_boundary
 
   subroutine install_cached_boundary(fields, plan)
+    ! Unpacks the receive buffer (laid out as prepare_cached_boundary lays out the send buffer), field by field: within a
+    ! field the groups, and the slots of a group, are written in the plan's order, so a slot written twice keeps the last value
     type(Boundary_Field), intent(in) :: fields(:)
     type(Boundary_Plan), intent(in) :: plan
 
-    integer :: group, f, d, kind, i, id, n
+    integer :: counts(AT_NODE:AT_EDGE), group, f, kind, n, m
+    integer :: before(AT_NODE:AT_EDGE,size(fields)), base(size(plan%incoming)+1)
 
-    n = 0
+    counts = 0
+    do f = 1, size(fields)
+       kind = fields(f)%field%pos
+       before(:,f) = counts
+       counts(kind) = counts(kind)+1
+    end do
+    base(1) = 0
     do group = 1, size(plan%incoming)
-       d = plan%incoming(group)%domain
-       do f = 1, size(fields)
-          kind = fields(f)%field%pos
-          if (plan%incoming(group)%slots(kind)%length == 0) cycle
-          associate(slots => plan%incoming(group)%slots(kind), data => fields(f)%field%data(d)%elts)
-            do i = 1, slots%length
-               id = slots%elts(i)
-               n = n+1
-               if (id < 0 .and. kind == AT_EDGE) then
-                  data(abs(id)+1) = -recv_buf%elts(n)
-               else
-                  data(abs(id)+1) = recv_buf%elts(n)
-               end if
-            end do
+       base(group+1) = base(group) + sum(counts*plan%incoming(group)%slots%length)
+    end do
+    do f = 1, size(fields)
+       kind = fields(f)%field%pos
+       do group = 1, size(plan%incoming)
+          m = plan%incoming(group)%slots(kind)%length
+          if (m == 0) cycle
+          n = base(group) + sum(before(:,f)*plan%incoming(group)%slots%length)
+          associate(g => plan%incoming(group))
+            if (kind == AT_EDGE) then
+               call scatter_slots_signed(fields(f)%field%data(g%domain)%elts, g%idx(kind)%elts, g%neg, recv_buf%elts(n+1:n+m), m)
+            else
+               call scatter_slots(fields(f)%field%data(g%domain)%elts, g%idx(kind)%elts, recv_buf%elts(n+1:n+m), m)
+            end if
           end associate
        end do
     end do
-    if (n /= recv_buf%length) error stop 'cached boundary receive count mismatch'
+    if (base(size(plan%incoming)+1) /= recv_buf%length) error stop 'cached boundary receive count mismatch'
   end subroutine install_cached_boundary
+
+  subroutine gather_slots(data, idx, buf, m)
+    ! buf(i) = data(idx(i)): explicit shapes, so the loop is a plain gather
+    integer,  intent(in)  :: m, idx(m)
+    real(dp), intent(in)  :: data(*)
+    real(dp), intent(out) :: buf(m)
+    integer :: i
+
+    do i = 1, m
+       buf(i) = data(idx(i))
+    end do
+  end subroutine gather_slots
+
+  subroutine scatter_slots(data, idx, buf, m)
+    ! data(idx(i)) = buf(i), in order of i
+    integer,  intent(in)    :: m, idx(m)
+    real(dp), intent(inout) :: data(*)
+    real(dp), intent(in)    :: buf(m)
+    integer :: i
+
+    do i = 1, m
+       data(idx(i)) = buf(i)
+    end do
+  end subroutine scatter_slots
+
+  subroutine scatter_slots_signed(data, idx, neg, buf, m)
+    ! data(idx(i)) = -buf(i) where neg(i), else buf(i), in order of i (the sign is flipped exactly, as before)
+    integer,  intent(in)    :: m, idx(m)
+    logical,  intent(in)    :: neg(m)
+    real(dp), intent(inout) :: data(*)
+    real(dp), intent(in)    :: buf(m)
+    integer :: i
+
+    do i = 1, m
+       data(idx(i)) = merge(-buf(i), buf(i), neg(i))
+    end do
+  end subroutine scatter_slots_signed
 
   subroutine post_boundary_exchange(tag, plan)
     ! Size the receive buffer and post all receives, then all sends, in ascending rank order
@@ -923,15 +1273,23 @@ contains
 
 
   subroutine alltoall_dom (unpack_rout, n_values)
+    ! Sends each connection request (send_conn, n_values integers) to the Domain it names on another rank, where
+    ! unpack_rout installs it. One record per Domain pair that has requests: the index of the destination Domain on its
+    ! rank, the global id of the source Domain, the number of integers that follow, and the requests. A pair with none
+    ! sends nothing, so a rank sends only to the ranks that own neighbours of its Domains. The records of a rank are in
+    ! the order source Domain, destination Domain, and are installed in that order.
     implicit none
 
     procedure(unpack)     :: unpack_rout
     integer, intent(in)   :: n_values
 
+    integer, parameter :: HEADER = 3
+
     integer :: d_dest, d_src
     integer :: dest, src
-    integer :: i, k, n_record, r_dest, r_src
-    integer, allocatable :: values(:)
+    integer :: i, i_end, k, n_record, r_dest, r_src
+    integer, allocatable :: first(:), values(:)
+    type(Int_Array)      :: loc, glo
 
     if (n_values /= 4) then
        error stop "alltoall_dom: unpack interface requires 4 integers"
@@ -939,33 +1297,45 @@ contains
 
     allocate(values(n_values))
 
+    ! The pairs that have requests, by rank (domain_pairs is of no use here: the requests are what changes it)
+    call init (loc, 0)
+    call init (glo, 0)
+    do d_src = 1, size(grid)
+       do k = 1, grid(d_src)%partners%length
+          dest = grid(d_src)%partners%elts(k)
+          if (grid(d_src)%send_conn(dest)%length == 0) cycle
+          call append (loc, d_src)
+          call append (glo, dest)
+       end do
+    end do
+    call sort_pairs_by_rank (loc, glo, first)
+
     send_buf_i%length = 0
 
     do r_dest = 1, n_process
        send_offsets(r_dest) = send_buf_i%length
 
        if (r_dest /= rank+1) then
-          do d_src = 1, n_domain(rank+1)
-             src = d_src
+          do k = first(r_dest), first(r_dest+1) - 1
+             d_src = loc%elts(k)
+             dest  = glo%elts(k)
 
-             do d_dest = 1, n_domain(r_dest)
-                dest = glo_id(r_dest,d_dest) + 1
+             n_record = grid(d_src)%send_conn(dest)%length
 
-                n_record = grid(src)%send_conn(dest)%length
+             if (mod(n_record, n_values) /= 0) then
+                error stop &
+                     "alltoall_dom: send_conn length not divisible by record size"
+             end if
 
-                if (mod(n_record, n_values) /= 0) then
-                   error stop &
-                        "alltoall_dom: send_conn length not divisible by record size"
-                end if
+             call append (send_buf_i, loc_id(dest)+1)
+             call append (send_buf_i, glo_id(rank+1,d_src))
+             call append (send_buf_i, n_record)
 
-                call append (send_buf_i, n_record)
-
-                do i = 1, n_record
-                   call append (send_buf_i, grid(src)%send_conn(dest)%elts(i))
-                end do
-
-                grid(src)%send_conn(dest)%length = 0
+             do i = 1, n_record
+                call append (send_buf_i, grid(d_src)%send_conn(dest)%elts(i))
              end do
+
+             grid(d_src)%send_conn(dest)%length = 0
           end do
        end if
 
@@ -974,52 +1344,49 @@ contains
 
     call alltoall
 
-    i = 1
-
     do r_src = 1, n_process
-       if (r_src == rank+1) cycle
+       i     = recv_offsets(r_src) + 1
+       i_end = recv_offsets(r_src) + recv_lengths(r_src)
 
-       do d_src = 1, n_domain(r_src)
-          src = glo_id(r_src,d_src)
+       do while (i <= i_end)
+          if (i+HEADER-1 > i_end) then
+             error stop "alltoall_dom: truncated record header"
+          end if
 
-          do d_dest = 1, n_domain(rank+1)
-             if (i > recv_buf_i%length) then
-                error stop "alltoall_dom: missing record length"
-             end if
+          d_dest   = recv_buf_i%elts(i)
+          src      = recv_buf_i%elts(i+1)
+          n_record = recv_buf_i%elts(i+2)
+          i = i + HEADER
 
-             n_record = recv_buf_i%elts(i)
-             i = i + 1
+          if (d_dest < 1 .or. d_dest > size(grid)) then
+             error stop "alltoall_dom: invalid destination domain"
+          end if
 
-             if (n_record < 0) then
-                error stop "alltoall_dom: negative record length"
-             end if
+          if (src < 0 .or. src >= N_GLO_DOMAIN) then
+             error stop "alltoall_dom: invalid source domain"
+          end if
 
-             if (mod(n_record, n_values) /= 0) then
-                error stop &
-                     "alltoall_dom: received length not divisible by record size"
-             end if
+          if (n_record < 1 .or. mod(n_record, n_values) /= 0) then
+             error stop &
+                  "alltoall_dom: received length not a positive multiple of the record size"
+          end if
 
-             if (i+n_record-1 > recv_buf_i%length) then
-                error stop "alltoall_dom: receive buffer truncated"
-             end if
+          if (i+n_record-1 > i_end) then
+             error stop "alltoall_dom: receive buffer truncated"
+          end if
 
-             do k = 1, n_record, n_values
-                values = recv_buf_i%elts( &
-                     i+k-1:i+k+n_values-2)
+          do k = 1, n_record, n_values
+             values = recv_buf_i%elts( &
+                  i+k-1:i+k+n_values-2)
 
-                call unpack_rout ( &
-                     grid(d_dest), src, &
-                     values(1), values(2), values(3), values(4))
-             end do
-
-             i = i + n_record
+             call unpack_rout ( &
+                  grid(d_dest), src, &
+                  values(1), values(2), values(3), values(4))
           end do
+
+          i = i + n_record
        end do
     end do
-
-    if (i /= recv_buf_i%length+1) then
-       error stop "alltoall_dom: receive buffer length mismatch"
-    end if
 
     deallocate (values)
   end subroutine alltoall_dom
@@ -1070,27 +1437,29 @@ contains
     type(Int_Array), intent(inout)           :: mark_n(:)
     type(Int_Array), intent(inout), optional :: mark_e(:)
 
-    integer :: d_hold, d_own, hold, i, ierr, kk, own, r_hold, r_own
+    integer :: d_hold, d_own, hold, i, ierr, k, kk, own, r_hold, r_own
     logical :: edges
 
     edges = present (mark_e)
+
+    ! The pairs of Domains are taken in the order owner, holder on both sides (domain_pairs)
+    call ensure_domain_pairs
 
     send_buf_i%length = 0
     do r_own = 1, n_process
        send_offsets(r_own) = send_buf_i%length
        if (r_own /= rank+1) then
-          do d_hold = 1, n_domain(rank+1)
-             do d_own = 1, n_domain(r_own)
-                own = glo_id(r_own,d_own) + 1
-                do i = 1, grid(d_hold)%unpk(AT_NODE,own)%length
-                   call append (send_buf_i, mark_n(d_hold)%elts(abs (grid(d_hold)%unpk(AT_NODE,own)%elts(i))+1))
-                end do
-                if (edges) then
-                   do i = 1, grid(d_hold)%unpk(AT_EDGE,own)%length
-                      call append (send_buf_i, mark_e(d_hold)%elts(abs (grid(d_hold)%unpk(AT_EDGE,own)%elts(i))+1))
-                   end do
-                end if
+          do k = domain_pairs%recv_first(r_own), domain_pairs%recv_first(r_own+1) - 1
+             d_hold = domain_pairs%recv_loc%elts(k)
+             own    = domain_pairs%recv_glo%elts(k)
+             do i = 1, grid(d_hold)%unpk(AT_NODE,own)%length
+                call append (send_buf_i, mark_n(d_hold)%elts(abs (grid(d_hold)%unpk(AT_NODE,own)%elts(i))+1))
              end do
+             if (edges) then
+                do i = 1, grid(d_hold)%unpk(AT_EDGE,own)%length
+                   call append (send_buf_i, mark_e(d_hold)%elts(abs (grid(d_hold)%unpk(AT_EDGE,own)%elts(i))+1))
+                end do
+             end if
           end do
        end if
        send_lengths(r_own) = send_buf_i%length - send_offsets(r_own)
@@ -1100,12 +1469,11 @@ contains
     do r_hold = 1, n_process
        recv_offsets(r_hold) = recv_buf_i%length
        if (r_hold /= rank+1) then
-          do d_hold = 1, n_domain(r_hold)
-             hold = glo_id(r_hold,d_hold) + 1
-             do d_own = 1, n_domain(rank+1)
-                recv_buf_i%length = recv_buf_i%length + grid(d_own)%pack(AT_NODE,hold)%length
-                if (edges) recv_buf_i%length = recv_buf_i%length + grid(d_own)%pack(AT_EDGE,hold)%length
-             end do
+          do k = domain_pairs%send_first(r_hold), domain_pairs%send_first(r_hold+1) - 1
+             d_own = domain_pairs%send_loc%elts(k)
+             hold  = domain_pairs%send_glo%elts(k)
+             recv_buf_i%length = recv_buf_i%length + grid(d_own)%pack(AT_NODE,hold)%length
+             if (edges) recv_buf_i%length = recv_buf_i%length + grid(d_own)%pack(AT_EDGE,hold)%length
           end do
        end if
        recv_lengths(r_hold) = recv_buf_i%length - recv_offsets(r_hold)
@@ -1123,19 +1491,19 @@ contains
     if (ierr /= MPI_SUCCESS) error stop "merge_halo_marks: MPI_Alltoallv failed"
 
     ! Domains on this rank
-    do d_hold = 1, size (grid)
+    do k = domain_pairs%send_first(rank+1), domain_pairs%send_first(rank+2) - 1
+       d_own  = domain_pairs%send_loc%elts(k)
+       d_hold = domain_pairs%send_idx%elts(k)
+       own  = glo_id(rank+1,d_own)  + 1
        hold = glo_id(rank+1,d_hold) + 1
-       do d_own = 1, size (grid)
-          own = glo_id(rank+1,d_own) + 1
-          do i = 1, grid(d_own)%pack(AT_NODE,hold)%length
-             call keep_max (mark_n(d_own)%elts(abs (grid(d_own)%pack(AT_NODE,hold)%elts(i))+1), &
-                  mark_n(d_hold)%elts(abs (grid(d_hold)%unpk(AT_NODE,own)%elts(i))+1))
-          end do
-          if (.not. edges) cycle
-          do i = 1, grid(d_own)%pack(AT_EDGE,hold)%length
-             call keep_max (mark_e(d_own)%elts(abs (grid(d_own)%pack(AT_EDGE,hold)%elts(i))+1), &
-                  mark_e(d_hold)%elts(abs (grid(d_hold)%unpk(AT_EDGE,own)%elts(i))+1))
-          end do
+       do i = 1, grid(d_own)%pack(AT_NODE,hold)%length
+          call keep_max (mark_n(d_own)%elts(abs (grid(d_own)%pack(AT_NODE,hold)%elts(i))+1), &
+               mark_n(d_hold)%elts(abs (grid(d_hold)%unpk(AT_NODE,own)%elts(i))+1))
+       end do
+       if (.not. edges) cycle
+       do i = 1, grid(d_own)%pack(AT_EDGE,hold)%length
+          call keep_max (mark_e(d_own)%elts(abs (grid(d_own)%pack(AT_EDGE,hold)%elts(i))+1), &
+               mark_e(d_hold)%elts(abs (grid(d_hold)%unpk(AT_EDGE,own)%elts(i))+1))
        end do
     end do
 
@@ -1143,18 +1511,17 @@ contains
     kk = 0
     do r_hold = 1, n_process
        if (r_hold == rank+1) cycle
-       do d_hold = 1, n_domain(r_hold)
-          hold = glo_id(r_hold,d_hold) + 1
-          do d_own = 1, n_domain(rank+1)
-             do i = 1, grid(d_own)%pack(AT_NODE,hold)%length
-                kk = kk + 1
-                call keep_max (mark_n(d_own)%elts(abs (grid(d_own)%pack(AT_NODE,hold)%elts(i))+1), recv_buf_i%elts(kk))
-             end do
-             if (.not. edges) cycle
-             do i = 1, grid(d_own)%pack(AT_EDGE,hold)%length
-                kk = kk + 1
-                call keep_max (mark_e(d_own)%elts(abs (grid(d_own)%pack(AT_EDGE,hold)%elts(i))+1), recv_buf_i%elts(kk))
-             end do
+       do k = domain_pairs%send_first(r_hold), domain_pairs%send_first(r_hold+1) - 1
+          d_own = domain_pairs%send_loc%elts(k)
+          hold  = domain_pairs%send_glo%elts(k)
+          do i = 1, grid(d_own)%pack(AT_NODE,hold)%length
+             kk = kk + 1
+             call keep_max (mark_n(d_own)%elts(abs (grid(d_own)%pack(AT_NODE,hold)%elts(i))+1), recv_buf_i%elts(kk))
+          end do
+          if (.not. edges) cycle
+          do i = 1, grid(d_own)%pack(AT_EDGE,hold)%length
+             kk = kk + 1
+             call keep_max (mark_e(d_own)%elts(abs (grid(d_own)%pack(AT_EDGE,hold)%elts(i))+1), recv_buf_i%elts(kk))
           end do
        end do
     end do
@@ -1232,13 +1599,14 @@ contains
     integer, intent(in), optional :: l_last
 
     integer :: d_dest, d_src, dest, src
-    integer :: i, id, kk, l_hi
+    integer :: i, id, k, kk, l_hi
     integer :: r_dest, r_src
     integer :: ierr
 
     l_hi = l
     if (present (l_last)) l_hi = l_last
 
+    call ensure_domain_pairs ! the loops over Domain pairs visit the pairs with a non-empty list (domain_pairs)
     send_buf_i%length = 0
 
     ! Pack data for remote processes.
@@ -1246,9 +1614,9 @@ contains
        send_offsets(r_dest) = send_buf_i%length
 
        if (r_dest /= rank+1) then
-          do d_src = 1, n_domain(rank+1)
-             do d_dest = 1, n_domain(r_dest)
-                dest = glo_id(r_dest,d_dest) + 1
+          do k = domain_pairs%send_first(r_dest), domain_pairs%send_first(r_dest+1) - 1 ! local x Domains of r_dest
+                d_src = domain_pairs%send_loc%elts(k)
+                dest  = domain_pairs%send_glo%elts(k)
 
                 do i = 1, grid(d_src)%pack(AT_NODE,dest)%length
                    id = grid(d_src)%pack(AT_NODE,dest)%elts(i)
@@ -1267,7 +1635,6 @@ contains
                       call append (send_buf_i, grid(d_src)%mask_e%elts(abs(id)+1))
                    end if
                 end do
-             end do
           end do
        end if
 
@@ -1281,10 +1648,9 @@ contains
        recv_offsets(r_src) = recv_buf_i%length
 
        if (r_src /= rank+1) then
-          do d_src = 1, n_domain(r_src)
-             src = glo_id(r_src,d_src) + 1
-
-             do d_dest = 1, n_domain(rank+1)
+          do k = domain_pairs%recv_first(r_src), domain_pairs%recv_first(r_src+1) - 1 ! Domains of r_src x local
+                src    = domain_pairs%recv_glo%elts(k)
+                d_dest = domain_pairs%recv_loc%elts(k)
                 do i = 1, grid(d_dest)%unpk(AT_NODE,src)%length
                    id = abs(grid(d_dest)%unpk(AT_NODE,src)%elts(i))
 
@@ -1300,7 +1666,6 @@ contains
                       recv_buf_i%length = recv_buf_i%length + 1
                    end if
                 end do
-             end do
           end do
        end if
 
@@ -1342,10 +1707,9 @@ contains
     do r_src = 1, n_process
        if (r_src == rank+1) cycle
 
-       do d_src = 1, n_domain(r_src)
-          src = glo_id(r_src,d_src) + 1
-
-          do d_dest = 1, n_domain(rank+1)
+       do k = domain_pairs%recv_first(r_src), domain_pairs%recv_first(r_src+1) - 1 ! Domains of r_src x local
+             src    = domain_pairs%recv_glo%elts(k)
+             d_dest = domain_pairs%recv_loc%elts(k)
              do i = 1, grid(d_dest)%unpk(AT_NODE,src)%length
                 id = grid(d_dest)%unpk(AT_NODE,src)%elts(i)
 
@@ -1378,7 +1742,6 @@ contains
                    grid(d_dest)%mask_e%elts(abs(id)+1) = recv_buf_i%elts(kk)
                 end if
              end do
-          end do
        end do
     end do
 
@@ -1559,7 +1922,7 @@ contains
     integer,           intent(in)    :: l
 
     if (l == NONE) then
-       call update_bdry__start1(field, level_start-1, level_end)
+       call update_bdry__start1(field, max (level_start-1, ROOT_LEVEL), level_end)
     else
        call update_bdry__start1(field, l, l)
     end if
@@ -1573,7 +1936,7 @@ contains
     integer,           intent(in)    :: l
 
     if (l == NONE) then
-       call update_bdry__start1 (field, level_start-1, level_end)
+       call update_bdry__start1 (field, max (level_start-1, ROOT_LEVEL), level_end)
     else
        call update_bdry__start1 (field, l, l)
     end if
@@ -1587,7 +1950,7 @@ contains
     integer,           intent(in)    :: l
 
     if (l == NONE) then
-       call update_bdry__start1 (field, level_start-1, level_end)
+       call update_bdry__start1 (field, max (level_start-1, ROOT_LEVEL), level_end)
     else
        call update_bdry__start1 (field, l, l)
     end if
@@ -1613,17 +1976,23 @@ contains
 
     call post_boundary_exchange(tag, plan)
 
-    call cp_bdry_inside (field, l_start, l_end) ! Domains on this rank: the same levels as the plan
+    call prepare_boundary_0(field, plan, local = .true.) ! Domains on this rank: the same levels as the plan
   end subroutine update_bdry__start1_0
 
 
-  subroutine prepare_boundary_0(field, plan)
+  subroutine prepare_boundary_0(field, plan, local)
+    ! Packs the send buffer of the plan, or (local) makes the plan's same-rank copies
     type(Float_Field), intent(inout), target :: field
     type(Boundary_Plan), intent(in) :: plan
+    logical, intent(in), optional :: local
     type(Boundary_Field) :: fields(1)
 
     fields(1)%field => field
-    call prepare_cached_boundary(fields, plan)
+    if (same_rank_copy (local)) then
+       call copy_local_cached(fields, plan)
+    else
+       call prepare_cached_boundary(fields, plan)
+    end if
   end subroutine prepare_boundary_0
 
   subroutine update_bdry__start1_1 (field, l_start, l_end)
@@ -1645,20 +2014,25 @@ contains
 
     call post_boundary_exchange(tag, plan)
 
-    call cp_bdry_inside (field, l_start, l_end) ! Domains on this rank: the same levels as the plan
+    call prepare_boundary_1(field, plan, local = .true.) ! Domains on this rank: the same levels as the plan
   end subroutine update_bdry__start1_1
 
 
-  subroutine prepare_boundary_1(field, plan)
+  subroutine prepare_boundary_1(field, plan, local)
     type(Float_Field), intent(inout), target :: field(:)
     type(Boundary_Plan), intent(in) :: plan
+    logical, intent(in), optional :: local
     type(Boundary_Field) :: fields(size(field))
     integer :: a
 
     do a = 1, size(field)
        fields(a)%field => field(a)
     end do
-    call prepare_cached_boundary(fields, plan)
+    if (same_rank_copy (local)) then
+       call copy_local_cached(fields, plan)
+    else
+       call prepare_cached_boundary(fields, plan)
+    end if
   end subroutine prepare_boundary_1
 
   subroutine update_bdry__start1_2 (field, l_start, l_end)
@@ -1680,13 +2054,14 @@ contains
 
     call post_boundary_exchange(tag, plan)
 
-    call cp_bdry_inside (field, l_start, l_end) ! Domains on this rank: the same levels as the plan
+    call prepare_boundary_2(field, plan, local = .true.) ! Domains on this rank: the same levels as the plan
   end subroutine update_bdry__start1_2
 
 
-  subroutine prepare_boundary_2(field, plan)
+  subroutine prepare_boundary_2(field, plan, local)
     type(Float_Field), intent(inout), target :: field(:,:)
     type(Boundary_Plan), intent(in) :: plan
+    logical, intent(in), optional :: local
     type(Boundary_Field) :: fields(size(field))
     integer :: a, b, index
 
@@ -1697,7 +2072,11 @@ contains
           fields(index)%field => field(a,b)
        end do
     end do
-    call prepare_cached_boundary(fields, plan)
+    if (same_rank_copy (local)) then
+       call copy_local_cached(fields, plan)
+    else
+       call prepare_cached_boundary(fields, plan)
+    end if
   end subroutine prepare_boundary_2
 
   subroutine update_bdry__finish_0(field, l)
@@ -1707,7 +2086,7 @@ contains
     integer,           intent(in)    :: l
 
     if (l == NONE) then
-       call update_bdry__finish1 (field, level_start-1, level_end)
+       call update_bdry__finish1 (field, max (level_start-1, ROOT_LEVEL), level_end)
     else
        call update_bdry__finish1 (field, l, l)
     end if
@@ -1722,7 +2101,7 @@ contains
     integer,           intent(in)    :: l
 
     if (l == NONE) then
-       call update_bdry__finish1 (field, level_start-1, level_end)
+       call update_bdry__finish1 (field, max (level_start-1, ROOT_LEVEL), level_end)
     else
        call update_bdry__finish1 (field, l, l)
     end if
@@ -1737,7 +2116,7 @@ contains
     integer,           intent(in)    :: l
 
     if (l == NONE) then
-       call update_bdry__finish1 (field, level_start-1, level_end)
+       call update_bdry__finish1 (field, max (level_start-1, ROOT_LEVEL), level_end)
     else
        call update_bdry__finish1 (field, l, l)
     end if
@@ -1761,8 +2140,9 @@ contains
 
     call finish_cached_boundary_0(field, l_start, l_end)
 
-    ! A ranged exchange makes the halos current only if it covered every level (level_start-1..level_end)
-    if (l_start <= level_start-1 .and. l_end >= level_end) then
+    ! A ranged exchange makes the halos current only if it covered every level, max (level_start-1, ROOT_LEVEL)..level_end
+    ! (as update_bdry with l = NONE): with a computational root level there is no level below level_start
+    if (l_start <= max (level_start-1, ROOT_LEVEL) .and. l_end >= level_end) then
        field%bdry_uptodate = .true.
        field%bdry_epoch    = halo_epoch
     end if
@@ -1803,8 +2183,9 @@ contains
 
     call finish_cached_boundary_1(field, l_start, l_end)
 
-    ! A ranged exchange makes the halos current only if it covered every level (level_start-1..level_end)
-    if (l_start <= level_start-1 .and. l_end >= level_end) then
+    ! A ranged exchange makes the halos current only if it covered every level, max (level_start-1, ROOT_LEVEL)..level_end
+    ! (as update_bdry with l = NONE): with a computational root level there is no level below level_start
+    if (l_start <= max (level_start-1, ROOT_LEVEL) .and. l_end >= level_end) then
        field%bdry_uptodate = .true.
        field%bdry_epoch    = halo_epoch
     end if
@@ -1848,8 +2229,9 @@ contains
 
     call finish_cached_boundary_2(field, l_start, l_end)
 
-    ! A ranged exchange makes the halos current only if it covered every level (level_start-1..level_end)
-    if (l_start <= level_start-1 .and. l_end >= level_end) then
+    ! A ranged exchange makes the halos current only if it covered every level, max (level_start-1, ROOT_LEVEL)..level_end
+    ! (as update_bdry with l = NONE): with a computational root level there is no level below level_start
+    if (l_start <= max (level_start-1, ROOT_LEVEL) .and. l_end >= level_end) then
        field%bdry_uptodate = .true.
        field%bdry_epoch    = halo_epoch
     end if
@@ -1886,9 +2268,10 @@ contains
 
     integer :: r_dest, r_src
     integer :: d_src, d_dest, dest, src
-    integer :: id, i, k, ierr
+    integer :: id, i, k, m, ierr
     type(Coord) :: c
 
+    call ensure_domain_pairs ! the loops over Domain pairs visit the pairs with a non-empty list (domain_pairs)
     send_buf%length = 0
 
     ! Pack data for remote processes.
@@ -1896,19 +2279,18 @@ contains
        send_offsets(r_dest) = send_buf%length
 
        if (r_dest /= rank+1) then
-          do d_src = 1, n_domain(rank+1)
-             do d_dest = 1, n_domain(r_dest)
-                dest = glo_id(r_dest,d_dest) + 1
+          do m = domain_pairs%send_first(r_dest), domain_pairs%send_first(r_dest+1) - 1
+             d_src = domain_pairs%send_loc%elts(m)
+             dest  = domain_pairs%send_glo%elts(m)
 
-                do i = 1, grid(d_src)%pack(AT_NODE,dest)%length
-                   id = grid(d_src)%pack(AT_NODE,dest)%elts(i)
-                   c  = get(grid(d_src), id)
+             do i = 1, grid(d_src)%pack(AT_NODE,dest)%length
+                id = grid(d_src)%pack(AT_NODE,dest)%elts(i)
+                c  = get(grid(d_src), id)
 
-                   k = send_buf%length
-                   call extend(send_buf, 3, 0.0_dp)
+                k = send_buf%length
+                call extend(send_buf, 3, 0.0_dp)
 
-                   send_buf%elts(k+1:k+3) = [c%x, c%y, c%z]
-                end do
+                send_buf%elts(k+1:k+3) = [c%x, c%y, c%z]
              end do
           end do
        end if
@@ -1924,13 +2306,11 @@ contains
        recv_offsets(r_src) = recv_buf%length
 
        if (r_src /= rank+1) then
-          do d_src = 1, n_domain(r_src)
-             src = glo_id(r_src,d_src) + 1
-
-             do d_dest = 1, n_domain(rank+1)
-                recv_buf%length = recv_buf%length + &
-                     3*grid(d_dest)%unpk(AT_NODE,src)%length
-             end do
+          do m = domain_pairs%recv_first(r_src), domain_pairs%recv_first(r_src+1) - 1
+             src    = domain_pairs%recv_glo%elts(m)
+             d_dest = domain_pairs%recv_loc%elts(m)
+             recv_buf%length = recv_buf%length + &
+                  3*grid(d_dest)%unpk(AT_NODE,src)%length
           end do
        end if
 
@@ -1968,25 +2348,23 @@ contains
     do r_src = 1, n_process
        if (r_src == rank+1) cycle
 
-       do d_src = 1, n_domain(r_src)
-          src = glo_id(r_src,d_src) + 1
+       do m = domain_pairs%recv_first(r_src), domain_pairs%recv_first(r_src+1) - 1
+          src    = domain_pairs%recv_glo%elts(m)
+          d_dest = domain_pairs%recv_loc%elts(m)
+          do i = 1, grid(d_dest)%unpk(AT_NODE,src)%length
+             if (k+3 > recv_buf%length) then
+                error stop "comm_nodes3_mpi: receive buffer overrun"
+             end if
 
-          do d_dest = 1, n_domain(rank+1)
-             do i = 1, grid(d_dest)%unpk(AT_NODE,src)%length
-                if (k+3 > recv_buf%length) then
-                   error stop "comm_nodes3_mpi: receive buffer overrun"
-                end if
+             id = grid(d_dest)%unpk(AT_NODE,src)%elts(i)
 
-                id = grid(d_dest)%unpk(AT_NODE,src)%elts(i)
+             c%x = recv_buf%elts(k+1)
+             c%y = recv_buf%elts(k+2)
+             c%z = recv_buf%elts(k+3)
 
-                c%x = recv_buf%elts(k+1)
-                c%y = recv_buf%elts(k+2)
-                c%z = recv_buf%elts(k+3)
+             call set(grid(d_dest), id, c)
 
-                call set(grid(d_dest), id, c)
-
-                k = k + 3
-             end do
+             k = k + 3
           end do
        end do
     end do
@@ -2009,28 +2387,28 @@ contains
 
     integer :: r_dest, r_src
     integer :: d_src, d_dest, dest, src
-    integer :: id, i, k, ierr
+    integer :: id, i, k, m, ierr
 
+    call ensure_domain_pairs ! the loops over Domain pairs visit the pairs with a non-empty list (domain_pairs)
     send_buf%length = 0
 
     do r_dest = 1, n_process
        send_offsets(r_dest) = send_buf%length
 
        if (r_dest /= rank+1) then
-          do d_src = 1, n_domain(rank+1)
-             do d_dest = 1, n_domain(r_dest)
-                dest = glo_id(r_dest,d_dest) + 1
+          do m = domain_pairs%send_first(r_dest), domain_pairs%send_first(r_dest+1) - 1
+             d_src = domain_pairs%send_loc%elts(m)
+             dest  = domain_pairs%send_glo%elts(m)
 
-                do i = 1, grid(d_src)%pack(AT_NODE,dest)%length
-                   id = grid(d_src)%pack(AT_NODE,dest)%elts(i)
+             do i = 1, grid(d_src)%pack(AT_NODE,dest)%length
+                id = grid(d_src)%pack(AT_NODE,dest)%elts(i)
 
-                   call get(grid(d_src), id, val)
+                call get(grid(d_src), id, val)
 
-                   k = send_buf%length
-                   call extend(send_buf, NVAL, 0.0_dp)
+                k = send_buf%length
+                call extend(send_buf, NVAL, 0.0_dp)
 
-                   send_buf%elts(k+1:k+NVAL) = val
-                end do
+                send_buf%elts(k+1:k+NVAL) = val
              end do
           end do
        end if
@@ -2045,13 +2423,11 @@ contains
        recv_offsets(r_src) = recv_buf%length
 
        if (r_src /= rank+1) then
-          do d_src = 1, n_domain(r_src)
-             src = glo_id(r_src,d_src) + 1
-
-             do d_dest = 1, n_domain(rank+1)
-                recv_buf%length = recv_buf%length + &
-                     NVAL*grid(d_dest)%unpk(AT_NODE,src)%length
-             end do
+          do m = domain_pairs%recv_first(r_src), domain_pairs%recv_first(r_src+1) - 1
+             src    = domain_pairs%recv_glo%elts(m)
+             d_dest = domain_pairs%recv_loc%elts(m)
+             recv_buf%length = recv_buf%length + &
+                  NVAL*grid(d_dest)%unpk(AT_NODE,src)%length
           end do
        end if
 
@@ -2087,23 +2463,21 @@ contains
     do r_src = 1, n_process
        if (r_src == rank+1) cycle
 
-       do d_src = 1, n_domain(r_src)
-          src = glo_id(r_src,d_src) + 1
+       do m = domain_pairs%recv_first(r_src), domain_pairs%recv_first(r_src+1) - 1
+          src    = domain_pairs%recv_glo%elts(m)
+          d_dest = domain_pairs%recv_loc%elts(m)
+          do i = 1, grid(d_dest)%unpk(AT_NODE,src)%length
+             if (k+NVAL > recv_buf%length) then
+                error stop "comm_nodes9_mpi: receive buffer overrun"
+             end if
 
-          do d_dest = 1, n_domain(rank+1)
-             do i = 1, grid(d_dest)%unpk(AT_NODE,src)%length
-                if (k+NVAL > recv_buf%length) then
-                   error stop "comm_nodes9_mpi: receive buffer overrun"
-                end if
+             id = grid(d_dest)%unpk(AT_NODE,src)%elts(i)
 
-                id = grid(d_dest)%unpk(AT_NODE,src)%elts(i)
+             call set( &
+                  grid(d_dest), id, &
+                  recv_buf%elts(k+1:k+NVAL))
 
-                call set( &
-                     grid(d_dest), id, &
-                     recv_buf%elts(k+1:k+NVAL))
-
-                k = k + NVAL
-             end do
+             k = k + NVAL
           end do
        end do
     end do
@@ -2115,101 +2489,106 @@ contains
 
 
   subroutine comm_patch_conn_mpi
+    ! Announces the new patch connections (send_pa_all) to the Domains across the boundary on other ranks, then to those
+    ! on this rank (comm_patch_conn), where they are appended to recv_pa. One pass over each Domain's connections; the
+    ! records are then put in the order of the ranks they go to, keeping their order within a rank. The receiver keeps
+    ! one list per source Domain, so each list gets its records in the order of send_pa_all.
     implicit none
 
     integer, parameter :: SEND_RECORD_SIZE = 6
     integer, parameter :: RECV_DATA_SIZE   = 4
 
     integer :: r_src, r_dest
-    integer :: d_src, d_dest, d_glo
-    integer :: i, b, c, p, s, k
+    integer :: d_src, d_glo
+    integer :: i, b, c, p, s, k, n
     integer :: rot, rot_shift
     integer :: d, ngh_pa, typ, l_par
 
-    integer :: st(RECV_DATA_SIZE)
+    integer :: next(n_process), st(RECV_DATA_SIZE)
+    integer, allocatable :: rec(:,:), to(:)
     logical :: is_pole
 
-    send_buf_i%length = 0
-
-    do r_dest = 1, n_process
-       send_offsets(r_dest) = send_buf_i%length
-
-       if (r_dest /= rank+1) then
-          do d_src = 1, n_domain(rank+1)
-
-             if (mod(grid(d_src)%send_pa_all%length, 4) /= 0) then
-                error stop &
-                     "comm_patch_conn_mpi: send_pa_all has invalid length"
-             end if
-
-             do d_dest = 1, n_domain(r_dest)
-                do i = 1, grid(d_src)%send_pa_all%length, 4
-                   b = grid(d_src)%send_pa_all%elts(i)
-                   c = grid(d_src)%send_pa_all%elts(i+1)
-                   p = grid(d_src)%send_pa_all%elts(i+2)
-                   s = grid(d_src)%send_pa_all%elts(i+3)
-
-                   typ = grid(d_src)%bdry_patch%elts(b+1)%side
-
-                   if (typ < 1) cycle
-
-                   d_glo   = grid(d_src)%neigh(typ)
-                   is_pole = d_glo == POLE
-
-                   if (is_pole) then
-                      d_glo = grid(d_src)%neigh_over_pole(c+1)
-                      l_par = grid(d_src)%patch%elts(p+1)%level - 1
-
-                      if (grid(d_src)%neigh_pa_over_pole%length < &
-                           2*l_par+c+1) then
-                         ngh_pa = 0
-                      else
-                         ngh_pa = grid(d_src)%neigh_pa_over_pole%elts( &
-                              2*l_par+c+1)
-                      end if
-                   else
-                      ngh_pa = grid(d_src)%bdry_patch%elts(b+1)%neigh
-                   end if
-
-                   if (ngh_pa == 0) cycle
-                   if (d_glo /= glo_id(r_dest,d_dest)) cycle
-
-                   rot = grid(d_src)%neigh_rot(typ)
-                   rot_shift = &
-                        (2*rot_direction(grid(d_src),typ)-1)*rot
-
-                   call append (send_buf_i, d_dest)
-                   call append (send_buf_i, glo_id(rank+1,d_src))
-                   call append (send_buf_i, p)
-
-                   if (is_pole) then
-                      call append (send_buf_i, c)
-                   else
-                      call append (send_buf_i, modulo(c+rot_shift,4))
-                   end if
-
-                   call append (send_buf_i, ngh_pa)
-
-                   if (is_pole) then
-                      call append(send_buf_i, s)
-                   else
-                      call append ( &
-                           send_buf_i, &
-                           modulo(s+rot_shift+2,4) + 4*(s/4))
-                   end if
-                end do
-             end do
-          end do
-       end if
-
-       send_lengths(r_dest) = &
-            send_buf_i%length - send_offsets(r_dest)
-
-       if (mod(send_lengths(r_dest),SEND_RECORD_SIZE) /= 0) then
-          error stop &
-               "comm_patch_conn_mpi: invalid packed record length"
-       end if
+    n = 0
+    do d_src = 1, size(grid)
+       n = n + grid(d_src)%send_pa_all%length/4
     end do
+    allocate (rec(SEND_RECORD_SIZE,n), to(n))
+
+    n = 0
+    do d_src = 1, size(grid)
+       if (mod(grid(d_src)%send_pa_all%length, 4) /= 0) then
+          error stop &
+               "comm_patch_conn_mpi: send_pa_all has invalid length"
+       end if
+
+       do i = 1, grid(d_src)%send_pa_all%length, 4
+          b = grid(d_src)%send_pa_all%elts(i)
+          c = grid(d_src)%send_pa_all%elts(i+1)
+          p = grid(d_src)%send_pa_all%elts(i+2)
+          s = grid(d_src)%send_pa_all%elts(i+3)
+
+          typ = grid(d_src)%bdry_patch%elts(b+1)%side
+
+          if (typ < 1) cycle
+
+          d_glo   = grid(d_src)%neigh(typ)
+          is_pole = d_glo == POLE
+
+          if (is_pole) then
+             d_glo = grid(d_src)%neigh_over_pole(c+1)
+             l_par = grid(d_src)%patch%elts(p+1)%level - 1
+
+             if (grid(d_src)%neigh_pa_over_pole%length < &
+                  2*l_par+c+1) then
+                ngh_pa = 0
+             else
+                ngh_pa = grid(d_src)%neigh_pa_over_pole%elts( &
+                     2*l_par+c+1)
+             end if
+          else
+             ngh_pa = grid(d_src)%bdry_patch%elts(b+1)%neigh
+          end if
+
+          if (ngh_pa == 0) cycle
+          if (d_glo < 0) cycle            ! no Domain there
+          if (owner(d_glo+1) == rank) cycle ! comm_patch_conn
+
+          rot = grid(d_src)%neigh_rot(typ)
+          rot_shift = &
+               (2*rot_direction(grid(d_src),typ)-1)*rot
+
+          n = n + 1
+          to(n) = owner(d_glo+1) + 1
+
+          if (is_pole) then
+             rec(:,n) = [loc_id(d_glo+1)+1, glo_id(rank+1,d_src), p, c, ngh_pa, s]
+          else
+             rec(:,n) = [loc_id(d_glo+1)+1, glo_id(rank+1,d_src), p, modulo(c+rot_shift,4), ngh_pa, &
+                  modulo(s+rot_shift+2,4) + 4*(s/4)]
+          end if
+       end do
+    end do
+
+    ! The records by rank
+    send_lengths = 0
+    do i = 1, n
+       send_lengths(to(i)) = send_lengths(to(i)) + SEND_RECORD_SIZE
+    end do
+    send_offsets(1) = 0
+    do r_dest = 2, n_process
+       send_offsets(r_dest) = send_offsets(r_dest-1) + send_lengths(r_dest-1)
+    end do
+    if (size(send_buf_i%elts) < SEND_RECORD_SIZE*n) then
+       deallocate (send_buf_i%elts)
+       allocate (send_buf_i%elts(SEND_RECORD_SIZE*n))
+    end if
+    send_buf_i%length = SEND_RECORD_SIZE*n
+    next = send_offsets
+    do i = 1, n
+       send_buf_i%elts(next(to(i))+1:next(to(i))+SEND_RECORD_SIZE) = rec(:,i)
+       next(to(i)) = next(to(i)) + SEND_RECORD_SIZE
+    end do
+    deallocate (rec, to)
 
     call alltoall
 
@@ -2246,6 +2625,7 @@ contains
                   "comm_patch_conn_mpi: invalid source domain"
           end if
 
+          call add_partner (grid(d), d_src)
           call append (grid(d)%recv_pa(d_src), st(1))
           call append (grid(d)%recv_pa(d_src), st(2))
           call append (grid(d)%recv_pa(d_src), st(3))

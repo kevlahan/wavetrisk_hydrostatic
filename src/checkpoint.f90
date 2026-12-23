@@ -7,6 +7,8 @@ module checkpoint_mod
   use iso_fortran_env, only: int8, int64
 
   use kind_mod,   only : dp
+  use shared_mod, only : ROOT_LEVEL
+  use shared_mod, only : MIN_LEVEL_PATCH ! first patch at MIN_LEVEL (1: computational root)
   use shared_mod, only : N_BDRY,  N_CHDRN, N_VARIABLE, MULT, cp_idx, iremap, istep_cumul, itime, iwrite, level_end, &
      min_level, max_level, NORTHWEST, POLE, SOUTHEAST, n_glo_domain, run_id, scalars, threshold, time, vert_diffuse, &
      zmin, zmax, zlevels, NONE, z_null
@@ -37,9 +39,11 @@ module checkpoint_mod
   ! Version 1 (WAVETRISK 2.6 and earlier): the domain record holds the clock (step, time, ticks, output counter) and no
   ! vertical remap phase (WAVETRISK_LEGACY_IREMAP gives it, see validate_clocks) and no MIN_LEVEL values: the restart
   ! rebuilds MIN_LEVEL from the root, exact only to round-off.
-  ! Version 6: the domain record adds, after the clock, the remap phase, and after the coarsest-scale solution the live
-  ! MIN_LEVEL values (the Domain's MIN_LEVEL patches and its pole nodes at MIN_LEVEL), so a save and its restart change no
-  ! value. A checkpoint is the state at the end of a step (time_step): nothing is pending.
+  ! Version 6: the domain record adds, after the clock, the remap phase, and, in a layout whose root is below MIN_LEVEL
+  ! (MIN_LEVEL_PATCH > 1), after the coarsest-scale solution the live MIN_LEVEL values (the Domain's MIN_LEVEL patches
+  ! and its pole nodes at MIN_LEVEL), so a save and its restart change no value (a computational root,
+  ! MIN_LEVEL_PATCH = 1, holds them already). A checkpoint is the state at the end of a step (time_step): nothing is
+  ! pending.
   ! Versions 2 to 5 (December 2026 development builds) are refused. Version 5 was version 6 plus a pending flag and the
   ! size of the step taken, for builds that saved before the step's split steps and remap
   integer(int64), parameter :: CP_VERSION = 6_int64
@@ -159,46 +163,53 @@ contains
     pole_keep = pole_ring_required ()
 
     ! Restrict physical solution to coarsest scale.
+    !
+    ! Only when the root is the non-computational scaffold below MIN_LEVEL (legacy): the restart
+    ! rebuilds MIN_LEVEL from it. A computational root (MIN_LEVEL_PATCH = 1) is written as it is:
+    ! restricting the level above onto it would overwrite live MIN_LEVEL values, so a save would
+    ! change the solution (M3.0, 15 Dec 2026).
 
-    do d = 1, size(grid)
+    if (MIN_LEVEL_PATCH > 1) then
+       do d = 1, size(grid)
 
-       do k = zmin, zmax
-          do v = scalars(1), scalars(2)
+          do k = zmin, zmax
+             do v = scalars(1), scalars(2)
 
-             scalar => sol(v,k)%data(d)%elts
-             wc_s   => wav_coeff(v,k)%data(d)%elts
+                scalar => sol(v,k)%data(d)%elts
+                wc_s   => wav_coeff(v,k)%data(d)%elts
 
-             call apply_interscale_d ( &
-                  Restrict_scalar, &
-                  grid(d), &
-                  min_level-1, &
-                  k, 0, 1)
+                call apply_interscale_d ( &
+                     Restrict_scalar, &
+                     grid(d), &
+                     ROOT_LEVEL, &
+                     k, 0, 1)
 
-             nullify (scalar, wc_s)
+                nullify (scalar, wc_s)
 
+             end do
           end do
+
+          if (vert_diffuse) then
+
+             do k = 1, zlevels
+
+                scalar => tke(k)%data(d)%elts
+                wc_s   => wav_tke(k)%data(d)%elts
+
+                call apply_interscale_d ( &
+                     Restrict_scalar, &
+                     grid(d), &
+                     ROOT_LEVEL, &
+                     k, 0, 1)
+
+                nullify (scalar, wc_s)
+
+             end do
+
+          end if
+
        end do
-
-       if (vert_diffuse) then
-
-          do k = 1, zlevels
-
-             scalar => tke(k)%data(d)%elts
-             wc_s   => wav_tke(k)%data(d)%elts
-
-             call apply_interscale_d ( &
-                  Restrict_scalar, &
-                  grid(d), &
-                  min_level-1, &
-                  k, 0, 1)
-
-             nullify (scalar, wc_s)
-
-          end do
-
-       end if
-
-    end do
+    end if
 
 
     ! ---------------------------------------------------------------
@@ -210,13 +221,14 @@ contains
     allocate(off_loc(size(grid)))
     allocate(len_loc(size(grid)))
 
-    ! Room for every patch's data (the MIN_LEVEL patches twice: values and wavelets) and 64 KiB more
+    ! Room for every patch's data (with a root below MIN_LEVEL, the MIN_LEVEL patches twice: values and wavelets) and 64 KiB more
     ! per Domain, a bound that is rarely exceeded: no reallocation. Pages not written are not touched
     patch_bytes = 8_int64 * PATCH_SIZE**2 * (sum (MULT(1:N_VARIABLE)) * (zmax-zmin+1) + merge (zlevels, 0, vert_diffuse)) &
          + 4_int64 * N_CHDRN
     room = 1048576_int64
     do d = 1, size(grid)
-       room = room + 65536_int64 + (grid(d)%patch%length + grid(d)%lev(min_level)%length) * patch_bytes
+       room = room + 65536_int64 + grid(d)%patch%length * patch_bytes
+       if (MIN_LEVEL_PATCH > 1) room = room + grid(d)%lev(min_level)%length * patch_bytes
     end do
     allocate (payload(room))
     payload_len = 0_int64
@@ -989,7 +1001,7 @@ contains
 
     ! Coarsest-scale solution.
     call apply_to_pole_d ( &
-         write_scalar, grid(d), min_level-1, z_null, fid, .true.)
+         write_scalar, grid(d), ROOT_LEVEL, z_null, fid, .true.)
 
     p_par = 1
 
@@ -1017,27 +1029,29 @@ contains
 
     end if
 
-    ! The live MIN_LEVEL values (version 6): the Domain's MIN_LEVEL patches and its pole nodes at
+    ! The live MIN_LEVEL values (version 6, a root below MIN_LEVEL): the Domain's MIN_LEVEL patches and its pole nodes at
     ! MIN_LEVEL. The root holds only their restriction, from which P(R(x)) + w rebuilds x only to round-off; the restart
     ! starts the inverse transform at MIN_LEVEL instead
-    call apply_to_pole_d (write_scalar, grid(d), min_level, z_null, fid, .true.)
-    do j = 1, grid(d)%lev(min_level)%length
-       p_par = grid(d)%lev(min_level)%elts(j)
-       do k = zmin, zmax
-          do v = 1, N_VARIABLE
-             ibeg = MULT(v)*grid(d)%patch%elts(p_par+1)%elts_start + 1
-             iend = ibeg + MULT(v)*PATCH_SIZE**2 - 1
-             call put (sol(v,k)%data(d)%elts(ibeg:iend))
+    if (MIN_LEVEL_PATCH > 1) then
+       call apply_to_pole_d (write_scalar, grid(d), min_level, z_null, fid, .true.)
+       do j = 1, grid(d)%lev(min_level)%length
+          p_par = grid(d)%lev(min_level)%elts(j)
+          do k = zmin, zmax
+             do v = 1, N_VARIABLE
+                ibeg = MULT(v)*grid(d)%patch%elts(p_par+1)%elts_start + 1
+                iend = ibeg + MULT(v)*PATCH_SIZE**2 - 1
+                call put (sol(v,k)%data(d)%elts(ibeg:iend))
+             end do
           end do
+          if (vert_diffuse) then
+             do k = 1, zlevels
+                ibeg = grid(d)%patch%elts(p_par+1)%elts_start + 1
+                iend = ibeg + PATCH_SIZE**2 - 1
+                call put (tke(k)%data(d)%elts(ibeg:iend))
+             end do
+          end if
        end do
-       if (vert_diffuse) then
-          do k = 1, zlevels
-             ibeg = grid(d)%patch%elts(p_par+1)%elts_start + 1
-             iend = ibeg + PATCH_SIZE**2 - 1
-             call put (tke(k)%data(d)%elts(ibeg:iend))
-          end do
-       end if
-    end do
+    end if
 
     ! Finer scales.
     do l = min_level, level_end
@@ -1561,7 +1575,7 @@ contains
        call apply_to_pole_d ( &
             read_scalar, &
             grid(d), &
-            min_level-1, &
+            ROOT_LEVEL, &
             z_null, &
             fid, &
             .true.)
@@ -1603,8 +1617,8 @@ contains
 
        end if
 
-       ! The live MIN_LEVEL values (version 6), as dump_domain wrote them
-       if (loaded_version == CP_VERSION) then
+       ! The live MIN_LEVEL values (version 6, a root below MIN_LEVEL), as dump_domain wrote them
+       if (loaded_version == CP_VERSION .and. MIN_LEVEL_PATCH > 1) then
           call apply_to_pole_d (read_scalar, grid(d), min_level, z_null, fid, .true.)
           do j = 1, grid(d)%lev(min_level)%length
              p_par = grid(d)%lev(min_level)%elts(j)

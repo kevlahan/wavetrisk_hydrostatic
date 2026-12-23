@@ -8,6 +8,7 @@ module physics_Held_Suarez_mod
   ! !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
 
   use kind_mod, only : dp
+  use shared_mod, only : MIN_LEVEL_PATCH ! first patch at MIN_LEVEL
   use shared_mod, only : DAY, EDGE, KELVIN, METRE, N_BDRY, N_VARIABLE, NONE, S_MASS, S_TEMP, S_VELO, &
        grav_accel, kappa, p_0, p_top, sso, zlevels, z_null
 
@@ -62,7 +63,7 @@ contains
        do k = 1, zlevels
           mass   =>        q(S_MASS,k)%data(d)%elts
           mean_m => sol_mean(S_MASS,k)%data(d)%elts
-          do p = 3, grid(d)%patch%length
+          do p = MIN_LEVEL_PATCH+1, grid(d)%patch%length
              call compute_onescale_to_patch (column_mass_split, grid(d), p-1, k, 0, 1)
           end do
           nullify (mass, mean_m)
@@ -86,7 +87,7 @@ contains
           
           exner  =>       exner_fun(k)%data(d)%elts
           
-          do p = 3, grid(d)%patch%length
+          do p = MIN_LEVEL_PATCH+1, grid(d)%patch%length
              call compute_onescale_to_patch       (pressure_up_split,     grid(d), p-1, k, 0, 1)
              call compute_onescale_to_patch       (trend_scalars,         grid(d), p-1, k, 0, 1)
              call compute_owned_onescale_to_patch (trend_velo,            grid(d), p-1, k, 0, 0)
@@ -97,7 +98,7 @@ contains
        ! SSO drag: computed once per column, layer k's trend added to layer k (trend_velo_sso)
        if (sso) then
           sso_dq => dq
-          do p = 3, grid(d)%patch%length
+          do p = MIN_LEVEL_PATCH+1, grid(d)%patch%length
              call compute_owned_onescale_to_patch (trend_velo_sso, grid(d), p-1, z_null, 0, 0)
           end do
           nullify (sso_dq)

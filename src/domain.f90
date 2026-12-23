@@ -2,6 +2,7 @@ module domain_mod
 
   use kind_mod,   only : dp
 
+  use shared_mod, only : ROOT_LEVEL, MIN_LEVEL_PATCH
   use shared_mod, only : AT_NODE, AT_EDGE, BDRY_THICKNESS, b_vert, b_vert_mass, compressible, &
        EAST, EDGE, grav_accel, IMINUS, IJMINUS, IMINUSJPLUS, JMINUS, &
        N_GLO_DOMAIN, N_BDRY, N_DOMAIN, NORTH, NORTHEAST, ORIGIN, RT, DG, SOUTHEAST, S_VELO, TRIAG, UP, WEST, &
@@ -25,10 +26,14 @@ module domain_mod
   public :: diag, mass, mass1, h_flux, h_mflux, dmass, dtemp, dscalar, scalar, scalar_2d, temp, temp1
   public :: velo, velo1, velo2, velo_2d, dvelo, dvelo_2d
   public :: mean_m, mean_t, Laplacian,  bernoulli, divu, exner, ke, qe, vort,  wc_s, wc_u
+  public :: first_step_node
+  public :: add_partner
   public :: init_Domain, add_bdry_patch_Domain, add_patch_Domain, extend_Domain, set_neigh_Domain
   public :: idx, idx2, idx__fast, idx_hex, idx_hex_LORT, idx_hex_LORT2, idx_hex_UPLT, idx_hex_UPLT2, ed_idx, id_edge, tri_idx
   public :: nidx, is_penta, find_neigh_bdry_patch_domain, find_neigh_patch2_domain, find_neigh_patch_domain
   public :: par_side, get_offs_Domain, get_offs_Domain5
+  public :: root_below_len, root_below_triarea
+  public :: extend_fields
 
   
   integer, parameter :: sides_dims(2,N_BDRY+1) = reshape ( [PATCH_SIZE, PATCH_SIZE, PATCH_SIZE, &
@@ -78,6 +83,7 @@ module domain_mod
      type(Int_Array), dimension(N_GLO_DOMAIN)                 :: recv_pa, send_conn
      type(Int_Array), dimension(AT_NODE:AT_EDGE,N_GLO_DOMAIN) :: pack, unpk
      type(Int_Array), dimension(:,:), allocatable             :: src_patch
+     type(Int_Array)                                          :: partners ! see add_partner
 
      ! Physical quantities
      type(Float_Array) :: coriolis    ! Coriolis force
@@ -135,6 +141,17 @@ module domain_mod
   real(dp), dimension(:), pointer :: Laplacian
   real(dp), dimension(:), pointer :: bernoulli, divu, exner, ke, qe, vort
   real(dp), dimension(:), pointer :: wc_s, wc_u
+
+  ! Static geometry of the level below a computational root level (ROOT_LEVEL == MIN_LEVEL), which legacy grids
+  ! hold as a scaffold: edge lengths at nodes (0:PATCH_SIZE/2,0:PATCH_SIZE/2) and triangle areas at nodes
+  ! (0:PATCH_SIZE/2-1,0:PATCH_SIZE/2-1) of the block of PATCH_SIZE/2 x PATCH_SIZE/2 nodes of that level under the root
+  ! patch of each local Domain (made at start-up, root_startup_mod)
+  real(dp), dimension(:,:,:,:), allocatable :: root_below_len     ! (EDGE,  0:PATCH_SIZE/2,   0:PATCH_SIZE/2,   Domain)
+  real(dp), dimension(:,:,:,:), allocatable :: root_below_triarea ! (TRIAG, 0:PATCH_SIZE/2-1, 0:PATCH_SIZE/2-1, Domain)
+
+  ! extend_Domain extends the field arrays of the Domain (sol, sol_mean) unless this is false. Only the scaffolds of
+  ! root_startup_mod (Domain objects outside grid, with no field arrays) clear it, while they are set up.
+  logical :: extend_fields = .true.
 
   
 contains
@@ -196,7 +213,7 @@ contains
        end do
     end do
 
-    allocate (self%lev(min_level-1:max_level))
+    allocate (self%lev(ROOT_LEVEL:max_level))
 
     do i = lbound(self%lev,1), ubound(self%lev,1)
        call init (self%lev(i), 0)
@@ -207,6 +224,7 @@ contains
     end do
 
     call init (self%send_pa_all, 0)
+    call init (self%partners, 0)
 
     do i = 1, N_GLO_DOMAIN
        call init (self%recv_pa(i), 0)
@@ -222,6 +240,49 @@ contains
     self%pole_master = .false.
     self%pole_owner  = -1
   end subroutine init_Domain
+
+  
+  subroutine add_partner (dom, glo)
+    ! Adds Domain glo (global id + 1) to dom%partners, unless it is there: the Domains, in increasing order, that dom has
+    ! exchange entries with. Every routine that puts a first entry in recv_pa, send_conn, pack or unpk (:,glo) of a
+    ! Domain calls it, so these lists are empty for every Domain that is not a partner, and a loop over the partners
+    ! visits the non-empty ones in the order of a loop over all Domains. The cost of such loops then follows the number
+    ! of neighbours (about ten), not the number of Domains. A partner stays one until the grid is set up again.
+    implicit none
+    type(Domain), intent(inout) :: dom
+    integer,      intent(in)    :: glo
+
+    integer :: k, n
+
+    n = dom%partners%length
+    k = n
+    do while (k > 0) ! k: the last partner not above glo
+       if (dom%partners%elts(k) <= glo) exit
+       k = k - 1
+    end do
+    if (k > 0) then
+       if (dom%partners%elts(k) == glo) return
+    end if
+
+    call append (dom%partners, glo)
+    dom%partners%elts(k+2:n+1) = dom%partners%elts(k+1:n)
+    dom%partners%elts(k+1)     = glo
+  end subroutine add_partner
+
+
+  integer function first_step_node (dom) result(n)
+    ! First node index (from 0) of the storage advanced in time: the MIN_LEVEL patches and everything added after them.
+    ! With a computational root (ROOT_LEVEL == MIN_LEVEL) the root patch is a MIN_LEVEL patch, and its boundary patches,
+    ! which hold its pole nodes, are stored before it (after the initial placeholder node 0): start at the first of them.
+    implicit none
+    type(Domain), intent(in) :: dom
+
+    if (MIN_LEVEL_PATCH == 1) then
+       n = dom%bdry_patch%elts(2)%elts_start
+    else
+       n = dom%patch%elts(MIN_LEVEL_PATCH+1)%elts_start
+    end if
+  end function first_step_node
 
   
   integer function add_patch_Domain (self, level)
@@ -271,6 +332,7 @@ contains
     d = self%id + 1
 
     call extend (self%node, num, ORIGIN)
+    if (.not. extend_fields) return
 
     ! Atmosphere/ocean layers
     do k = 1, zlevels

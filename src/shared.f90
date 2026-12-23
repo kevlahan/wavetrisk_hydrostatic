@@ -1,7 +1,7 @@
 module shared_mod
   
   use kind_mod,  only : sp, dp
-  use param_mod, only : DOMAIN_LEVEL, MIN_LEVEL
+  use param_mod, only : DOMAIN_LEVEL, MIN_LEVEL, ROOT_LEVEL
   
   implicit none
   
@@ -51,7 +51,8 @@ module shared_mod
   integer, parameter :: N_SUB_DOM_PER_DIM = 2**DOMAIN_LEVEL                ! number of subdomains per lozenge in each direction
   integer, parameter :: N_SUB_DOM         = N_SUB_DOM_PER_DIM**2           ! total number of sub-domains per lozenge
   integer, parameter :: N_GLO_DOMAIN      = N_ICOSAH_LOZENGE * N_SUB_DOM   ! total number of domains at coarsest level (number of cores must be <= N_GLO_DOMAIN)
-  integer, parameter :: PATCH_LEVEL       = MIN_LEVEL - (DOMAIN_LEVEL + 1) ! patch level: MIN_LEVEL = DOMAIN_LEVEL+1 + PATCH_LEVEL
+  integer, parameter :: PATCH_LEVEL       = ROOT_LEVEL - DOMAIN_LEVEL       ! patch level: ROOT_LEVEL = DOMAIN_LEVEL + PATCH_LEVEL
+  integer, parameter :: MIN_LEVEL_PATCH   = 1 + MIN_LEVEL - ROOT_LEVEL      ! index of first patch at MIN_LEVEL (root patch is 1)
   
   ! Shifts on regular (i,j) grid
   integer, parameter :: JPLUS             = 1
@@ -345,6 +346,7 @@ module shared_mod
   logical :: fill                    = .false.                                  ! fill up grid to level j_fill if true (T)
   logical :: log_iter                = .false.                                  ! print residual error in elliptic solver (T)
   logical :: log_min_mass            = .false.                                  ! compute minimum mass, relatively expensive (T)
+  logical :: init_checkpoint         = .true.                                   ! checkpoint/restart after initial adaptation (T)
   logical :: log_total_mass          = .false.                                  ! mass conservation, relatively expensive (F)
   logical :: match_time              = .false.                                  ! exactly match time interval dt_write when saving data (F)
   logical :: mode_split              = .true.                                   ! calculate barotropic free surface mode separately (T); ignored (F) for compressible dynamics

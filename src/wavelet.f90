@@ -1,6 +1,7 @@
 module wavelet_mod
   
   use kind_mod,   only : dp
+  use shared_mod, only : ROOT_LEVEL, NORTHEAST, NORTHWEST, N_SUB_DOM_PER_DIM
   use shared_mod, only : ADJZONE, EDGE, TRSK, Coord, scalars, hex_sides, hex_s_offs, nghb_pt, adj_tri, &
        no_adj_tri, bfly_tri, &
        end_pt, opp_no, N_BDRY, ORIGIN, IJMINUS, IJPLUS, IMINUS, IMINUSJPLUS, IPLUS, IPLUSJMINUS, JMINUS, JPLUS, RT, DG, UP, &
@@ -9,9 +10,8 @@ module wavelet_mod
        S_VELO, TRIAG, FROZEN, LORT, UPLT, NONE, POSIT, level_start, level_end, eps, N_CHDRN, min_level, max_level
 
 
-  use arch_mod,       only : abort_run
-  use arch_mod,       only : rank
-  use comm_mod,       only : halo_edge_fed, halo_slot_fed
+  use arch_mod,       only : abort_run, glo_id, rank
+  use comm_mod,       only : halo_edge_fed, halo_slot_fed, root_corner_e
   use comm_mpi_mod,   only : halo_epoch, sum_int, update_bdry, update_bdry1, update_bdry__finish, update_bdry__start
   use domain_mod,     only : chd_offs, get_offs_Domain, init_Field
   use domain_ops_mod, only : apply_interscale_d, apply_interscale_d2, apply_onescale_d, apply_onescale_to_patch, &
@@ -23,6 +23,7 @@ module wavelet_mod
 
   use domain_mod, only : Domain, Float_Field, grid, velo, wav_coeff, wav_tke, wc_s, wc_u, scalar, idx, is_penta, &
        nidx, tri_idx, idx2, idx__fast, ed_idx
+  use domain_mod, only : root_below_len, root_below_triarea
 
   implicit none
 
@@ -32,7 +33,8 @@ module wavelet_mod
   public :: inverse_wavelet_transform, inverse_scalar_transform, inverse_velo_transform
   public :: Compute_scalar_wavelets, Compute_velo_wavelets, Compute_velo_wavelets_penta, Restrict_velo, zero_penta_corners
   public :: Restrict_scalar, scalar_restriction, init_wavelets, set_RF_wgts, set_WT_wgts
-  public :: check_m, Prolong_full_weighting
+  public :: check_m, Prolong_full_weighting, Iu_Base_Wgt
+  public :: root_scalar_wavelets, root_velo_wavelets, prepare_root_corner_velo
   public :: split_increment, restrict_increment
   public :: split_col, split_interp_init
   type :: col_flags
@@ -42,11 +44,6 @@ module wavelet_mod
 
   ! Split steps (restrict_increment): the state on which the increment is being restricted
   real(dp), dimension(:), pointer :: sstate => null ()
-
-  
-  real(dp), parameter :: Iu_Base_Wgt(9) = [16.0_dp, -1.0_dp, 1.0_dp, 1.0_dp, -1.0_dp, -1.0_dp, -1.0_dp, 1.0_dp, 1.0_dp] / 16.0_dp
-  
-  logical,  parameter :: lapack = .true. ! use lapack or local LU routine
 
   ! Diagnostic of fill_unowned_even: number of unfed halo slots whose parent is itself unfed and odd, in the last
   ! inverse_wavelet_transform on this rank
@@ -65,6 +62,19 @@ module wavelet_mod
   end type Unowned_Even_List
   type(Unowned_Even_List), allocatable, target :: unowned_even(:,:) ! (local Domain, min_level-1:max_level)
   integer                                      :: unowned_epoch = 0 ! halo_epoch of unowned_even
+
+  
+  real(dp), parameter :: Iu_Base_Wgt(9) = [16.0_dp, -1.0_dp, 1.0_dp, 1.0_dp, -1.0_dp, -1.0_dp, -1.0_dp, 1.0_dp, 1.0_dp] / 16.0_dp
+  
+  logical,  parameter :: lapack = .true. ! use lapack or local LU routine
+
+  ! Velocity at the level below a computational root level, nodes -1..PATCH_SIZE/2 around the block of
+  ! PATCH_SIZE/2 x PATCH_SIZE/2 nodes under the root patch (restricted from the root level, see root_velo_wavelets)
+  real(dp) :: below_velo(EDGE,-1:PATCH_SIZE/2,-1:PATCH_SIZE/2)
+
+  ! Velocities of the level below at the root-patch slots of the pole and pentagon corner communication
+  ! (see prepare_root_corner_velo)
+  type(Float_Field), allocatable :: corner_velo(:)
 
   
   interface
@@ -140,7 +150,7 @@ contains
     call zero_float (wavelet)
     wavelet%bdry_uptodate = .false.
     
-    do l = jmax-1, jmin-1, -1
+    do l = jmax-1, max (jmin-1, ROOT_LEVEL), -1
        ! Compute scalar wavelet coefficients
        call update_bdry (scaling(scalars(1):scalars(2),:), l+1, 918)
 
@@ -176,13 +186,28 @@ contains
        scaling(scalars(1):scalars(2),:)%bdry_uptodate = .false.
     end do
 
+    if (jmin-1 < ROOT_LEVEL) then ! computational root: scalar wavelets of jmin relative to the level below
+       call update_bdry (scaling(scalars(1):scalars(2),:), jmin, 918)
+       do k = 1, size(scaling,2)
+          do d = 1, size(grid)
+             do v = scalars(1), scalars(2)
+                scalar => scaling(v,k)%data(d)%elts
+                wc_s   => wavelet(v,k)%data(d)%elts
+                call root_scalar_wavelets (grid(d))
+                nullify (scalar, wc_s)
+             end do
+          end do
+       end do
+       call update_bdry (wavelet(scalars(1):scalars(2),:), jmin, 919)
+    end if
+
     scaling%bdry_uptodate                          = .false.
     wavelet(scalars(1):scalars(2),:)%bdry_uptodate = .false.
 
     call update_bdry (scaling(S_VELO,:), NONE, 920)
 
     ! Compute vector wavelet coefficients
-    do l = jmax-1, jmin-1, -1
+    do l = jmax-1, max (jmin-1, ROOT_LEVEL), -1
        do k = 1, size(scaling,2)
           do d = 1, size(grid)
              wc_u => wavelet(S_VELO,k)%data(d)%elts
@@ -194,6 +219,18 @@ contains
           end do
        end do
     end do
+
+    if (jmin-1 < ROOT_LEVEL) then ! computational root: velocity wavelets of jmin relative to the level below
+       call prepare_root_corner_velo (scaling(S_VELO,:))
+       do k = 1, size(scaling,2)
+          do d = 1, size(grid)
+             wc_u => wavelet(S_VELO,k)%data(d)%elts
+             velo => scaling(S_VELO,k)%data(d)%elts
+             call root_velo_wavelets (grid(d), d, k)
+             nullify (wc_u, velo)
+          end do
+       end do
+    end if
     wavelet(S_VELO,:)%bdry_uptodate = .false.
   end subroutine forward_wavelet_transform
   
@@ -227,7 +264,8 @@ contains
     call zero_float (wavelet)
     wavelet%bdry_uptodate = .false.
 
-    do l = jmax-1, jmin-1, -1
+    ! Down to the root level at the lowest, as forward_wavelet_transform: no level exists below ROOT_LEVEL (level_start)
+    do l = jmax-1, max (jmin-1, ROOT_LEVEL), -1
        call update_bdry (scaling, l+1, 921)
 
        ! Compute scalar wavelet coefficients
@@ -281,7 +319,8 @@ contains
     call zero_float (wavelet)
     wavelet%bdry_uptodate = .false.
     
-    do l = jmax-1, jmin-1, -1
+    ! Down to the root level at the lowest (see forward_scalar_transform_0)
+    do l = jmax-1, max (jmin-1, ROOT_LEVEL), -1
        call update_bdry (scaling, l+1, 923)
 
        ! Compute scalar wavelet coefficients
@@ -1373,6 +1412,384 @@ contains
     if (dom%mask_e%elts(EDGE*idNE_chd+UP+1) >= ADJZONE) wc_u(EDGE*idNE_chd+UP+1) = velo(EDGE*idNE_chd+UP+1) - u_inner(6)
   end subroutine Compute_velo_wavelets
   
+
+  subroutine root_scalar_wavelets (dom)
+    ! Scalar wavelets at a computational root level (ROOT_LEVEL == MIN_LEVEL): as Compute_scalar_wavelets at the
+    ! level below on legacy grids, which uses only root-level values (pointers scalar and wc_s)
+    implicit none
+    type(Domain), intent(inout) :: dom
+
+    integer :: i, j
+    integer :: offs(N_BDRY+1)
+    integer :: dims(2,N_BDRY+1)
+
+    call get_offs_Domain (dom, 1, offs, dims)
+    do j = 0, PATCH_SIZE/2-1
+       do i = 0, PATCH_SIZE/2-1
+          call Compute_scalar_wavelets (dom, i, j, 2*i, 2*j, z_null, offs, dims, offs, dims)
+       end do
+    end do
+  end subroutine root_scalar_wavelets
+
+
+  subroutine prepare_root_corner_velo (velo_field)
+    ! Velocities of the level below a computational root level at the degenerate halo slots of pole and pentagon
+    ! corners. A legacy grid (one Domain per 2x2 block of these Domains) holds that level as a patch whose corner
+    ! halo slots are filled by the pole and pentagon corner communication at that level. That communication copies
+    ! slots at the same positions relative to the corner at every level, and the Domains meeting at a corner are
+    ! the corner blocks of the legacy Domains meeting there. So the root-level corner communication carries those
+    ! values if each source slot holds the restricted velocity of the legacy slot at its position: the slot
+    ! (i, j) of the root patch of a Domain in block position (iq, jq) of its legacy Domain is node
+    ! (i - H iq, j - H jq) of the block of H x H nodes below (H = PATCH_SIZE/2). The velocity halo of the root level
+    ! must be up to date.
+    implicit none
+    type(Float_Field), intent(in) :: velo_field(:)
+
+    integer  :: d, glo, i, ib, id, iq, j, jb, jq, k
+    integer  :: offs(N_BDRY+1)
+    integer  :: dims(2,N_BDRY+1)
+    real(dp) :: u(EDGE)
+
+    corner_velo = velo_field
+
+    do k = 1, size(velo_field)
+       do d = 1, size(grid)
+          glo = glo_id(rank+1,d)
+          iq  = modulo (glo, 2)
+          jq  = modulo (glo/N_SUB_DOM_PER_DIM, 2)
+          call get_offs_Domain (grid(d), 1, offs, dims)
+          do j = 0, PATCH_SIZE-1
+             jb = j - (PATCH_SIZE/2)*jq
+             if (jb < -1 .or. jb > PATCH_SIZE/2) cycle
+             do i = 0, PATCH_SIZE-1
+                ib = i - (PATCH_SIZE/2)*iq
+                if (ib < -1 .or. ib > PATCH_SIZE/2) cycle
+                u  = below_restrict (velo_field(k)%data(d)%elts, ib, jb, offs, dims)
+                id = idx (i, j, offs, dims)
+                corner_velo(k)%data(d)%elts(EDGE*id+1:EDGE*id+EDGE) = u
+             end do
+          end do
+       end do
+       corner_velo(k)%bdry_uptodate = .false.
+    end do
+    call update_bdry1 (corner_velo, ROOT_LEVEL, ROOT_LEVEL)
+  end subroutine prepare_root_corner_velo
+
+
+  function below_restrict (v, i, j, offs, dims) result(u)
+    ! Velocity of node (i, j) of the level below a computational root level, restricted as Restrict_velo
+    implicit none
+    real(dp), intent(in) :: v(:)
+    integer,  intent(in) :: i, j
+    integer,  intent(in) :: offs(N_BDRY+1)
+    integer,  intent(in) :: dims(2,N_BDRY+1)
+    real(dp)             :: u(EDGE)
+
+    integer :: id, idE, idN, idNE
+
+    id   = idx (2*i,   2*j,   offs, dims)
+    idE  = idx (2*i+1, 2*j,   offs, dims)
+    idNE = idx (2*i+1, 2*j+1, offs, dims)
+    idN  = idx (2*i,   2*j+1, offs, dims)
+    u(RT+1) = 0.5 * (v(EDGE*id+RT+1)   + v(EDGE*idE+RT+1))
+    u(DG+1) = 0.5 * (v(EDGE*idNE+DG+1) + v(EDGE*id+DG+1))
+    u(UP+1) = 0.5 * (v(EDGE*id+UP+1)   + v(EDGE*idN+UP+1))
+  end function below_restrict
+
+
+  subroutine root_velo_wavelets (dom, d, k)
+    ! Velocity wavelets at a computational root level (ROOT_LEVEL == MIN_LEVEL), as Compute_velo_wavelets and
+    ! Compute_velo_wavelets_penta at the level below on legacy grids (pointers velo and wc_u).
+    ! The velocities at the level below are restricted here from root-level velocities, as Restrict_velo does:
+    ! the stencils reach nodes -1..PATCH_SIZE/2 of that level, whose halves (root nodes -2..PATCH_SIZE+1) lie in the
+    ! root patch and its halo, which must be up to date. Its static edge lengths and triangle areas are made at
+    ! start-up (root_startup_mod, root_below_len and root_below_triarea).
+    implicit none
+    type(Domain), intent(inout) :: dom
+    integer,      intent(in)    :: d, k ! local Domain and vertical level (of corner_velo)
+
+    integer, parameter :: B = PATCH_SIZE/2 ! corner of the block under the root in coordinates of the legacy root
+    integer  :: c, e, glo, i, i_chd, id, id1, id2, idE, idN, idNE, iq, j, j_chd, jq, n, slot
+    integer  :: offs(N_BDRY+1)
+    integer  :: dims(2,N_BDRY+1)
+    real(dp) :: u, v
+    real(dp) :: u_inner(6), u2(2)
+
+    call get_offs_Domain (dom, 1, offs, dims)
+
+    do j = -1, PATCH_SIZE/2
+       do i = -1, PATCH_SIZE/2
+          below_velo(:,i,j) = below_restrict (velo, i, j, offs, dims)
+       end do
+    end do
+
+    ! Degenerate corner slots: as the corner communication of the level below (see prepare_root_corner_velo)
+    glo = glo_id(rank+1,d)
+    iq  = modulo (glo, 2)
+    jq  = modulo (glo/N_SUB_DOM_PER_DIM, 2)
+    do n = 1, root_corner_e(d)%length
+       slot = abs (root_corner_e(d)%elts(n))
+       do j = -1, PATCH_SIZE/2
+          do i = -1, PATCH_SIZE/2
+             id = idx (i + (PATCH_SIZE/2)*iq, j + (PATCH_SIZE/2)*jq, offs, dims)
+             e  = slot - EDGE*id
+             if (e >= 0 .and. e < EDGE) below_velo(e+1,i,j) = corner_velo(k)%data(d)%elts(slot+1)
+          end do
+       end do
+    end do
+
+    ! The edge missing at a pentagon corner of the level below (zero length; the pentagon corrections below remove its
+    ! contribution): no communication fills its halo slot, which stays zero on legacy grids. Its root-level halo slots
+    ! are not filled either, but time stepping can write there (drake's barotropic velocity update), and restricting
+    ! them gave wavelets that differ from legacy in the last bits.
+    if (dom%penta(IMINUSJPLUS)) below_velo(RT+1, -1,  B) = 0.0_dp
+    if (dom%penta(IPLUSJMINUS)) below_velo(UP+1,  B, -1) = 0.0_dp
+    if (dom%penta(IJMINUS))     below_velo(DG+1, -1, -1) = 0.0_dp
+    ! As zero_penta_corners at the level below on legacy grids: UP(-1,-1) is zero there unless an exchange feeds it,
+    ! which is the case exactly when its two root-level halves UP(-2,-2) and UP(-2,-1) are fed. One test is enough:
+    ! the same WEST entries (rot = 1) feed both, (-2,-2) with i = 1, j = 0 and (-2,-1) with i = 1, j = 1.
+    if (dom%penta(IJMINUS)) then
+       if (.not. halo_edge_fed (d, EDGE*idx (-2, -2, offs, dims)+UP)) below_velo(UP+1, -1, -1) = 0.0_dp
+    end if
+
+    do j = 0, PATCH_SIZE/2-1
+       j_chd = 2*j
+       do i = 0, PATCH_SIZE/2-1
+          i_chd = 2*i
+
+          ! Velocity wavelets at 6 outer child edges
+          do e = 1, EDGE
+             id1 = idx (i_chd + end_pt(1,1,e), j_chd + end_pt(2,1,e), offs, dims)
+             id2 = idx (i_chd + end_pt(1,2,e), j_chd + end_pt(2,2,e), offs, dims)
+
+             if (dom%mask_e%elts(EDGE*id2+e) < ADJZONE) cycle
+
+             u = root_outer_velo (dom, i, j, id2, e)
+
+             wc_u(EDGE*id2+e) = velo(EDGE*id2+e) - u
+             wc_u(EDGE*id1+e) = - wc_u(EDGE*id2+e) ! to ensure Restriction(Prolongation) = Identity
+          end do
+
+          ! Velocity wavelets at 6 inner child edges
+          u_inner = root_inner_velo (dom, d, i, j, i_chd, j_chd, offs, dims)
+
+          idE  = idx (i_chd+1, j_chd,   offs, dims)
+          idNE = idx (i_chd+1, j_chd+1, offs, dims)
+          idN  = idx (i_chd,   j_chd+1, offs, dims)
+
+          if (dom%mask_e%elts(EDGE*idE +UP+1) >= ADJZONE) wc_u(EDGE*idE +UP+1) = velo(EDGE*idE +UP+1) - u_inner(1)
+          if (dom%mask_e%elts(EDGE*idE +DG+1) >= ADJZONE) wc_u(EDGE*idE +DG+1) = velo(EDGE*idE +DG+1) - u_inner(2)
+          if (dom%mask_e%elts(EDGE*idNE+RT+1) >= ADJZONE) wc_u(EDGE*idNE+RT+1) = velo(EDGE*idNE+RT+1) - u_inner(3)
+          if (dom%mask_e%elts(EDGE*idN +RT+1) >= ADJZONE) wc_u(EDGE*idN +RT+1) = velo(EDGE*idN +RT+1) - u_inner(4)
+          if (dom%mask_e%elts(EDGE*idN +DG+1) >= ADJZONE) wc_u(EDGE*idN +DG+1) = velo(EDGE*idN +DG+1) - u_inner(5)
+          if (dom%mask_e%elts(EDGE*idNE+UP+1) >= ADJZONE) wc_u(EDGE*idNE+UP+1) = velo(EDGE*idNE+UP+1) - u_inner(6)
+       end do
+    end do
+
+    ! Pentagons (as Compute_velo_wavelets_penta; legacy root coordinates (x, PATCH_SIZE) are (x, B) here)
+    do c = NORTHEAST, NORTHWEST
+       if (.not. dom%penta(c)) cycle
+
+       if (c == IMINUSJPLUS) then
+          id  = idx(0, LAST-1, offs, dims)
+          idN = idx(0, LAST,   offs, dims)
+
+          v = -( &
+               Iu_Base_Wgt(8) + &
+               real(dom%I_u_wgt%elts(idN+1)%enc(8), kind=dp) &
+               ) * ( &
+               below_velo(UP+1, 0, B) + &
+               below_velo(RT+1,-1, B)   &
+               )
+
+          if (dom%mask_e%elts(EDGE*id+UP+1) >= ADJZONE) then
+             wc_u(EDGE*id +UP+1) = &
+                  wc_u(EDGE*id +UP+1) - v
+
+             wc_u(EDGE*idN+UP+1) = &
+                  wc_u(EDGE*idN+UP+1) + v
+          end if
+
+       else if (c == IPLUSJMINUS) then
+          id  = idx(LAST-1, 0, offs, dims)
+          idE = idx(LAST,   0, offs, dims)
+
+          v = ( &
+               Iu_Base_Wgt(7) + &
+               real(dom%I_u_wgt%elts(idE+1)%enc(7), kind=dp) &
+               ) * ( &
+               below_velo(RT+1, B,  0) + &
+               below_velo(UP+1, B, -1)   &
+               )
+
+          if (dom%mask_e%elts(EDGE*id+RT+1) >= ADJZONE) then
+             wc_u(EDGE*id +RT+1) = &
+                  wc_u(EDGE*id +RT+1) - v
+
+             wc_u(EDGE*idE+RT+1) = &
+                  wc_u(EDGE*idE+RT+1) + v
+          end if
+       end if
+
+       if (c /= IJMINUS) cycle
+
+       id  = idx(0, 0, offs, dims)
+       idN = idx(0, 1, offs, dims)
+       idE = idx(1, 0, offs, dims)
+
+       u2 = root_penta_corr (dom, offs, dims)
+
+       if (dom%mask_e%elts(EDGE*id+UP+1) >= ADJZONE) then
+          wc_u(EDGE*id +UP+1) = &
+               wc_u(EDGE*id +UP+1) + u2(1)
+
+          wc_u(EDGE*idN+UP+1) = &
+               wc_u(EDGE*idN+UP+1) - u2(1)
+       end if
+
+       if (dom%mask_e%elts(EDGE*id+RT+1) >= ADJZONE) then
+          wc_u(EDGE*id +RT+1) = &
+               wc_u(EDGE*id +RT+1) + u2(2)
+
+          wc_u(EDGE*idE+RT+1) = &
+               wc_u(EDGE*idE+RT+1) - u2(2)
+       end if
+    end do
+  end subroutine root_velo_wavelets
+
+
+  function bv (i, j, ed) result(val)
+    ! Velocity at the level below the root on edge ed of node (i,j), as velo(ed_idx(i, j, ed, offs, dims)+1)
+    implicit none
+    integer, intent(in) :: i, j
+    integer, intent(in) :: ed(3)
+    real(dp)            :: val
+
+    val = below_velo(ed(3)+1, i+ed(1), j+ed(2))
+  end function bv
+
+
+  function root_outer_velo (dom, i_par, j_par, ide, e) result(val)
+    ! As Interp_outer_velo, with velocities at the level below from below_velo
+    implicit none
+
+    type(Domain), intent(in) :: dom
+    integer,      intent(in) :: i_par, j_par, ide, e
+    real(dp)                 :: val
+
+    real(dp), dimension(9) :: wgt
+
+    wgt = Iu_Base_Wgt + real (dom%I_u_wgt%elts(ide+1)%enc, kind=dp)
+
+   val = sum (wgt * [ &
+         below_velo(e, i_par, j_par), &
+         bv(i_par + end_pt(1,2,e), j_par + end_pt(2,2,e), hex_sides(:,hex_s_offs(e)+2+1)), &
+         bv(i_par + end_pt(1,1,e), j_par + end_pt(2,1,e), hex_sides(:,hex_s_offs(e)+3+1)), &
+         bv(i_par + end_pt(1,1,e), j_par + end_pt(2,1,e), hex_sides(:,hex_s_offs(e)+5+1)), &
+         bv(i_par + end_pt(1,2,e), j_par + end_pt(2,2,e), hex_sides(:,hex_s_offs(e)+0+1)), &
+         
+         bv(i_par + opp_no(1,1,e), j_par + opp_no(2,1,e), hex_sides(:,hex_s_offs(e)+1+1)) - &
+         bv(i_par + end_pt(1,1,e), j_par + end_pt(2,1,e), hex_sides(:,hex_s_offs(e)+2+1)), &
+         
+         bv(i_par + end_pt(1,2,e), j_par + end_pt(2,2,e), hex_sides(:,hex_s_offs(e)+3+1)) - &
+         bv(i_par + opp_no(1,1,e), j_par + opp_no(2,1,e), hex_sides(:,hex_s_offs(e)+4+1)), &
+         
+         bv(i_par + opp_no(1,2,e), j_par + opp_no(2,2,e), hex_sides(:,hex_s_offs(e)+4+1)) - &
+         bv(i_par + end_pt(1,2,e), j_par + end_pt(2,2,e), hex_sides(:,hex_s_offs(e)+5+1)), &
+         
+         bv(i_par + end_pt(1,1,e), j_par + end_pt(2,1,e), hex_sides(:,hex_s_offs(e)+0+1)) - &
+         bv(i_par + opp_no(1,2,e), j_par + opp_no(2,2,e), hex_sides(:,hex_s_offs(e)+1+1)) ])
+  end function root_outer_velo
+
+
+  function root_inner_velo (dom, d, i_par, j_par, i_chd, j_chd, offs_chd, dims_chd) result(val)
+    ! As Interp_inner_velo, with velocities, edge lengths and triangle areas at the level below from
+    ! below_velo, root_below_len and root_below_triarea
+    implicit none
+    
+    type(Domain), intent (in) :: dom
+    integer,      intent(in)  :: d, i_par, j_par, i_chd, j_chd
+    integer,      intent(in)  :: offs_chd(N_BDRY+1)
+    integer,      intent(in)  :: dims_chd(2,N_BDRY+1)
+    real(dp)                  :: val(6)
+    
+    integer                        :: id, t, idN, idE, idNE, idN2E, id2NE, idN2, idE2
+    real(dp), dimension(LORT:UPLT) :: curl_u
+
+    curl_u = 0.0_dp
+    do t = LORT, UPLT
+       curl_u(t) = (below_velo(DG+1,i_par,j_par)*root_below_len(DG+1,i_par,j_par,d) &
+                  + below_velo(UP+1,i_par-t+1,j_par)*root_below_len(UP+1,i_par-t+1,j_par,d) &
+                  + below_velo(RT+1,i_par,j_par+t)*root_below_len(RT+1,i_par,j_par+t,d)) &
+                  / root_below_triarea(t+1,i_par,j_par,d)
+    end do
+
+    id = idx (i_chd, j_chd, offs_chd, dims_chd)
+    
+    idE   = idx (i_chd+1, j_chd,   offs_chd, dims_chd)
+    idNE  = idx (i_chd+1, j_chd+1, offs_chd, dims_chd)
+    idN   = idx (i_chd,   j_chd+1, offs_chd, dims_chd)
+
+    idN2E = idx (i_chd+2, j_chd+1, offs_chd, dims_chd)
+    id2NE = idx (i_chd+1, j_chd+2, offs_chd, dims_chd)
+    idN2  = idx (i_chd,   j_chd+2, offs_chd, dims_chd)
+    idE2  = idx (i_chd+2, j_chd,   offs_chd, dims_chd)
+
+    val(1) = (dom%triarea%elts(TRIAG*id+LORT+1) * curl_u(LORT) &
+         - velo(EDGE*id+RT+1) * dom%len%elts(EDGE*id+RT+1) - velo(EDGE*id+DG+1) * dom%len%elts(EDGE*id+DG+1)) &
+         / dom%len%elts(EDGE*idE+UP+1)
+
+    val(2) = (dom%triarea%elts(TRIAG*idE+LORT+1) * curl_u(LORT) &
+         - velo(EDGE*idE+RT+1) * dom%len%elts(EDGE*idE+RT+1) - velo(EDGE*idE2+UP+1) * dom%len%elts(EDGE*idE2+UP+1)) &
+         / dom%len%elts(EDGE*idE+DG+1)
+
+    val(3) = (dom%triarea%elts(TRIAG*idNE+LORT+1) * curl_u(LORT) &
+         - velo(EDGE*idNE+DG+1) * dom%len%elts(EDGE*idNE+DG+1) - velo(EDGE*idN2E+UP+1) * dom%len%elts(EDGE*idN2E+UP+1)) &
+         / dom%len%elts(EDGE*idNE+RT+1)
+
+    val(4) = (dom%triarea%elts(TRIAG*id+UPLT+1) * curl_u(UPLT) &
+         - velo(EDGE*id+UP+1) * dom%len%elts(EDGE*id+UP+1) - velo(EDGE*id+DG+1) * dom%len%elts(EDGE*id+DG+1)) &
+         / dom%len%elts(EDGE*idN+RT+1)
+
+    val(5) = (dom%triarea%elts(TRIAG*idN+UPLT+1) * curl_u(UPLT) &
+         - velo(EDGE*idN+UP+1) * dom%len%elts(EDGE*idN+UP+1) - velo(EDGE*idN2+RT+1) * dom%len%elts(EDGE*idN2+RT+1)) &
+         / dom%len%elts(EDGE*idN+DG+1)
+
+    val(6) = (dom%triarea%elts(TRIAG*idNE+UPLT+1) * curl_u(UPLT) &
+         - velo(EDGE*idNE+DG+1) * dom%len%elts(EDGE*idNE+DG+1) - velo(EDGE*id2NE+RT+1) * dom%len%elts(EDGE*id2NE+RT+1)) &
+         / dom%len%elts(EDGE*idNE+UP+1)
+  end function root_inner_velo
+
+
+  function root_penta_corr (dom, offs_chd, dims_chd) result(val)
+    ! As velo_interp_penta_corr, with velocities at the level below from below_velo
+    implicit none
+
+    type(Domain),                   intent(in) :: dom
+    integer, dimension(N_BDRY+1),   intent(in) :: offs_chd
+    integer, dimension(2,N_BDRY+1), intent(in) :: dims_chd
+    real(dp)                                   :: val(2)
+    
+    integer :: i, j, i_chd, j_chd
+
+    i     = 0
+    j     = 0
+    i_chd = 0
+    j_chd = 0
+
+    val = [  &
+         (Iu_Base_Wgt(9) &
+         + real (dom%I_u_wgt%elts(idx__fast(i_chd+end_pt(1,2,UP+1), j_chd+end_pt(2,2,UP+1), offs_chd(1))+1)%enc(9),kind=dp)) * &
+         ((-below_velo(UP+1,0,-1) - (-below_velo(1,-1,-1))) - &
+          (bv(i+end_pt(1,1,UP+1), j+end_pt(2,1,UP+1), hex_sides(:,hex_s_offs(UP+1)+0+1)) - &
+           bv(i+opp_no(1,2,UP+1), j+opp_no(2,2,UP+1), hex_sides(:,hex_s_offs(UP+1)+1+1)))), &
+         (Iu_Base_Wgt(6) &
+         + real (dom%I_u_wgt%elts(idx__fast(i_chd + end_pt(1,2,RT+1), j_chd + end_pt(2,2,RT+1), offs_chd(1))+1)%enc(6),kind=dp)) * &
+         (below_velo(1,-1,-1) + below_velo(RT+1,-1,0) &
+         - (bv(i+opp_no(1,1,RT+1), j+opp_no(2,1,RT+1), hex_sides(:,hex_s_offs(RT+1)+1+1)) &
+         -  bv(i+end_pt(1,1,RT+1), j+end_pt(2,1,RT+1), hex_sides(:,hex_s_offs(RT+1)+2+1)))) ]
+  end function root_penta_corr
+
 
   subroutine Compute_velo_wavelets_penta (dom, p, c, offs, dims, zlev)
     ! Compute velocity wavelet coefficients at pentagons.

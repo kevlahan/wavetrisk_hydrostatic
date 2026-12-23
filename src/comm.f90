@@ -1,14 +1,14 @@
 module comm_mod
   use kind_mod,   only : dp
 
-  use shared_mod, only : ADJZONE, AT_EDGE, AT_NODE, Coord, EDGE, N_GLO_DOMAIN, NODE, NONE, &
+  use shared_mod, only : ADJZONE, AT_EDGE, AT_NODE, Coord, EDGE, MIN_LEVEL_PATCH, NODE, NONE, &
        EAST, NORTH, NORTHEAST, NORTHWEST, SOUTH, SOUTHEAST, SOUTHWEST, WEST, POLE, RT, DG, UP, N_BDRY, BDRY_THICKNESS, &
        IJMINUS, IMINUSJPLUS, JMINUS
 
   use arch_mod,   only : glo_id, loc_id, owner, rank
-  use domain_mod, only : get_offs_domain, grid, Domain, Float_Field, idx, idx__fast, nidx, is_penta, &
+  use domain_mod, only : add_partner, get_offs_domain, grid, Domain, Float_Field, idx, idx__fast, nidx, is_penta, &
        find_neigh_patch_Domain, sides_dims
-  use dyn_arrays, only : append, extend
+  use dyn_arrays, only : append, extend, init, Int_Array
   use patch_mod,  only : LAST, LAST_BDRY, PATCH_SIZE
 
   implicit none
@@ -16,11 +16,12 @@ module comm_mod
   
   private
   public :: comm_communication, comm_edges, comm_nodes, comm_nodes3, comm_nodes9, comm_patch_conn
-  public :: init_comm, update_comm
+  public :: create_comm, create_comm_pole, init_comm, update_comm
   public :: coord_get, coord_set, get_coord, set_coord, get9, set9, unpack, unpack_comm_struct
   public :: domain_load, rot_direction, sync_val
-  public :: comm_masks, cp_bdry_inside
+  public :: comm_masks
   public :: halo_edge_fed, halo_slot_fed, set_halo_fed
+  public :: root_corner_e
 
   
   ! update_comm: STRIP_FED times the strip state is added to c in a record (feed_absent_strip): STRIP_NONE nothing fed
@@ -114,9 +115,13 @@ module comm_mod
 
   end interface
 
-  interface cp_bdry_inside
-     procedure :: cp_bdry_inside_0, cp_bdry_inside_1, cp_bdry_inside_2
-  end interface cp_bdry_inside
+  ! Velocity halo slots of the root patch of each local Domain filled by the pole and pentagon corner
+  ! communication (signed edge ids as in unpk). A computational root level (ROOT_LEVEL == MIN_LEVEL)
+  ! uses them to reproduce the corner values of the level below (see prepare_root_corner_velo).
+  type(Int_Array), allocatable :: root_corner_e(:)
+  logical :: corner_root = .false., corner_record = .false.
+  integer :: corner_d = 0
+
 
 contains
 
@@ -126,14 +131,23 @@ contains
 
     integer :: d, k, s
 
+    if (allocated (root_corner_e)) deallocate (root_corner_e)
+    allocate (root_corner_e(size(grid)))
+
     do d = 1, size(grid)
+       call init (root_corner_e(d), 0)
+       corner_d = d
        do s = 1, N_BDRY
           if (is_penta (grid(d), 1, s-1)) then
+             corner_record = .true.
              do k = 0, 1
                 call create_comm_pole (grid(d), 1, s, k)
              end do
+             corner_record = .false.
           else
+             corner_root = .true.
              call create_comm (grid(d), 1, s)
+             corner_root = .false.
           end if
        end do
     end do
@@ -146,7 +160,7 @@ contains
     procedure(real_get) :: get
     procedure(real_set) :: set
 
-    integer :: i
+    integer :: i, k
     integer :: dest_id, dest_glo, dest_loc
     integer :: src_id, src_glo, src_loc
     integer :: n_pack, n_unpk
@@ -154,8 +168,10 @@ contains
     do src_loc = 1, size(grid)
        src_glo = glo_id(rank+1, src_loc)
 
-       do dest_loc = 1, size(grid)
-          dest_glo = glo_id(rank+1, dest_loc)
+       do k = 1, grid(src_loc)%partners%length ! the other Domains have no entries (add_partner)
+          dest_glo = grid(src_loc)%partners%elts(k) - 1
+          if (owner(dest_glo+1) /= rank) cycle
+          dest_loc = loc_id(dest_glo+1) + 1
 
           n_pack = grid(src_loc)%pack(AT_NODE,dest_glo+1)%length
           n_unpk = grid(dest_loc)%unpk(AT_NODE,src_glo+1)%length
@@ -186,7 +202,7 @@ contains
     procedure(coord_get) :: get
     procedure(coord_set) :: set
 
-    integer :: i
+    integer :: i, k
     integer :: dest_id, dest_glo, dest_loc
     integer :: src_id, src_glo, src_loc
     integer :: n_pack, n_unpk
@@ -195,8 +211,10 @@ contains
     do src_loc = 1, size(grid)
        src_glo = glo_id(rank+1, src_loc)
 
-       do dest_loc = 1, size(grid)
-          dest_glo = glo_id(rank+1, dest_loc)
+       do k = 1, grid(src_loc)%partners%length ! the other Domains have no entries (add_partner)
+          dest_glo = grid(src_loc)%partners%elts(k) - 1
+          if (owner(dest_glo+1) /= rank) cycle
+          dest_loc = loc_id(dest_glo+1) + 1
 
           n_pack = grid(src_loc)%pack(AT_NODE,dest_glo+1)%length
           n_unpk = grid(dest_loc)%unpk(AT_NODE,src_glo+1)%length
@@ -228,7 +246,7 @@ contains
 
     integer, parameter :: NVAL = 7
 
-    integer :: i
+    integer :: i, k
     integer :: dest_id, dest_glo, dest_loc
     integer :: src_id, src_glo, src_loc
     integer :: n_pack, n_unpk
@@ -238,8 +256,10 @@ contains
     do src_loc = 1, size(grid)
        src_glo = glo_id(rank+1, src_loc)
 
-       do dest_loc = 1, size(grid)
-          dest_glo = glo_id(rank+1, dest_loc)
+       do k = 1, grid(src_loc)%partners%length ! the other Domains have no entries (add_partner)
+          dest_glo = grid(src_loc)%partners%elts(k) - 1
+          if (owner(dest_glo+1) /= rank) cycle
+          dest_loc = loc_id(dest_glo+1) + 1
 
           n_pack = grid(src_loc)%pack(AT_NODE,dest_glo+1)%length
           n_unpk = grid(dest_loc)%unpk(AT_NODE,src_glo+1)%length
@@ -756,7 +776,7 @@ contains
 
     integer, parameter :: RECORD_SIZE = 4
 
-    integer :: i
+    integer :: i, k
     integer :: dest_glo, dest_loc
     integer :: src_glo, src_loc
     integer :: n_conn
@@ -765,8 +785,10 @@ contains
     do src_loc = 1, size(grid)
        src_glo = glo_id(rank+1, src_loc)
 
-       do dest_loc = 1, size(grid)
-          dest_glo = glo_id(rank+1, dest_loc)
+       do k = 1, grid(src_loc)%partners%length ! the other Domains have no entries (add_partner)
+          dest_glo = grid(src_loc)%partners%elts(k) - 1
+          if (owner(dest_glo+1) /= rank) cycle
+          dest_loc = loc_id(dest_glo+1) + 1
 
           n_conn = grid(src_loc)%send_conn(dest_glo+1)%length
 
@@ -823,6 +845,8 @@ contains
        if ((typ == NORTH .or. typ == WEST)  .and. is_penta (dom, p, NORTHWEST-1)) &
             call create_comm_pole_node (dom, p, NORTHWEST, src, pa)
     end if
+
+    corner_record = corner_root ! pentagon corner packs of the root patch (init_comm)
 
     if (rot == 1 .and. typ == WEST) then
        if (is_penta(dom, p, SOUTHWEST-1)) then
@@ -903,6 +927,7 @@ contains
                nidx(0, 0, NORTHEAST, offs, dims)*EDGE + RT)
        end if
     end if
+    corner_record = .false.
   end subroutine create_comm
 
   
@@ -1082,13 +1107,15 @@ contains
 
     integer :: dest_glo, dest_id, dest_loc
     integer :: src_glo, src_id, src_loc
-    integer :: i
+    integer :: i, k
 
     do src_loc = 1, size(grid)
        src_glo = glo_id(rank+1, src_loc)
 
-       do dest_loc = 1, size(grid)
-          dest_glo = glo_id(rank+1, dest_loc)
+       do k = 1, grid(src_loc)%partners%length ! the other Domains have no entries (add_partner)
+          dest_glo = grid(src_loc)%partners%elts(k) - 1
+          if (owner(dest_glo+1) /= rank) cycle
+          dest_loc = loc_id(dest_glo+1) + 1
 
           do i = 1, grid(src_loc)%pack(AT_NODE,dest_glo+1)%length
              src_id = &
@@ -1139,13 +1166,15 @@ contains
 
     integer :: dest_glo, dest_id, dest_loc
     integer :: src_glo, src_id, src_loc
-    integer :: i
+    integer :: i, k
 
     do src_loc = 1, size(grid)
        src_glo = glo_id(rank+1, src_loc)
 
-       do dest_loc = 1, size(grid)
-          dest_glo = glo_id(rank+1, dest_loc)
+       do k = 1, grid(src_loc)%partners%length ! the other Domains have no entries (add_partner)
+          dest_glo = grid(src_loc)%partners%elts(k) - 1
+          if (owner(dest_glo+1) /= rank) cycle
+          dest_loc = loc_id(dest_glo+1) + 1
 
           do i = 1, grid(src_loc)%pack(AT_EDGE,dest_glo+1)%length
              src_id = &
@@ -1173,6 +1202,8 @@ contains
     integer :: c, offs
     integer :: offs_p(N_BDRY+1)
     integer :: dims_p(2,N_BDRY+1)
+
+    if (dom%pack(AT_NODE,src+1)%length == 0 .and. dom%pack(AT_EDGE,src+1)%length == 0) call add_partner (dom, src+1)
 
     ! The pole (HALO RULES, rule 7): the one halo slot that is ever sent. Its owner holds it at (PATCH_SIZE,0) or
     ! (0,PATCH_SIZE) of its corner patch, outside the range of idx__fast, so the slot is found with idx.
@@ -1278,14 +1309,19 @@ contains
 
     type(Domain), intent(inout) :: dom
 
-    integer :: c, ii, lev
+    integer :: c, ii, k, lev
+    integer, allocatable :: from(:)
     integer :: n_chd, n_par, ngb_pa
     integer :: p_chd, p_par, s
     integer :: src_glo, typ
     integer :: unused_elements
     integer :: state
 
-    do src_glo = 1, N_GLO_DOMAIN
+    ! The Domains that sent records are among the partners (add_partner). create_comm can add partners below: they sent none
+    from = dom%partners%elts(1:dom%partners%length)
+
+    do k = 1, size (from)
+       src_glo = from(k)
        unused_elements = 0
 
        do ii = 1, dom%recv_pa(src_glo)%length, 4
@@ -1468,6 +1504,7 @@ contains
           rot_shift = &
                (2*rot_direction(grid(src),typ)-1)*rot
 
+          call add_partner (grid(dest+1), src_glo+1)
           call append ( &
                grid(dest+1)%recv_pa(src_glo+1), p_chd)
 
@@ -1502,7 +1539,7 @@ contains
     ! Marks the node and edge slots that some exchange writes: every entry of every receive list
     implicit none
 
-    integer :: d, i, src
+    integer :: d, i, k, src
 
     ! Rebuilt from scratch: a restart that rebalances changes the number of local Domains
     if (allocated (halo_fed))   deallocate (halo_fed)
@@ -1513,7 +1550,8 @@ contains
        allocate (halo_fed(d)%elts(grid(d)%node%length))
        halo_fed(d)%elts = .false.
 
-       do src = 1, N_GLO_DOMAIN
+       do k = 1, grid(d)%partners%length ! the Domains that feed d
+          src = grid(d)%partners%elts(k)
           do i = 1, grid(d)%unpk(AT_NODE,src)%length
              halo_fed(d)%elts(abs(grid(d)%unpk(AT_NODE,src)%elts(i))+1) = .true.
           end do
@@ -1522,7 +1560,8 @@ contains
        allocate (halo_fed_e(d)%elts(EDGE*grid(d)%node%length))
        halo_fed_e(d)%elts = .false.
 
-       do src = 1, N_GLO_DOMAIN
+       do k = 1, grid(d)%partners%length ! the Domains that feed d
+          src = grid(d)%partners%elts(k)
           do i = 1, grid(d)%unpk(AT_EDGE,src)%length
              halo_fed_e(d)%elts(abs(grid(d)%unpk(AT_EDGE,src)%elts(i))+1) = .true.
           end do
@@ -1566,94 +1605,48 @@ contains
     integer,      intent(in)    :: unpk_pos
     integer,      intent(in)    :: src, i, j, pa, e, id
 
+    if (dom%unpk(unpk_pos,src+1)%length == 0) call add_partner (dom, src+1)
+
     call append(dom%send_conn(src+1), i)
     call append(dom%send_conn(src+1), j)
     call append(dom%send_conn(src+1), pa)
     call append(dom%send_conn(src+1), e)
 
     call append(dom%unpk(unpk_pos,src+1), id)
+
+    if (corner_record .and. unpk_pos == AT_EDGE) call append (root_corner_e(corner_d), id)
   end subroutine create_pack_st
 
   
-  subroutine cp_bdry_inside_0 (field, l_start, l_end)
-    ! Copies the halo slots of levels l_start..l_end between Domains on this rank
-    ! (the same slots an exchange of these levels moves between ranks)
-    implicit none
-
-    type(Float_Field), intent(inout) :: field
-    integer,           intent(in)    :: l_start, l_end
-
-    integer :: dest_id, dest_loc, dest_glo
-    integer :: src_id, src_loc, src_glo
-    integer :: i, level, pos, width
-
-    pos   = field%pos
-    width = merge (EDGE, 1, pos == AT_EDGE)
-
-    do src_loc = 1, size(grid)
-       src_glo = glo_id(rank+1, src_loc)
-
-       do dest_loc = 1, size(grid)
-          dest_glo = glo_id(rank+1, dest_loc)
-
-          do i = 1, grid(src_loc)%pack(pos,dest_glo+1)%length
-             src_id  = grid(src_loc)%pack(pos,dest_glo+1)%elts(i)
-             dest_id = grid(dest_loc)%unpk(pos,src_glo+1)%elts(i)
-
-             level = grid(dest_loc)%level%elts(abs(dest_id)/width+1)
-             if (level < l_start .or. level > l_end) cycle
-
-             field%data(dest_loc)%elts(abs(dest_id)+1) = field%data(src_loc)%elts(src_id+1)
-
-             if (dest_id < 0 .and. pos == AT_EDGE) then
-                field%data(dest_loc)%elts(abs(dest_id)+1) = -field%data(dest_loc)%elts(abs(dest_id)+1)
-             end if
-          end do
-       end do
-    end do
-  end subroutine cp_bdry_inside_0
-
-  
-  subroutine cp_bdry_inside_1 (field, l_start, l_end)
-    implicit none
-
-    type(Float_Field), intent(inout) :: field(:)
-    integer,           intent(in)    :: l_start, l_end
-
-    integer :: i1
-
-    do i1 = 1, size(field)
-       call cp_bdry_inside_0 (field(i1), l_start, l_end)
-    end do
-  end subroutine cp_bdry_inside_1
-
-  
-  subroutine cp_bdry_inside_2 (field, l_start, l_end)
-    implicit none
-
-    type(Float_Field), intent(inout) :: field(:,:)
-    integer,           intent(in)    :: l_start, l_end
-
-    integer :: i1, i2
-
-    do i2 = 1, size(field,2)
-       do i1 = 1, size(field,1)
-          call cp_bdry_inside_0 (field(i1,i2), l_start, l_end)
-       end do
-    end do
-  end subroutine cp_bdry_inside_2
 
   
   pure function domain_load (dom) result(load)
+    ! Load of a Domain: its active nodes and edges (mask > ADJZONE). Checkpoints save it, and distribute_grid balances the
+    ! tasks with it (next-fit) at every restart.
+    ! With a computational root (MIN_LEVEL_PATCH = 1) the root patch is the Domain's MIN_LEVEL: it has no wavelets, so
+    ! its mask never marks it active, and a Domain with nothing above MIN_LEVEL would weigh 0. Next-fit then gives a run
+    ! of such Domains to one task, which carries them all once they refine (17 Dec 2026: 1100 Domains on one task of
+    ! 160, 8 GB, steps 80 times slower). Every interior node and edge of the root patch counts as active, as MIN_LEVEL
+    ! does in the legacy layout, where it carries wavelets against the root below it.
     implicit none
 
     type(Domain), intent(in) :: dom
     integer                  :: load
+
+    integer :: n0, n1
 
     ! Load (mask logic): the nodes and edges above ADJZONE
     load = count( &
          abs(dom%mask_n%elts(2:dom%node%length)) > ADJZONE) &
          + count( &
          abs(dom%mask_e%elts(EDGE+1:dom%midpt%length)) > ADJZONE)
+
+    if (MIN_LEVEL_PATCH == 1) then
+       n0 = dom%patch%elts(MIN_LEVEL_PATCH+1)%elts_start ! the root patch's first node (from 0)
+       n1 = n0 + PATCH_SIZE**2
+       load = load &
+            + count (abs(dom%mask_n%elts(n0+1:n1)) <= ADJZONE) &
+            + count (abs(dom%mask_e%elts(EDGE*n0+1:EDGE*n1)) <= ADJZONE)
+    end if
   end function domain_load
 end module comm_mod

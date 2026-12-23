@@ -1522,7 +1522,7 @@ contains
           dmass => dq(S_MASS,k)%data(d)%elts
           dtemp => dq(S_TEMP,k)%data(d)%elts
           dvelo => dq(S_VELO,k)%data(d)%elts
-          do p = 3, grid(d)%patch%length
+          do p = MIN_LEVEL_PATCH+1, grid(d)%patch%length
              call apply_onescale_to_patch (nudging_scalars, grid(d), p-1, k, 0, 1)
              call apply_onescale_to_patch (nudging_velo,    grid(d), p-1, k, 0, 0)
           end do

@@ -16,11 +16,29 @@ module ops_mod
   
   use domain_mod, only : bernoulli, Domain, Float_Field, grid, sides_dims, exner, exner_fun, h_flux, h_mflux, horiz_flux, ke, &
        mass, mean_m, temp, mean_t, dscalar, dvelo, scalar, sol, sol_mean, topography, Laplacian, qe, velo, vort, idx, id_edge
+  use zero_poison_mod, only : ZERO_POISON_BUILD
+  use, intrinsic :: ieee_arithmetic, only : ieee_value, ieee_quiet_nan
 
   implicit none
 
   private
   public :: post_step1, step1, scalar_trend, du_grad, du_source, Qperp
+
+  ! RESTRICTION-COVERED COARSE WORK. At a level l < level_end, restriction overwrites the coarse values below a refined region
+  ! before anything reads them: the scalar fluxes at the edges of the flux restriction R_F (cpt_or_restr_flux), Bernoulli and
+  ! Exner at the nodes of the scalar restriction (cpt_or_restr_scalar) and the velocity trend at the parent edges whose child
+  ! half-edges are kept (restrict_velocity_trend). multi_level_mod (build_rskip) marks, once per trend evaluation, the coarse
+  ! nodes whose results are all overwritten or unread, and these kernels skip them while rskip_on is set:
+  !   RSKIP_STEP1 step1 itype 0: the three owned edges are R_F edges, the node is a scalar-restriction node, and no coarse
+  !               velocity source (u_source) within one node reads its qe. Only the vorticity is computed there: the rot
+  !               Laplacian chain reads it and exchanges its results between Domains
+  !   RSKIP_FLUX  step1 itype 1 and 5 (fluxes of the Laplacian pre-pass): the three owned edges are R_F edges
+  !   RSKIP_GRAD  du_grad: the three owned edges are restricted parent edges of the velocity trend
+  ! A node on a south or west Domain boundary whose comp_SW writes edges across that boundary is never skipped. In the
+  ! ZERO-node poison build the skipped outputs are written as NaN instead, which shows any reader.
+  integer, parameter, public :: RSKIP_STEP1 = 9, RSKIP_FLUX = 10, RSKIP_GRAD = 11
+  logical,            public :: rskip_on = .false.
+  integer, pointer,   public :: rskip(:) => null()
 
   
 contains
@@ -225,6 +243,17 @@ contains
            dom%mask_e%elts(EDGE*idS+UP+1)) >= TRSK .or. computed_owner (dom, id)
       if (.not. (do_SW .or. computed_owner (dom, id))) return
 
+      ! Restriction-covered coarse node (RESTRICTION-COVERED COARSE WORK)
+      if (rskip_on .and. .not. do_SW) then
+         if ((itype == 1 .or. itype == 5) .and. btest (rskip(id+1), RSKIP_FLUX)) then
+            if (ZERO_POISON_BUILD) h_flux(EDGE*id+RT+1:EDGE*id+UP+1) = ieee_value (1.0_dp, ieee_quiet_nan)
+            return
+         elseif (itype == 0 .and. btest (rskip(id+1), RSKIP_STEP1)) then
+            call comput_vort_only
+            return
+         end if
+      end if
+
       id_i   = id+1
       idE_i  = idE+1
       idN_i  = idN+1
@@ -232,7 +261,7 @@ contains
       idS_i  = idS+1
       idW_i  = idW+1
 
-      if (mode_split) then
+      if ((itype == 2 .or. itype == 3) .and. mode_split) then ! only these use phi
          phi(0) = phi_node (d, id_i,   zlevels)
          phi(1) = phi_node (d, idE_i,  zlevels)
          phi(2) = phi_node (d, idNE_i, zlevels)
@@ -416,6 +445,54 @@ contains
       end if
       if (do_SW) call comp_SW
     end subroutine comput
+
+    subroutine comput_vort_only
+      ! comput (itype 0) at a restriction-covered coarse node: the vorticity only, with the same arithmetic as comput
+      implicit none
+
+      integer  :: v, d
+      integer  :: idE, idN, idS, idW
+      real(dp) :: circ_LORT, circ_UPLT, u_prim_RT_N, u_prim_UP_E
+      real(dp) :: nan
+
+      d = dom%id + 1
+
+      idN  = id+N
+      idE  = id+E
+      idS  = id+S
+      idW  = id+W
+
+      u_prim_RT    = velo(EDGE*id  +RT+1) * dom%len%elts(EDGE*id  +RT+1)
+      u_prim_RT_N  = velo(EDGE*idN +RT+1) * dom%len%elts(EDGE*idN +RT+1)
+      u_prim_RT_W  = velo(EDGE*idW +RT+1) * dom%len%elts(EDGE*idW +RT+1)
+      u_prim_DG    = velo(EDGE*id  +DG+1) * dom%len%elts(EDGE*id  +DG+1)
+      u_prim_DG_S  = velo(EDGE*idS +DG+1) * dom%len%elts(EDGE*idS +DG+1)
+      u_prim_DG_W  = velo(EDGE*idW +DG+1) * dom%len%elts(EDGE*idW +DG+1)
+      u_prim_UP    = velo(EDGE*id  +UP+1) * dom%len%elts(EDGE*id  +UP+1)
+      u_prim_UP_E  = velo(EDGE*idE +UP+1) * dom%len%elts(EDGE*idE +UP+1)
+      u_prim_UP_S  = velo(EDGE*idS +UP+1) * dom%len%elts(EDGE*idS +UP+1)
+
+      circ_LORT   =   u_prim_RT   + u_prim_UP_E + u_prim_DG
+      circ_UPLT   = -(u_prim_RT_N + u_prim_DG   + u_prim_UP)
+      circ_W_LORT =   u_prim_RT_W + u_prim_UP   + u_prim_DG_W
+      circ_S_UPLT = -(u_prim_RT   + u_prim_DG_S + u_prim_UP_S)
+
+      vort(TRIAG*id +LORT+1) = circ_LORT   / dom%triarea%elts(TRIAG*id+LORT+1)
+      vort(TRIAG*id +UPLT+1) = circ_UPLT   / dom%triarea%elts(TRIAG*id +UPLT+1)
+      vort(TRIAG*idW+LORT+1) = circ_W_LORT / dom%triarea%elts(TRIAG*idW+LORT+1)
+      vort(TRIAG*idS+UPLT+1) = circ_S_UPLT / dom%triarea%elts(TRIAG*idS+UPLT+1)
+
+      if (ZERO_POISON_BUILD) then
+         nan = ieee_value (1.0_dp, ieee_quiet_nan)
+         qe(EDGE*id+RT+1:EDGE*id+UP+1) = nan
+         ke(id+1)        = nan
+         bernoulli(id+1) = nan
+         if (.not. compressible) exner(id+1) = nan
+         do v = scalars(1), scalars(2)
+            horiz_flux(v)%data(d)%elts(EDGE*id+RT+1:EDGE*id+UP+1) = nan
+         end do
+      end if
+    end subroutine comput_vort_only
  
     subroutine comp_SW
       
@@ -439,7 +516,7 @@ contains
       idSW_i = idSW+1
       idS_i  = idS+1
 
-      if (mode_split) then
+      if ((itype == 2 .or. itype == 3) .and. mode_split) then ! only these use phi
          phi(0) = phi_node (d, id_i,   zlevels)
          phi(1) = phi_node (d, idW_i,  zlevels)
          phi(2) = phi_node (d, idSW_i, zlevels)
@@ -860,6 +937,14 @@ contains
 
     id   = idx (i, j, offs, dims)
     id_e = id_edge (id)
+
+    ! Restricted parent edges (RESTRICTION-COVERED COARSE WORK): restrict_velocity_trend sets the trend
+    if (rskip_on) then
+       if (btest (rskip(id+1), RSKIP_GRAD)) then
+          if (ZERO_POISON_BUILD) dvelo(id_e) = ieee_value (1.0_dp, ieee_quiet_nan)
+          return
+       end if
+    end if
     
     idE  = idx (i+1, j,   offs, dims) 
     idN  = idx (i,   j+1, offs, dims)

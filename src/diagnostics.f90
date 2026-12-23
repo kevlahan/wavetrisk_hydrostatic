@@ -3,6 +3,7 @@ module diagnostics_mod
   ! Diagnostic routines and functions for physical quantities
 
   use kind_mod,   only : dp
+  use shared_mod, only : MIN_LEVEL_PATCH ! first patch at MIN_LEVEL
   use shared_mod, only : ADJZONE, EDGE, MATH_PI, N_BDRY, N_VARIABLE, RT, DG, UP, S_MASS, S_TEMP, S_VELO, TRIAG, LORT, UPLT, &
        IJMINUS, IJPLUS, IMINUSJPLUS, IPLUSJMINUS, &
        c_p, compressible, grav_accel, H_rho, kappa, mode_split, omega, p_0, pressure_save, R_d, radius, ref_density, zlevels, &
@@ -336,7 +337,7 @@ contains
           temp   =>        q(S_TEMP,k)%data(d)%elts
           mean_m => sol_mean(S_MASS,k)%data(d)%elts
           mean_t => sol_mean(S_TEMP,k)%data(d)%elts
-          do p = 3, grid(d)%patch%length
+          do p = MIN_LEVEL_PATCH+1, grid(d)%patch%length
              call compute_onescale_to_patch (column_mass, grid(d), p-1, k, 0, 1)
           end do
           nullify (mass, mean_m, mean_t, temp)
@@ -1324,7 +1325,7 @@ contains
     do d = 1, size(grid)
        velo => q%data(d)%elts
        ke   => grid(d)%ke%elts
-       do p = 3, grid(d)%patch%length
+       do p = MIN_LEVEL_PATCH+1, grid(d)%patch%length
           call apply_onescale_to_patch (cal_umag, grid(d), p-1, k, 0, 1)
        end do
        nullify (ke, velo)

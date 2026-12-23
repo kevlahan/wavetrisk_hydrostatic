@@ -25,6 +25,7 @@ module vert_diffusion_mod
   ! !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
   
   use kind_mod,   only : dp
+  use shared_mod, only : MIN_LEVEL_PATCH ! first patch at MIN_LEVEL
   use wavelet_mod, only : split_col ! the split steps' columns
   use shared_mod, only : Coord, EDGE, DG, RT, UP, METRE, N_BDRY, N_VARIABLE, a_0, c_p, dt, eps, grav_accel, level_start, &
        level_end, mode_split, ref_density, tke_closure, NONE, S_MASS, S_TEMP, S_VELO, zlevels, zmax, z_null
@@ -876,7 +877,7 @@ contains
           dmass  => dq(S_MASS,k)%data(d)%elts
           dtemp  => dq(S_TEMP,k)%data(d)%elts
           dvelo  => dq(S_VELO,k)%data(d)%elts
-          do p = 3, grid(d)%patch%length
+          do p = MIN_LEVEL_PATCH+1, grid(d)%patch%length
              call compute_onescale_to_patch       (trend_scalars_vert_diffuse, grid(d), p-1, k, 0, 1)
              call compute_owned_onescale_to_patch (trend_velo_vert_diffuse,    grid(d), p-1, k, 0, 0)
           end do
