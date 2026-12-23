@@ -120,7 +120,6 @@ Consolidated common communication interfaces by reusing shared abstract interfac
 >[1.2 DCMIP2008c5](#markdown-header-12-dcmip2008c5)  
 >[1.3 DCMIP2012c4](#markdown-header-13-dcmip2012c4)  
 >[1.4 drake](#markdown-header-14-drake)  
->[1.5 flat projection data](#markdown-header-15-flat-projection-data)     
 >[1.6 jet](#markdown-header-16-jet)  
 >[1.7 make NCAR topo](#markdown-header-17-make-ncar-topo)    
 >[1.8 seamount](#markdown-header-18-seamount)     
@@ -218,9 +217,6 @@ The standard configuration is J6-J8 with 60 vertical layers. The input file `tes
     make TEST_CASE=drake PARAM=param_J6
 
 With dynamic thresholds (`default_thresholds = .false.`) each variable's threshold in layer k is `tol` times its L2 norm in that layer. Below the pycnocline the buoyancy is zero (or nearly so), and the norm of the potential temperature Θ is then round-off, so `tol` times it would refine the grid on round-off. `set_thresholds_case` therefore holds each layer's Θ threshold, per unit of mass, to at least `theta_floor` = 10<sup>-3</sup> times the column's largest: threshold(Θ,k) ≥ `theta_floor` · max<sub>j</sub>(threshold(Θ,j)/‖μ<sub>j</sub>‖) · ‖μ<sub>k</sub>‖. Only nearly unstratified layers reach the floor (in production `drake`, layers 1 and 2: any value between about 10<sup>-6</sup> and 0.09 floors the same layers), so the grid follows the velocity and the stratified layers. The mass thresholds need no floor, and the velocity's threshold is zero only at a start from rest, where the first step's grid is refined on purpose. With one layer there is no buoyancy: Θ is zero in every layer and its thresholds are the default ones (`threshold_def`), so the grid adapts to the mass and the velocity.
-<a id="markdown-header-15-flat-projection-data"></a>
-### 1.5 flat projection data   
-No longer included. Use the python scripts that process the vtk data files instead (see [Section 4.2](#markdown-header-42-data-analysis-of-vtk-files-using-python-scripts)).
 <a id="markdown-header-16-jet"></a>
 ### 1.6 jet  
 Baroclinic jet test case based on the beta plane configuration in Soufflet et al (Ocean Modelling 98, 36-50, 2016). Used in [Kevlahan and Lemarié (2022)](http:doi.org/10.5194/gmd-15-6521-2022). With `tau_nudge` > 0 the zonal means of buoyancy and velocity are nudged towards their initial values; each edge's velocity trend is the projection of the zonal and meridional trend on that edge's own direction.
