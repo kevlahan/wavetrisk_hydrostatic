@@ -250,7 +250,7 @@ contains
   
   subroutine WT_after_step (scaling, wavelet, l_start0, inverse)
     ! Compute wavelets and interpolate solution onto adaptive grid (including ZERO mask cells)
-    ! inverse = .false.: the forward transform and the compression only. The dynamics' last call takes it, as main_mod's
+    ! inverse = .false.: the forward transform only. The dynamics' last call takes it, as main_mod's
     ! adapt_grid follows at once: the adapt reads these wavelets (and its thresholds the values in scaling before the
     ! inverse transform), then its own inverse transform rebuilds the finer levels from the same coarse values and wavelets
     
@@ -289,8 +289,13 @@ contains
     call update_bdry (scaling, NONE, 904)
     if (root_details) call prepare_root_corner_velo (scaling(S_VELO,:))
 
-    ! One layer at a time from the zeros to the compression, so that a layer's wavelets stay in the cache throughout. Layers
-    ! are independent of each other
+    ! One layer at a time, so that a layer's wavelets stay in the cache throughout. Layers are independent of each other.
+    !
+    ! No compress_wavelets afterwards: it would find nothing to set to zero. zero_float clears every wavelet, and the
+    ! kernels below write a wavelet only where the mask is >= ADJZONE: each scalar and inner-edge wavelet under its own
+    ! mask, the two halves of an outer edge (and their pentagon corrections) under the mask of one half. The other half
+    ! has the same mask: mask_mod marks the two halves of a parent edge together, and their wavelets are opposite, so
+    ! the tolerance test marks both or neither.
     do k = 1, size(scaling,2)
        call zero_float (wavelet(:,k))
 
@@ -327,7 +332,7 @@ contains
           wavelet(:,k)%bdry_uptodate = .false.
        end do
 
-       call compress_wavelets (wavelet(:,k:k))
+       wavelet(:,k)%bdry_uptodate = .false. ! zero_float wrote the layer (HALO RULES 2)
     end do
     if (present (inverse)) then
        if (.not. inverse) then
