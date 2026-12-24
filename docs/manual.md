@@ -353,6 +353,31 @@ Note that patches that do not include significant cells (i.e. cells in the activ
 
 Even though non-significant patches are deleted, the adaptive grid always ensures that at least the 4 nearest neighbours of significant cells (i.e. cells outside the adjacent zone) are included in each direction. This allows the computation of operators that require at most 5 nearest neighbours. Any such neighbours that are not significant and not computed have the mask value `ZERO` or `CARRIER`. The inverse wavelet transform onto the adaptive grid gives them their data by interpolation. The trend is computed on the `ADJZONE` mask plus the nearest two neighbouring nodes edges and the support of the flux restriction (all labelled `TRSK`, [Section 7.10](#markdown-header-710-calculations-on-adapted-grid)), but only cells in the `ADJZONE` are used for grid adaptation.
 
+**Index of the saves.** Checkpoints (`run_checkpoint_nnnn.bin.zst`) and exports (`run_tttt_tri.vtp`) are numbered separately, with `CP_EVERY` exports per checkpoint, and a restart may change the save interval, so a number alone does not give the model time. At every save the run updates two small files beside them (`src/save_index.f90`):
+
+- `run_saves.txt` lists every checkpoint and export with its number, time in days, cumulative step and file name;
+- `run.pvd` lists the exports against time: open this one file in `paraview` to animate the run in model time, without the files left by an earlier run (below).
+
+<pre>
+<code>
+# Saves of run demo. To rebuild this file and the .pvd file: python save_index.py demo
+# type      number           time [d]         step  file
+checkpoint       0        0.000000000            0  demo_checkpoint_0000.bin.zst
+export           0        0.000000000            0  demo_0000_tri.vtp
+export           1        5.000000000         4170  demo_0001_tri.vtp
+checkpoint       1       10.000000000         8340  demo_checkpoint_0001.bin.zst
+export           2       10.000000000         8340  demo_0002_tri.vtp
+export           3       11.000000000         9174  demo_0003_tri.vtp
+# Files left by an earlier run, not yet overwritten (not in the .pvd file):
+checkpoint       2       20.000000000        16680  demo_checkpoint_0002.bin.zst
+export           4       20.000000000        16680  demo_0004_tri.vtp
+</code>
+</pre>
+
+In this example the run saved every 5 days up to day 20 and was then restarted from checkpoint 1 with a save every day. A restart from an earlier checkpoint leaves the later files of the previous run until it reaches their numbers. Until then the text file lists them last, under the comment line, and the `.pvd` file leaves them out; each entry is replaced when its file is overwritten. The `.pvd` file also leaves out exports that are no longer in the directory, and exports on the other type of grid if `vtk_grid` was changed; the text file keeps their entries.
+
+The file names in both files are relative, so a run's directory can be moved or copied as a whole. The model never reads these files. If one of them cannot be read or written, the run prints a warning and goes on. A run continued from a checkpoint made without an index starts the index at that checkpoint; `post/paraview/save_index.py` adds the earlier saves, or builds both files for a finished run ([Section 3.2](#markdown-header-32-data-analysis-of-vtk-files-using-python-scripts)).
+
 Data is written for post processing in VTK XML format, one file per export ([Section 3.1](#markdown-header-31-viewing-spherical-data-with-paraview)), by the routine `io_vtk_mod/write_and_export` at an interval defined by the test case. Only significant cells are saved (i.e. cells in the active zone plus adjacent zone). These files can be analyzed using the python routines described in [Section 3.2](#markdown-header-32-data-analysis-of-vtk-files-using-python-scripts) and visualized using `paraview`.
 
 <a id="markdown-header-23-running-a-test-case"></a>
@@ -411,12 +436,14 @@ In python, `post/paraview/wt_vtk.py` reads an export and returns any layer as a 
 </pre>
 `wt_vtk.py` also reads exports of earlier versions (one legacy `run_tri_kkk_tttt.vtk` file per layer, archived in `run_tri_tttt.vtk.tgz`), and `post/paraview/wt_vtk_expand.py run t [--layers 1,60]` writes layers of an export as such separate legacy `.vtk` files, for tools that need one file per layer.
 
+To see the exports as an animation in model time, open the collection `run.pvd`, which the run updates at every export. The file `run_saves.txt` gives the time of each export number ([Section 2.2](#markdown-header-22-checkpointing-and-restarting)).
+
 See [Section 8](#markdown-header-8-paraview-visualization) for tips for visualizing data and making movies using [paraview.org](https://paraview.org).
 <a id="markdown-header-32-data-analysis-of-vtk-files-using-python-scripts"></a>
 ### 3.2 Data analysis of vtk files using python scripts
 In addition to visualization of the spherical data, vtk files are used for data analysis, either using the built-in paraview filters, or by using python code. Some python codes are included in `~/post/paraview`, described below.
 
-**Which files each script reads.** `xyz2lonlat.py`, `native_zonal_statistics.py`, `average_vti_vtp_vtk_data.py`, `diff_vti_vtp_vtk_data.py` and `integrate_ex.py` read the exports themselves (`run_tttt_tri.vtp`, [Section 3.1](#markdown-header-31-viewing-spherical-data-with-paraview)) through `wt_vtk.py`, one layer at a time and with the plain field names. `xyz2lonlat_layers.py`, `lonlat_to_3D.py` and `lonlat_to_pressure_level.py` also start from the exports, which they convert with `xyz2lonlat.py`; `count_triangles.py` reads only the file headers. The other scripts read the longitude-latitude files `run_tri_lonlat_zzz_tttt.vtp` written by `xyz2lonlat.py`, or the `.vti` images made from them. The arrays of these files have the plain field names (`Penalization` is that layer's mask), as in earlier versions, so ParaView state files and scripts written for them still work.
+**Which files each script reads.** `xyz2lonlat.py`, `native_zonal_statistics.py`, `average_vti_vtp_vtk_data.py`, `diff_vti_vtp_vtk_data.py` and `integrate_ex.py` read the exports themselves (`run_tttt_tri.vtp`, [Section 3.1](#markdown-header-31-viewing-spherical-data-with-paraview)) through `wt_vtk.py`, one layer at a time and with the plain field names. `xyz2lonlat_layers.py`, `lonlat_to_3D.py` and `lonlat_to_pressure_level.py` also start from the exports, which they convert with `xyz2lonlat.py`; `count_triangles.py` and `save_index.py` read only the file headers. The other scripts read the longitude-latitude files `run_tri_lonlat_zzz_tttt.vtp` written by `xyz2lonlat.py`, or the `.vti` images made from them. The arrays of these files have the plain field names (`Penalization` is that layer's mask), as in earlier versions, so ParaView state files and scripts written for them still work.
 
 The scripts that read the exports also read the per-layer archives of earlier versions. In those archives `Penalization` is layer 1's mask in every layer. With longitude-latitude files made from them, `--penalization-max` in `statistics.py` and `rms_velocity_vtp.py` therefore leaves out land correctly at depth only in flat-bottom runs.
 
@@ -451,6 +478,30 @@ The basic scripts read and convert the exports:
     xyz2lonlat_layers.py: xyz2lonlat for all layers of exports t1 ... t2, serial or with mpi (tasks <= layers):
                       python xyz2lonlat_layers.py run Jmin Jmax nz t1 t2
                       srun -n nz python -m mpi4py xyz2lonlat_layers.py run Jmin Jmax nz t1 t2
+</code>
+</pre>
+
+</details>
+
+<details>
+<summary>Model time of each checkpoint and export: save_index.py</summary>
+
+<pre>
+<code>
+    save_index.py   : Builds run_saves.txt and run.pvd (Section 2.2) from the saves of a run made without them, or
+                      completes an index that starts at a restart. It may be used while the run goes on.
+
+                      Usage: python save_index.py run [--input-dir DIR]
+
+                      The times are read from the files: TimeValue in the exports, the clock in the checkpoints
+                      (this version's and legacy checkpoints; needs the zstd program). An export does not hold its
+                      step: it is known if a checkpoint was saved with it or if the index already gives it, else "-".
+                      The per-layer archives of earlier versions hold no time: it is known only for an export saved
+                      with a checkpoint. The script prints the files whose time is not known and leaves them out.
+
+                      Files left by an earlier run are recognized from the existing index, or because their time does
+                      not increase with their number. Without an index, those of a run with a longer save interval
+                      than the restarted one are not recognized: check the times if a run was restarted that way.
 </code>
 </pre>
 
@@ -579,7 +630,7 @@ Other scripts in `~/post/paraview`:
 
 </details>
 
-The scripts need python with `numpy`, `scipy`, `matplotlib`, `vtk` and `mpi4py` (on bbserv: `module load spack/1.2 gcc/16.2.0 mvapich/4.1 python-sci`; ParaView's `pvpython` also has them, but it changes a negative number argument such as `-90` to `--90`, so use `python` for `statistics.py` and `rms_velocity_vtp.py`). More information about the python codes, including input variables and output, is included in each script.  
+The scripts need python with `numpy`, `scipy`, `matplotlib`, `vtk` and `mpi4py` (on bbserv: `module load spack/1.2 gcc/16.2.0 mvapich/4.1 python-sci`; ParaView's `pvpython` also has them, but it changes a negative number argument such as `-90` to `--90`, so use `python` for `statistics.py` and `rms_velocity_vtp.py`); `save_index.py` needs only python itself. More information about the python codes, including input variables and output, is included in each script.  
 
 The `matlab` script `post/matlab/plot_vertical_profile.m` plots the temperature profile averaged over the sphere from the `.csv` file written by `lonlat_to_3D.py` (set `csv_file` at its top). Scripts no longer maintained are kept in `post/archive`.
 
@@ -1416,7 +1467,7 @@ The `Color transfer function value` for 1 can be set to, e.g., (0.2, 0.2, 0.4) f
 ### 8.3 Display time
     Filters -> Annotation -> Annotate Time Filter
 Need to click on `Apply` to be able to format font and location.
-Uses `printf` format (e.g. `%4.2f`). Use shift and scale to convert filenumber to correct units.
+Uses `printf` format (e.g. `%4.2f`). With the collection `run.pvd` ([Section 2.2](#markdown-header-22-checkpointing-and-restarting)) or with the exports opened directly as a series of files, the time is the model time in days (`TimeValue` in the exports; checked with ParaView 6.2). For files without a time it is the file number: use shift and scale to convert it.
 
 <a id="markdown-header-84-display-text"></a>
 ### 8.4 Display text
