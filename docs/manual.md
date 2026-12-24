@@ -1417,14 +1417,6 @@ With these values:
   1.8 × 10<sup>-2</sup> (8.7 h from day 30).
 - `drake` J6-J8: velocity 1.25 × 10<sup>-2</sup> against J6-J9 (day 32).
 
-Cost on one node of 64 tasks (legacy layout):
-- `climate` J5-J7 (160 Domains, 30 layers): about 1.2 s per step at 340 k degrees of freedom. Near that dof the cost per
-  step is 0.64 s + 1.65 × 10<sup>-6</sup> s × dof when a lower viscosity adds dof (finest level), and
-  0.96 s + 0.66 × 10<sup>-6</sup> s × dof when a lower tolerance does.
-- `drake` J6-J8 (640 Domains, 6 layers): about 0.44 s per step at 365 k dof; 0.134 s + 0.82 × 10<sup>-6</sup> s × dof for
-  tolerance-driven dof up to 630 k.
-- These are local linearisations for this layout. They do not hold for other level ranges, task counts or layer counts.
-
 `climate`'s pentagon reduction of `S_DIVU` (`C_visc(S_DIVU)` 0.05 within 1.5 `dx_avg(min_level)` of a pentagon) applies
 only with `Laplace_divu = 1`.
 
