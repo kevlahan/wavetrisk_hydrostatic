@@ -1136,13 +1136,9 @@ Two rules keep the halos correct:
 
 Only `comm_mpi_mod` sets the mark to `.true.`, after an exchange of all levels. An exchange of some levels leaves it unchanged, so inside a loop over levels exchange level by level, and after the loop call `update_bdry (variable, NONE)` before reading the halos of other levels. A change of the grid also makes all halos out of date, without any mark. To let other work run during an exchange, call `update_bdry__start` and then `update_bdry__finish` with the same arguments; only one such exchange may be open at a time, and `variable` must not be modified in between. The complete rules, with those for the poles, the masks and the Runge-Kutta updates, are given under HALO RULES at the start of `src/comm_mpi.f90`.
 
-Rely on the ghost values only on `(-(BDRY_THICKNESS-1), BDRY_THICKNESS)`, not on `(-BDRY_THICKNESS, BDRY_THICKNESS)`: a few cells of the halo have no counterpart in the neighbouring Domain. The value
-<pre>
-<code>
-    BDRY_THICKNESS = 3
-</code>
-</pre>
-ensures that 2 nearest neighbours are correct for nodes evaluated on `(0,1)` (i.e. ghost cells `-2, 3`), which is sufficient provided no routine requires more than two nearest neighbour nodes/edges in each direction at the same level.
+The halo has `BDRY_THICKNESS = 3` rows on each side of a patch, and an exchange fills all of them along the sides of a Domain, from row `-3` to row `3` (counted outwards from the patch). The model reads the exchanged variables on rows `-2` to `3` only: two nearest neighbours of the nodes evaluated on `(0,1)`. Row `-3` is therefore a spare row, while row `3` is needed. A new routine should require no more than two nearest neighbour nodes/edges in each direction at the same level.
+
+A few halo cells are not filled, because they have no counterpart in the neighbouring Domain: near a pentagon, and, for patches of `4 x 4` nodes, the outermost cells at some corners of a Domain (e.g. `(-2,3)`, `(-3,2)` and `(-3,3)`). They must not be read.
 
 **Pentagons.** The 12 pentagons (the two poles among them) lie at corners of Domains, where the regular `(i,j)` index has one cell too many. Each Domain that meets such a corner stores one of the pentagon's five triangles in its halo as two halves: two triangle slots with the same circumcentre, and between them an edge whose dual edge length `pedlen` is zero. The two halves are treated as the one triangle that they are:
 
