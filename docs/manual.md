@@ -507,7 +507,7 @@ The basic scripts read and convert the exports:
 
 </details>
 
-**NetCDF.** `vtk2netcdf.py` converts the exports to NetCDF files that follow the CF conventions (version 1.11), the common standard for atmosphere and ocean model output, for use with `xarray`, `ncview`, Panoply, CDO, NCO and similar tools:
+**NetCDF.** `vtk2netcdf.py` converts the exports to NetCDF files that follow the CF conventions (version 1.11), the common standard for atmosphere and ocean model output, for use with `xarray`, MATLAB, ParaView, CDO, NCO, `ncview` and similar tools:
 
 <details>
 <summary>Conversion to NetCDF: vtk2netcdf.py</summary>
@@ -576,6 +576,8 @@ Fields are averaged one by one on model layers, so integrals of products (for ex
 *Hexagon exports.* They do not hold the land mask, so land is not marked. In an adaptive run hexagons of different levels overlap: the longitude-latitude grid then needs `--level J` with a complete level, usually the coarsest. Use the triangle exports to keep the full resolution.
 
 *Size and time.* A drake J6J8 export with 60 layers (523 000 triangles, 590 MB) takes 30 s and 1.5 GB of memory for a 0.25° grid (702 MB) and 21 s and 0.9 GB for the native grid (496 MB) on a laptop. The exports are read one layer at a time, so memory does not grow with the number of exports. With `scipy` the files are not compressed and the whole output file is held in memory until it is written.
+
+*Reading the files.* ParaView reads both grids with its NetCDF reader (choose the dimensions `(layer, lat, lon)`, or `(layer, cell)` for the native grid); switch on `Replace Fill Value With Nan` to blank the land. CDO uses `cell_area` as the area of the cells, in both grids (e.g. `cdo -L fldmean`), and prints the harmless warning `Inconsistent variable definition for cell_area`. `ncview` draws maps of the longitude-latitude files only.
 
 *Installing netCDF4.* The script uses the python package `netCDF4` (compressed NetCDF-4) if it is there, otherwise `scipy` (NetCDF-3). On a personal computer, in a virtual environment:
 <pre>
