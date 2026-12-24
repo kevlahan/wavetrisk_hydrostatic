@@ -25,9 +25,12 @@ module domain_ops_mod
   public :: computed_patch, compute_onescale_and_pole, compute_patch_and_pole, apply_patch_and_pole
 
   ! COMPUTED NODES. The dynamics and the split steps compute values only at the nodes and edges of mask >= TRSK; nothing
-  ! computes, writes or reads a value at a node or edge of mask ZERO (those hold the interpolated values of the last
-  ! inverse wavelet transform, which is the only writer there). The apply_* helpers visit every stored node: they serve
-  ! the mask computations, the wavelet transforms, initialisation, regridding, input/output and diagnostics.
+  ! computes, writes or reads a value at a node or edge of mask ZERO but the inverse wavelet transform, which writes the
+  ! interpolated values there and reads them only to compute other ZERO nodes. The nodes of mask CARRIER (mask_mod
+  ! mask_carriers) hold the values the inverse transform reads to compute the nodes of mask >= CARRIER: Prolong_scalar
+  ! writes them, Reconstruct_scalar and the next level's Prolong_scalar read them, and nothing else does. The apply_*
+  ! helpers visit every stored node: they serve the mask computations, the wavelet transforms, initialisation,
+  ! regridding, input/output and diagnostics.
   ! The compute_* helpers visit only the computed nodes, so a kernel needs no mask test of its own:
   !   compute_onescale_to_patch       kernels whose results lie at the node (i,j): called where mask_n >= TRSK;
   !   compute_owned_onescale_to_patch kernels whose results include the edges RT, DG, UP that node (i,j) owns (and its

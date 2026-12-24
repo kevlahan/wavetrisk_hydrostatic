@@ -9,19 +9,22 @@ module zero_poison_mod
   !        write a quiet NaN at the owned nodes and edges of mask ZERO; the halos follow by exchange (bdry_uptodate is
   !        cleared). The inverse transform rebuilds those values from the coarser ones, so a value read there before the
   !        next inverse transform is the NaN
+  !   Prolong_scalar (wavelet_mod, in every inverse transform) writes NaN at the even nodes of mask ZERO: the transform
+  !        reads only the nodes of mask >= CARRIER (mask_mod mask_carriers), so a NaN that reaches a node of mask
+  !        >= CARRIER shows a read of a ZERO node inside the transform
   !   poison_trend (at the start of a trend evaluation) writes NaN in the trend at every owned node and edge that is not
   !        computed (mask < TRSK): the trends are computed at mask >= TRSK only, and the Runge-Kutta updates read them
   !        there only (computed_runs_mod)
   !   check_computed, check_computed1 (at the end of each time step) count the NaN at the owned nodes and edges of mask
-  !        > ZERO by class, lo (0 < mask < TRSK), T (TRSK <= mask < ADJZONE) and A (mask >= ADJZONE), and print the first
-  !        of each (ZXNAN lines). A clean run prints none: the log rows of a poison build then match those of a plain build
+  !        > ZERO by class, lo (CARRIER), T (TRSK <= mask < ADJZONE) and A (mask >= ADJZONE), and print the first of
+  !        each (ZXNAN lines). A clean run prints none: the log rows of a poison build then match those of a plain build
   !        byte for byte
   !   extra_row_visits (wavelet_mod, in inverse_wavelet_transform) writes NaN instead of zero at the corner halo edges
   !        whose value would depend on a velocity wavelet in the halo, which is not exchanged: nothing may read them
   ! Owned slots are the patch interior, i, j = 0..PATCH_SIZE-1, of the patches of levels level_start..level_end
   use, intrinsic :: ieee_arithmetic, only : ieee_value, ieee_quiet_nan, ieee_is_nan
   use kind_mod,   only : dp
-  use shared_mod, only : ADJZONE, AT_EDGE, AT_NODE, EDGE, istep_cumul, level_end, level_start, N_BDRY, TRSK, ZERO
+  use shared_mod, only : ADJZONE, AT_EDGE, CARRIER, AT_NODE, EDGE, istep_cumul, level_end, level_start, N_BDRY, TRSK, ZERO
   use patch_mod,  only : PATCH_SIZE
   use arch_mod,   only : rank
   use domain_mod, only : Float_Field, get_offs_Domain, grid, idx
@@ -47,7 +50,7 @@ contains
     if (.not. ZERO_POISON_BUILD) return
     do k = 1, size (q,2)
        do v = 1, size (q,1)
-          call poison_field (q(v,k), ZERO+1)
+          call poison_field (q(v,k), CARRIER)
        end do
     end do
   end subroutine poison_zero
@@ -58,7 +61,7 @@ contains
 
     if (.not. ZERO_POISON_BUILD) return
     do k = 1, size (q)
-       call poison_field (q(k), ZERO+1)
+       call poison_field (q(k), CARRIER)
     end do
   end subroutine poison_zero1
 

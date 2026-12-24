@@ -2,7 +2,7 @@ module wavelet_mod
   
   use kind_mod,   only : dp
   use shared_mod, only : ROOT_LEVEL, NORTHEAST, NORTHWEST, N_SUB_DOM_PER_DIM
-  use shared_mod, only : ADJZONE, EDGE, TRSK, Coord, scalars, hex_sides, hex_s_offs, nghb_pt, adj_tri, &
+  use shared_mod, only : ADJZONE, EDGE, TRSK, ZERO, Coord, scalars, hex_sides, hex_s_offs, nghb_pt, adj_tri, &
        no_adj_tri, bfly_tri, &
        end_pt, opp_no, N_BDRY, ORIGIN, IJMINUS, IJPLUS, IMINUS, IMINUSJPLUS, IPLUS, IPLUSJMINUS, JMINUS, JPLUS, RT, DG, UP, &
        Z_NULL, INSIDE, OUTER1, OUTER2, N_VARIABLE, vert_diffuse, zmin, zmax, zlevels, AT_NODE, radius, &
@@ -21,6 +21,7 @@ module wavelet_mod
   use patch_mod,      only : init_Overl_Area, init_Iu_Wgt, init_RF_Wgt, Iu_wgt, LAST, LAST_BDRY, PATCH_SIZE
   use utils_mod,      only : zero_float
   use zero_poison_mod, only : ZERO_POISON_BUILD
+  use, intrinsic :: ieee_arithmetic, only : ieee_value, ieee_quiet_nan
 
   use domain_mod, only : Domain, Float_Field, grid, velo, wav_coeff, wav_tke, wc_s, wc_u, scalar, idx, is_penta, &
        nidx, tri_idx, idx2, idx__fast, ed_idx
@@ -628,8 +629,8 @@ contains
 
 
   subroutine Restrict_scalar_inc (dom, i_par, j_par, i_chd, j_chd, zlev, offs_par, dims_par, offs_chd, dims_chd)
-    ! R_p of the increment (scalar) onto the parent where its even child was computed (Restrict_scalar's gate: child mask /= 0,
-    ! that is >= TRSK); the parent's state (sstate) changes by as much as its increment
+    ! R_p of the increment (scalar) onto the parent where its even child was computed (Restrict_scalar's gate: child
+    ! mask >= TRSK); the parent's state (sstate) changes by as much as its increment
     implicit none
     type(Domain),                   intent(inout) :: dom
     integer,                        intent(in)    :: i_par, j_par, i_chd, j_chd, zlev
@@ -1073,7 +1074,7 @@ call update_bdry__start (scaling(S_VELO,:),                 l+1)
 
     id_chd = idx(i_chd, j_chd, offs_chd, dims_chd)
 
-    if (dom%mask_n%elts(id_chd+1) == 0) return
+    if (dom%mask_n%elts(id_chd+1) < TRSK) return ! children the dynamics computes only (not ZERO, not CARRIER)
 
     id_par = idx(i_par, j_par, offs_par, dims_par)
 
@@ -1192,6 +1193,12 @@ call update_bdry__start (scaling(S_VELO,:),                 l+1)
          wc_s(id2SW+1) * dom%overl_areas%elts(id2SW+1)%a(3) + &
          wc_s(idSE+1)  * dom%overl_areas%elts(idSE +1)%a(4) &
          ) * dom%areas%elts(id_par+1)%hex_inv
+
+    ! ZERO-node poison build: nothing may read an even node of mask ZERO (a node the transform reads is a CARRIER at
+    ! least, mask_mod mask_carriers)
+    if (ZERO_POISON_BUILD) then
+       if (dom%mask_n%elts(id_chd+1) == ZERO) scalar(id_chd+1) = ieee_value (1.0_dp, ieee_quiet_nan)
+    end if
   end subroutine Prolong_scalar
   
 
@@ -2213,7 +2220,7 @@ call update_bdry__start (scaling(S_VELO,:),                 l+1)
 
     id_chd = idx (i_chd, j_chd, offs_chd, dims_chd)
 
-    if (dom%mask_n%elts(id_chd+1) == 0) return
+    if (dom%mask_n%elts(id_chd+1) < TRSK) return ! children the dynamics computes only (not ZERO, not CARRIER)
 
     id_par = idx (i_par, j_par, offs_par, dims_par)
 

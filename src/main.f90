@@ -1048,9 +1048,9 @@ contains
     d  = dom%id + 1
 
     ! Only the active nodes hold values the dynamics computed from computed values. It runs after the dynamics, whose
-    ! last transform is forward only (remap_due): until the next inverse transform, a ZERO node holds an older
-    ! interpolated value and a TRSK-only node a value computed from ZERO nodes. A save also deletes the patches of
-    ! some inactive nodes
+    ! last transform is forward only (remap_due): until the next inverse transform, a ZERO or CARRIER node holds an
+    ! older interpolated value and a TRSK-only node a value computed from CARRIER nodes. A save also deletes the patches
+    ! of some inactive nodes
     if (dom%mask_n%elts(id) < ADJZONE) return
 
     do k = 1, zlevels

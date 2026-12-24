@@ -19,7 +19,7 @@ module adapt_mod
        wav_coeff, wc_s, wc_u, wav_tke
 
   use mask_mod,    only : complete_masks, init_masks_zero, mask_active, mask_adj_finer_scale, mask_adj_same_scale, &
-       mask_restrict_same_scale, mask_second_neighbours
+       mask_restrict_same_scale, mask_second_neighbours, mask_carriers
 
   use wavelet_mod, only : compute_scalar_wavelets, compute_velo_wavelets, compute_velo_wavelets_penta, zero_penta_corners, &
        inverse_scalar_transform, inverse_velo_transform, inverse_wavelet_transform, restrict_velo, &
@@ -103,6 +103,9 @@ contains
     call kept_storage (keep)
     call mask_second_neighbours (keep)
     deallocate (keep)
+
+    ! Label CARRIER the ZERO nodes whose values the inverse wavelet transform reads to compute the others
+    call mask_carriers
 
     ! Set insignificant wavelet coefficients to zero
     if (local_type) call compress_wavelets (wav_coeff)

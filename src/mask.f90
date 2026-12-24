@@ -11,20 +11,23 @@ module mask_mod
   
   use shared_mod, only : ROOT_LEVEL
   use shared_mod, only : ADJSPACE, ADJZONE, BDRY_THICKNESS, EDGE, N_BDRY, TOLRNZ, RT, DG, UP, TRSK, RESTRCT, ZERO, z_null, &
-       IJMINUS, IJPLUS, IMINUS, IMINUSJPLUS, IPLUS, IPLUSJMINUS, JMINUS, JPLUS, &
+       CARRIER, IJMINUS, IJPLUS, IMINUS, IMINUSJPLUS, IPLUS, IPLUSJMINUS, JMINUS, JPLUS, &
        min_level, Laplace_rotu, Laplace_sclr, level_fill, S_VELO, FROZEN, NONE, level_start, level_end, max_level, &
        zlevels, scalars, threshold
 
   
   private
   public :: init_masks_zero, mask_active, mask_adj_child, mask_adj_same_scale, mask_restrict_same_scale, mask_adj_finer_scale
-  public :: init_masks, mask_second_neighbours, complete_masks, mask_trsk
+  public :: init_masks, mask_carriers, mask_second_neighbours, complete_masks, mask_trsk
   public :: N_SUPP, RING_NODE, SUPP, hex_dist, stored ! also refine_patch_mod supp_setup
 
   ! mask_restriction_support, per Domain, at every level: the nodes whose scalar trends a flux restriction reads
   ! (support, 1 if flagged), and the nodes and edges to be labelled TRSK (mark_n, mark_e, 1 if marked)
   type(Int_Array), allocatable :: support(:), mark_n(:), mark_e(:)
   type(Int_Array), pointer     :: kept(:) => null() ! the patches a save keeps: 2 (kept), 1 (not kept), 0 (halo)
+
+  ! mask_carriers, per Domain, at the level being marked: the nodes to be labelled CARRIER (1 if marked)
+  type(Int_Array), allocatable :: carry(:)
 
   ! The flux restriction of the edges of a parent node reads the scalar trends (divergences) of these N_SUPP child
   ! nodes, as offsets from the child base (i_chd, j_chd): for each child edge, RT at (1,0), DG at (1,1), UP at (0,1),
@@ -844,7 +847,108 @@ contains
     ! A pole is within two cells of nodes that its owner does not hold, even in its halo: collect the marks of all five
     ! Domains (otherwise the owner would not compute a pole value that the stencils of the others read)
     call sync_pole_masks
+
+    ! No mask exchange follows: a halo copy keeps the marks that this Domain's own stencils set there, which are the
+    ! ones its halo-row computations need (the (0,1) loops through domain_ops_mod visit_computed, cal_surf_press, the
+    ! Runge-Kutta updates of computed_runs_mod, split_interp_init). The marks that an owner took from other Domains
+    ! (mask_restriction_support) are not sent back to the other copies, so a halo copy may lack a TRSK mark of its owner;
+    ! a value another Domain needs is computed by its owner, which has the merged marks, and reaches it by exchange
   end subroutine mask_second_neighbours
+
+
+  subroutine mask_carriers
+    ! Labels CARRIER every node of mask ZERO whose value the inverse wavelet transform reads to compute a node of mask
+    ! >= CARRIER. The transform (wavelet_mod inverse_wavelet_transform) sets each level l+1 from level l: Prolong_scalar
+    ! gives every even node (a node of level l) its parent's value minus the lifting terms of the 12 odd neighbours'
+    ! wavelets, then Reconstruct_scalar gives every odd node Interp_node of 4 even nodes plus its own wavelet. An odd node
+    ! with mask TRSK has no wavelet (zero below ADJZONE), so its value is the interpolation of its 4 even neighbours,
+    ! and some of those may have mask ZERO: such an even node carries the coarse value to the odd node. Its own value is
+    ! its parent's (Prolong_scalar), so the parent is a carrier too where it has mask ZERO, and so on to level_start,
+    ! whose nodes all have mask >= ADJZONE (mask_tol_vars). From the finest level to the coarsest, at level l+1:
+    ! 1. mark the 4 Interp_node stencil nodes of every odd node of mask >= CARRIER (the visits of Reconstruct_scalar),
+    !    halo slots included; each owner takes the marks other Domains set at its halo copies (merge_halo_marks: an even
+    !    node in a fed halo slot gets its owner's value by the exchange that follows Prolong_scalar), and every marked
+    !    node of mask ZERO is labelled CARRIER;
+    ! 2. label CARRIER the parent (level l) of every even node of mask >= CARRIER where the parent has mask ZERO (the
+    !    visits of Prolong_scalar, its extra row included). The parent of a node lies in the same Domain, in its interior
+    !    if the node is, so the owner labels it from its own copy of the node.
+    ! The odd nodes labelled at level l in step 2 take part in step 1 at level l.
+    ! CARRIER is below TRSK: nothing but the inverse transform computes or reads a carrier (domain_ops_mod COMPUTED
+    ! NODES); the forward transform does not restrict from it (Restrict_scalar, Restrict_fwr: children of mask >= TRSK).
+    ! The ZERO-node poison build checks the closure: Prolong_scalar writes NaN at the even nodes of mask ZERO
+    ! (zero_poison_mod). Called by the adapt after mask_second_neighbours, on the final masks.
+    implicit none
+    integer :: d, l
+
+    allocate (carry(size (grid)))
+    do d = 1, size (grid)
+       call init (carry(d), grid(d)%mask_n%length)
+    end do
+
+    do l = level_end-1, level_start, -1
+       do d = 1, size (grid)
+          carry(d)%elts = 0
+       end do
+       call apply_interscale (carrier_stencils, l, z_null, 0, 0)
+       call merge_halo_marks (carry)
+       do d = 1, size (grid)
+          where (carry(d)%elts == 1 .and. grid(d)%mask_n%elts(1:carry(d)%length) == ZERO) &
+               grid(d)%mask_n%elts(1:carry(d)%length) = CARRIER
+       end do
+       call apply_interscale (carrier_parents, l, z_null, 0, 1)
+    end do
+
+    ! The five copies of a pole slot hold the same mask (sync_pole_masks, as in mask_second_neighbours)
+    call sync_pole_masks
+
+    deallocate (carry)
+  end subroutine mask_carriers
+
+
+  subroutine carrier_stencils (dom, i_par, j_par, i_chd, j_chd, zlev, offs_par, dims_par, offs_chd, dims_chd)
+    ! mask_carriers step 1: the Interp_node stencil nodes of the odd nodes of Reconstruct_scalar's visit (i_chd, j_chd)
+    implicit none
+    type(Domain),                   intent(inout) :: dom
+    integer,                        intent(in)    :: i_par, j_par, i_chd, j_chd, zlev
+    integer, dimension(N_BDRY+1),   intent(in)    :: offs_par, offs_chd
+    integer, dimension(2,N_BDRY+1), intent(in)    :: dims_par, dims_chd
+
+    integer :: d, id_chd, idN_chd, idE_chd, idNE_chd, id2N_chd, id2E_chd, id2S_chd, id2W_chd, id2NE_chd
+
+    d = dom%id + 1
+
+    id_chd    = idx (i_chd,   j_chd,   offs_chd, dims_chd)
+    idE_chd   = idx (i_chd+1, j_chd,   offs_chd, dims_chd)
+    idNE_chd  = idx (i_chd+1, j_chd+1, offs_chd, dims_chd)
+    idN_chd   = idx (i_chd,   j_chd+1, offs_chd, dims_chd)
+    id2N_chd  = idx (i_chd,   j_chd+2, offs_chd, dims_chd)
+    id2E_chd  = idx (i_chd+2, j_chd,   offs_chd, dims_chd)
+    id2S_chd  = idx (i_chd,   j_chd-2, offs_chd, dims_chd)
+    id2W_chd  = idx (i_chd-2, j_chd,   offs_chd, dims_chd)
+    id2NE_chd = idx (i_chd+2, j_chd+2, offs_chd, dims_chd)
+
+    ! The stencils of Reconstruct_scalar's Interp_node calls
+    if (dom%mask_n%elts(idE_chd+1)  >= CARRIER) carry(d)%elts([id_chd,    id2E_chd, id2NE_chd, id2S_chd]+1)  = 1
+    if (dom%mask_n%elts(idNE_chd+1) >= CARRIER) carry(d)%elts([id2NE_chd, id_chd,   id2E_chd,  id2N_chd]+1)  = 1
+    if (dom%mask_n%elts(idN_chd+1)  >= CARRIER) carry(d)%elts([id_chd,    id2N_chd, id2W_chd,  id2NE_chd]+1) = 1
+  end subroutine carrier_stencils
+
+
+  subroutine carrier_parents (dom, i_par, j_par, i_chd, j_chd, zlev, offs_par, dims_par, offs_chd, dims_chd)
+    ! mask_carriers step 2: the parent of the even node of Prolong_scalar's visit (i_chd, j_chd)
+    implicit none
+    type(Domain),                   intent(inout) :: dom
+    integer,                        intent(in)    :: i_par, j_par, i_chd, j_chd, zlev
+    integer, dimension(N_BDRY+1),   intent(in)    :: offs_par, offs_chd
+    integer, dimension(2,N_BDRY+1), intent(in)    :: dims_par, dims_chd
+
+    integer :: id_chd, id_par
+
+    id_chd = idx (i_chd, j_chd, offs_chd, dims_chd)
+    id_par = idx (i_par, j_par, offs_par, dims_par)
+
+    if (dom%mask_n%elts(id_chd+1) >= CARRIER .and. dom%mask_n%elts(id_par+1) == ZERO) dom%mask_n%elts(id_par+1) = CARRIER
+  end subroutine carrier_parents
 
   
   subroutine mask_restriction_support (keep)

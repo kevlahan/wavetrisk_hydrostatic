@@ -81,6 +81,7 @@ module shared_mod
   integer, parameter :: RESTRCT           = 12  ! nodes whose flux can be obtained by restriction from fine level
   integer, parameter :: ADJZONE           = 8   ! adjacent zone nodes in either position (space) or scale
   integer, parameter :: TRSK              = 2   ! nodes needed for TRISK operators and the flux restriction
+  integer, parameter :: CARRIER           = 1   ! nodes whose value only the inverse wavelet transform reads (mask_carriers)
   
   integer, parameter :: INSIDE            = 0
   integer, parameter :: OUTER1            = 1
