@@ -726,8 +726,9 @@ contains
     ! Set float field to zero for scales:
     ! (lmin,lmax) if both lmin and lmax are present
     ! lmin if only lmin is present
-    ! (level_start, level_end) if lmin is not present
-    ! itype = S_MASS or S_VELO
+    ! (level_start, level_end) if lmin is not present (lmax alone is not used)
+    ! itype = AT_NODE (node field) or AT_EDGE (edge field)
+    ! The halos of those scales are then exchanged
     implicit none
     integer,           intent(in)              :: itype
     integer,           intent(in),    optional :: lmin_in, lmax_in
@@ -810,10 +811,12 @@ contains
 
   
   subroutine equals_float_field (q1, q2, itype, lmin_in, lmax_in)
-    ! Set elements of float field q1 = q2
-    !
-    ! itype = S_MASS or S_VELO
-    ! if scale l is present, compute only for scale l
+    ! Set elements of float field q1 = q2 for scales (as zero_float_field):
+    ! (lmin,lmax) if both lmin and lmax are present
+    ! lmin if only lmin is present
+    ! (level_start, level_end) if lmin is not present (lmax alone is not used)
+    ! itype = AT_NODE (node fields) or AT_EDGE (edge fields)
+    ! The halos of q1 at those scales are then exchanged
     implicit none
     integer,           intent(in)              :: itype
     integer,           intent(in),    optional :: lmin_in, lmax_in
@@ -857,7 +860,7 @@ contains
           end do
        end do
     else
-       if (rank == 0) write (6,'(a)') "Unsupported type for zero_float_field ... aborting"
+       if (rank == 0) write (6,'(a)') "Unsupported type for equals_float_field ... aborting"
        call abort_run
     end if
 
