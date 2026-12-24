@@ -12,7 +12,8 @@ module multi_level_mod
   use comm_mpi_mod,    only : update_bdry, update_bdry__start, update_bdry__finish
   use diagnostics_mod, only : cal_div, cal_surf_press, integrate_pressure_up, post_vort
   use domain_ops_mod,  only : apply_interscale_to_patch, apply_interscale_to_patch3, apply_to_penta_d, apply_interscale_d, &
-       compute_onescale_to_patch, compute_owned_onescale_to_patch, computed_owner, apply_onescale_to_patch
+       compute_onescale_to_patch, compute_owned_onescale_to_patch, computed_owner, apply_onescale_to_patch, &
+       compute_patch_and_pole
   use init_mod,        only : u_source    
   use ops_mod,         only : du_grad, du_source, post_step1, scalar_trend, step1, rskip, rskip_on, &
        RSKIP_STEP1, RSKIP_FLUX, RSKIP_GRAD
@@ -595,7 +596,8 @@ contains
           dscalar => dq(v,k)%data(d)%elts
           h_flux  => horiz_flux(v)%data(d)%elts
           do j = 1, grid(d)%lev(l)%length
-             call compute_onescale_to_patch (scalar_trend, grid(d), grid(d)%lev(l)%elts(j), k, 0, 1)
+             ! The patch nodes and the poles: no trend at the first north/east halo row (computed_runs_mod, zero_unfed_halo)
+             call compute_patch_and_pole (scalar_trend, grid(d), grid(d)%lev(l)%elts(j), k)
           end do
           nullify (dscalar, h_flux)
        end do

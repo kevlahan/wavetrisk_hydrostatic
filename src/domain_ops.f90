@@ -22,7 +22,7 @@ module domain_ops_mod
   public :: apply_interscale_to_patch, apply_interscale_to_patch2, apply_interscale_to_patch22, apply_interscale_to_patch3
   public :: apply_to_pole, apply_to_pole_d, apply_to_pole_patch, apply_to_pole2, apply_to_penta, apply_to_penta_d
   public :: compute_onescale, compute_onescale_to_patch, compute_owned_onescale_to_patch, computed_node, computed_owner
-  public :: computed_patch
+  public :: computed_patch, compute_onescale_and_pole, compute_patch_and_pole, apply_patch_and_pole
 
   ! COMPUTED NODES. The dynamics and the split steps compute values only at the nodes and edges of mask >= TRSK; nothing
   ! computes, writes or reads a value at a node or edge of mask ZERO (those hold the interpolated values of the last
@@ -510,6 +510,93 @@ contains
        end do
     end do
   end subroutine visit_computed
+
+
+  subroutine compute_onescale_and_pole (routine, l, zlev)
+    ! As compute_onescale (routine, l, zlev, 0, 0), plus the pole slots (compute_patch_and_pole)
+    implicit none
+
+    procedure(sub4)     :: routine
+    integer, intent(in) :: l, zlev
+
+    integer :: d, j
+
+    do d = 1, size(grid)
+       do j = 1, grid(d)%lev(l)%length
+          call compute_patch_and_pole (routine, grid(d), grid(d)%lev(l)%elts(j), zlev)
+       end do
+    end do
+  end subroutine compute_onescale_and_pole
+
+
+  subroutine compute_patch_and_pole (routine, dom, p, zlev)
+    ! Routine at the computed nodes of patch p itself (no halo row) and, if p holds a pole slot, at the pole when it is
+    ! computed. A kernel that writes only at node (i,j) then writes no halo slot but the pole, which is part of the
+    ! solution (HALO RULES 7 in comm_mpi): the patch-and-pole form of a (0,1) range, whose first north/east halo row
+    ! holds no value the dynamics needs (the unfed slots there are never read, the fed ones are replaced by the next
+    ! exchange). As with a (0,1) range the pole is computed in all five Domains that hold its slot: in the owner it is
+    ! the pole, in the four others a halo value that the exchange replaces
+    implicit none
+
+    procedure(sub4)             :: routine
+    type(Domain), intent(inout) :: dom
+    integer,      intent(in)    :: p, zlev
+
+    call visit_computed (routine, dom, p, zlev, 0, 0, .false.)
+    call visit_pole (routine, dom, p, zlev, .true.)
+  end subroutine compute_patch_and_pole
+
+
+  subroutine apply_patch_and_pole (routine, dom, p, zlev)
+    ! As compute_patch_and_pole at every node (apply_onescale_to_patch (routine, dom, p, zlev, 0, 0) and the pole)
+    implicit none
+
+    procedure(sub4)             :: routine
+    type(Domain), intent(inout) :: dom
+    integer,      intent(in)    :: p, zlev
+
+    call apply_onescale_to_patch (routine, dom, p, zlev, 0, 0)
+    call visit_pole (routine, dom, p, zlev, .false.)
+  end subroutine apply_patch_and_pole
+
+
+  subroutine visit_pole (routine, dom, p, zlev, computed)
+    ! Routine at the pole slot of patch p, if p is the corner patch of a pole at its level: (PATCH_SIZE,0) of the
+    ! SOUTHEAST chain, (0,PATCH_SIZE) of the NORTHWEST one, in every Domain that holds the slot. computed: only if the
+    ! pole is a computed node (COMPUTED NODES)
+    implicit none
+
+    procedure(sub4)             :: routine
+    type(Domain), intent(inout) :: dom
+    integer,      intent(in)    :: p, zlev
+    logical,      intent(in)    :: computed
+
+    integer :: c, i, j, p_cur
+    integer :: offs(N_BDRY+1)
+    integer :: dims(2,N_BDRY+1)
+
+    do c = SOUTHEAST, NORTHWEST, 2
+       if (.not. dom%penta(c)) cycle
+       if (dom%neigh(c) /= POLE) cycle
+
+       p_cur = 1
+       do while (p_cur > 0 .and. p_cur /= p)
+          p_cur = dom%patch%elts(p_cur+1)%children(c-4)
+       end do
+       if (p_cur /= p) cycle
+
+       if (c == NORTHWEST) then
+          i = 0; j = PATCH_SIZE
+       else
+          i = PATCH_SIZE; j = 0
+       end if
+       call get_offs_Domain (dom, p, offs, dims)
+       if (computed) then
+          if (.not. computed_node (dom, idx (i, j, offs, dims))) cycle
+       end if
+       call routine (dom, i, j, zlev, offs, dims)
+    end do
+  end subroutine visit_pole
 
 
   subroutine apply_onescale_d (routine, dom, l, zlev, st, en)
