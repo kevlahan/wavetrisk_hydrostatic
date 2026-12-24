@@ -3,11 +3,12 @@ module lin_solve_mod
   !
   ! Halo exchanges (HALO RULES in comm_mpi). Only the operator Lu and the transfers between scales (restrict, prolong,
   ! prol_fun) read halo values, and each exchanges what it reads: Lu its argument and the flux it computes, the
-  ! transforms their operands. Everything else here is pointwise on the (0,1) range (lc, the Jacobi update, residual)
-  ! or a sum over the nodes each Domain owns (l2 and the dot products: the (0,0) range and the pole in the Domain that
-  ! owns it, which computes the pole itself in every (0,1) pass). None of these reads a halo value, so their operands
-  ! are not exchanged and their results are only marked stale: the halo values of a pointwise result are not its
-  ! owner's until the next exchange of that field, which every reader of its halo makes first.
+  ! transforms their operands. Everything else here is pointwise on the patch nodes and the poles (lc, the Jacobi update,
+  ! residual: apply_patch_and_pole, which computes the pole in every Domain that holds its slot) or a sum over the nodes
+  ! each Domain owns (l2 and the dot products: the (0,0) range and the pole in the Domain that owns it). None of these
+  ! reads a halo value, so their operands are not exchanged and their results are only marked stale: the halo values of
+  ! a pointwise result are not its owner's until the next exchange of that field, which every reader of its halo makes
+  ! first.
   use kind_mod,   only : dp
   use shared_mod, only : ADJZONE, AT_NODE, coarse_tol, Coord, EDGE, eps, fine_tol, level_start, level_end, log_iter, &
        MATH_PI, N_BDRY, NONE, RT, DG, UP, S_MASS, S_TEMP, z_null
@@ -16,7 +17,7 @@ module lin_solve_mod
   use comm_mpi_mod,   only : update_bdry, XSUM_LIMBS, xsum_add, xsum_global, xsum_global_n
   use geom_mod,       only : geodesic, sph2cart
   use domain_mod,     only : Domain, Float_Field, grid, h_flux, horiz_flux, idx, scalar, wav_coeff
-  use domain_ops_mod, only : apply_no_bdry_to_patch, apply_onescale_to_patch
+  use domain_ops_mod, only : apply_no_bdry_to_patch, apply_onescale_to_patch, apply_patch_and_pole
   use utils_mod,      only : zero_float_field
   use wavelet_mod,    only : forward_scalar_transform, inverse_scalar_transform
 
@@ -395,7 +396,7 @@ contains
     call point_to (Au_cur, Au); diag_cur => diag_cache(l); f_cur => f; u_cur => u
     do d = 1, size(grid)
        do j = 1, grid(d)%lev(l)%length
-          call apply_onescale_to_patch (cal_jacobi, grid(d), grid(d)%lev(l)%elts(j), z_null, 0, 1)
+          call apply_patch_and_pole (cal_jacobi, grid(d), grid(d)%lev(l)%elts(j), z_null)
        end do
     end do
     nullify (Au_cur, diag_cur, f_cur, u_cur)
@@ -696,7 +697,7 @@ contains
        scalar2 => s2%data(d)%elts
 
        do j = 1, grid(d)%lev(l)%length
-          call apply_onescale_to_patch (cal_lc, grid(d), grid(d)%lev(l)%elts(j), z_null, 0, 1)
+          call apply_patch_and_pole (cal_lc, grid(d), grid(d)%lev(l)%elts(j), z_null)
        end do
        nullify (scalar, scalar1, scalar2, mu1, mu2)
     end do
@@ -748,7 +749,7 @@ contains
     call point_to (Au_cur, Au); f_cur => f; res_cur => res
     do d = 1, size(grid)
        do j = 1, grid(d)%lev(l)%length
-          call apply_onescale_to_patch (cal_res, grid(d), grid(d)%lev(l)%elts(j), z_null, 0, 1)
+          call apply_patch_and_pole (cal_res, grid(d), grid(d)%lev(l)%elts(j), z_null)
        end do
     end do
     nullify (Au_cur, f_cur, res_cur)
