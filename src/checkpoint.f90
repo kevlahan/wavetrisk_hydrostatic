@@ -35,17 +35,16 @@ module checkpoint_mod
   integer(int64), parameter :: CP_MAGIC = &
        int(z'5741564554524953', int64)
 
-  ! Version number of the checkpoint file layout. This build writes version 6 and reads versions 1 and 6 only.
-  ! Version 1 (WAVETRISK 2.6 and earlier): the domain record holds the clock (step, time, ticks, output counter) and no
-  ! vertical remap phase (WAVETRISK_LEGACY_IREMAP gives it, see validate_clocks) and no MIN_LEVEL values: the restart
-  ! rebuilds MIN_LEVEL from the root, exact only to round-off.
-  ! Version 6: the domain record adds, after the clock, the remap phase, and, in a layout whose root is below MIN_LEVEL
-  ! (MIN_LEVEL_PATCH > 1), after the coarsest-scale solution the live MIN_LEVEL values (the Domain's MIN_LEVEL patches
-  ! and its pole nodes at MIN_LEVEL), so a save and its restart change no value (a computational root,
-  ! MIN_LEVEL_PATCH = 1, holds them already). A checkpoint is the state at the end of a step (time_step): nothing is
-  ! pending.
-  ! Versions 2 to 5 (December 2026 development builds) are refused. Version 5 was version 6 plus a pending flag and the
-  ! size of the step taken, for builds that saved before the step's split steps and remap
+  ! Version number of the checkpoint file layout. This build writes checkpoints (version 6) and reads them and legacy
+  ! checkpoints (version 1) only; any other version is refused.
+  ! Legacy checkpoint, version 1 (WAVETRISK 2.6 and earlier): the domain record holds the clock (step, time, ticks,
+  ! output counter), no vertical remap phase (WAVETRISK_LEGACY_IREMAP gives it, see validate_clocks) and no MIN_LEVEL
+  ! values: the restart rebuilds MIN_LEVEL from the root, exact only to round-off.
+  ! Checkpoint, version 6: the domain record adds, after the clock, the remap phase, and, in a layout whose root is
+  ! below MIN_LEVEL (MIN_LEVEL_PATCH > 1), after the coarsest-scale solution the live MIN_LEVEL values (the Domain's
+  ! MIN_LEVEL patches and its pole nodes at MIN_LEVEL), so a save and its restart change no value (a computational
+  ! root, MIN_LEVEL_PATCH = 1, holds them already). A checkpoint is the state at the end of a step (time_step): nothing
+  ! is pending.
   integer(int64), parameter :: CP_VERSION = 6_int64
   integer(int64), protected :: loaded_version = CP_VERSION
 
@@ -867,14 +866,9 @@ contains
           error stop "read_checkpoint_directory: bad checkpoint magic"
        end if
 
-       if (header(2) == 5_int64) then
-          write (0,'(a)') 'read_checkpoint_directory: checkpoint version 5 (December 2026 builds up to main 38a9ffcf4) is &
-               &no longer read: this build reads versions 1 and 6. Resume it with a build that reads version 5'
-          error stop "read_checkpoint_directory: version 5 is no longer read"
-       end if
        if (header(2) /= 1_int64 .and. header(2) /= CP_VERSION) then
           write (0,'(a,i0,a)') 'read_checkpoint_directory: checkpoint version ', header(2), &
-               ' is not supported: this build reads versions 1 and 6'
+               ' is not supported: this build reads checkpoints (version 6) and legacy checkpoints (version 1)'
           error stop "read_checkpoint_directory: unsupported version"
        end if
 
