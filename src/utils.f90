@@ -1057,7 +1057,7 @@ contains
     ! Hydrostatic maximum instability number rx1 < 1 (also called Haney number)
     ! (Haney 1991, Shchepetkin and McWilliams 2003)
     ! note that rx1 < 1 is almost impossible to achieve and rx1 <= 5 is usually okay in oceanographic simulations
-    ! compute only over lowest layer (most unstable)
+    ! (maximum over all layers and over the edges from the active nodes of level l)
     
     implicit none
     
@@ -1082,8 +1082,7 @@ contains
   
 
   subroutine cal_rx0_loc_P (dom, i, j, zlev, offs, dims)
-    ! Calculates minimum mass and diffusion stability limits
-    ! uses surface pressure
+    ! rx0 = |h0 - h1| / (h0 + h1) on the three edges (RT, DG, UP) from an active node, with h the surface pressure
     
     implicit none
 
@@ -1128,8 +1127,9 @@ contains
 
 
   subroutine cal_rx1_loc_P (dom, i, j, zlev, offs, dims)
-    ! Calculates minimum mass and diffusion stability limits
-    ! uses pressure vertical coordinates
+    ! rx1 of layer zlev on the three edges (RT, DG, UP) from an active node, in pressure coordinates:
+    ! rx1 = |(z4 - z2) + (z3 - z1)| / |(z4 - z3) + (z2 - z1)|, with z1, z2 the pressures at the lower (zlev-1) and upper
+    ! (zlev) interfaces of the layer at the node and z3, z4 those at the neighbour (a_vert, b_vert are indexed 0:zlevels)
 
     implicit none
 
@@ -1149,18 +1149,18 @@ contains
 
     ! Reduction domain (mask logic): the active nodes
     if (dom%mask_n%elts(id+1) >= ADJZONE) then
-       z1 = p(id, zlev+1)
+       z1 = p(id, zlev-1)
        z2 = p(id, zlev)
 
-       z3 = p(idE, zlev+1)
+       z3 = p(idE, zlev-1)
        z4 = p(idE, zlev)
        rx1_max_loc = max (rx1_max_loc, rx1 ())
 
-       z3 = p(idNE, zlev+1)
+       z3 = p(idNE, zlev-1)
        z4 = p(idNE, zlev)
        rx1_max_loc = max (rx1_max_loc, rx1 ())
 
-       z3 = p(idN, zlev+1)
+       z3 = p(idN, zlev-1)
        z4 = p(idN, zlev)
        rx1_max_loc = max (rx1_max_loc, rx1 ())
     end if
@@ -1186,8 +1186,8 @@ contains
 
   
   subroutine cal_rx0_loc_Z (dom, i, j, zlev, offs, dims)
-    ! Calculates minimum mass and diffusion stability limits
-    ! uses z vertical coordinates
+    ! rx0 = |h0 - h1| / |h0 + h1| on the three edges (RT, DG, UP) from an active node, with h the height of the bottom
+    ! (topography: negative below sea level, so the depths are -h)
     implicit none
 
     type(Domain),                   intent(inout) :: dom
@@ -1226,15 +1226,16 @@ contains
       implicit none
       real(dp) :: val
 
-      val = abs (h0 - h1) / (h0 + h1)
+      val = abs (h0 - h1) / abs (h0 + h1)
     end function rx0
     
   end subroutine cal_rx0_loc_Z
 
   
   subroutine cal_rx1_loc_Z (dom, i, j, zlev, offs, dims)
-    ! Calculates minimum mass and diffusion stability limits
-    ! uses z vertical coordinates
+    ! rx1 of layer zlev on the three edges (RT, DG, UP) from an active node, in z coordinates:
+    ! rx1 = |(z4 - z2) + (z3 - z1)| / |(z4 - z3) + (z2 - z1)|, with z1, z2 the heights of the lower and upper interfaces
+    ! of the layer at the node and z3, z4 those at the neighbour
     
     implicit none
 
@@ -1248,22 +1249,24 @@ contains
 
     id  = idx (i, j, offs, dims)
 
-    !if (dom%mask_n%elts(id+1) >= ADJZONE) then
-    z1 = zl_i (dom, i, j, zlev, offs, dims, sol, -1)
-    z2 = zl_i (dom, i, j, zlev, offs, dims, sol,  1)
+    ! Reduction domain (mask logic): the active nodes
+    ! (sol(:,1:): zl_i's q(:,:) is re-based to 1, and sol starts at zmin, < 1 with soil levels)
+    if (dom%mask_n%elts(id+1) >= ADJZONE) then
+       z1 = zl_i (dom, i, j, zlev, offs, dims, sol(:,1:), -1)
+       z2 = zl_i (dom, i, j, zlev, offs, dims, sol(:,1:),  1)
 
-    z3 = zl_i (dom, i+1, j, zlev, offs, dims, sol, -1)
-    z4 = zl_i (dom, i+1, j, zlev, offs, dims, sol,  1)
-    rx1_max_loc = max (rx1_max_loc, rx1 ())
+       z3 = zl_i (dom, i+1, j, zlev, offs, dims, sol(:,1:), -1)
+       z4 = zl_i (dom, i+1, j, zlev, offs, dims, sol(:,1:),  1)
+       rx1_max_loc = max (rx1_max_loc, rx1 ())
 
-    z3 = zl_i (dom, i+1, j+1, zlev, offs, dims, sol, -1)
-    z4 = zl_i (dom, i+1, j+1, zlev, offs, dims, sol,  1)
-    rx1_max_loc = max (rx1_max_loc, rx1 ())
+       z3 = zl_i (dom, i+1, j+1, zlev, offs, dims, sol(:,1:), -1)
+       z4 = zl_i (dom, i+1, j+1, zlev, offs, dims, sol(:,1:),  1)
+       rx1_max_loc = max (rx1_max_loc, rx1 ())
 
-    z3 = zl_i (dom, i, j+1, zlev, offs, dims, sol, -1)
-    z4 = zl_i (dom, i, j+1, zlev, offs, dims, sol,  1)
-    rx1_max_loc = max (rx1_max_loc, rx1 ())
-    !end if
+       z3 = zl_i (dom, i, j+1, zlev, offs, dims, sol(:,1:), -1)
+       z4 = zl_i (dom, i, j+1, zlev, offs, dims, sol(:,1:),  1)
+       rx1_max_loc = max (rx1_max_loc, rx1 ())
+    end if
   contains
     function rx1 () result(val)
       implicit none
