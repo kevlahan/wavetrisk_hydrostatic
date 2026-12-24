@@ -37,9 +37,6 @@ module utils_mod
      procedure :: zero_float_0, zero_float_1, zero_float_2
   end interface zero_float
 
-
-  procedure (fun3), pointer :: hex_fun => null ()
-
   
 contains
 
@@ -624,11 +621,14 @@ contains
   end subroutine vort_triag_to_hex
 
   
-  function hex2tri (dom, i, j, t, offs, dims, zlev) result(val)
-    ! Float array hex_fun at triangles associated with node (i,j) computed from integral over hexagons
+  function hex2tri (hex_fun, dom, i, j, t, offs, dims, zlev) result(val)
+    ! Value at triangle t (LORT or UPLT) of node (i,j) of the function hex_fun given at hexagons: the average of
+    ! hex_fun at the triangle's three nodes, weighted by the parts of their hexagons that lie in the triangle
+    ! (as hex2tri2, which takes the three values instead of the function)
     
     implicit none
-    
+
+    procedure (fun3)            :: hex_fun
     type(Domain), intent(inout) :: dom
     integer,      intent(in)    :: i, j, t, zlev
     integer,      intent(in)    :: offs(N_BDRY+1)
