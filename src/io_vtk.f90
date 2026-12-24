@@ -1223,8 +1223,10 @@ contains
     ! Compute surface pressure
     call cal_surf_press (sol(1:N_VARIABLE,1:zlevels))
 
-    ! trend(S_MASS,k) = + div(mu u) of each layer
+    ! trend(S_MASS,k) = + div(mu u) of each layer, through the transform of the masses (vertical_velocity). vel_vert holds
+    ! the wavelets until it takes div(p_s,e u)
     call layer_mass_divergence
+    call WT_after_scalar (trend(S_MASS,1:zlevels), vel_vert)
 
     ! One divergence at a time over all the levels: the restriction at level l reads the fluxes of level l+1, which are
     ! kept in one work field (level_divergence)
