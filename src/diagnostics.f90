@@ -228,7 +228,7 @@ contains
 
   subroutine cal_density (dom, i, j, zlev, offs, dims)
     ! Compute density
-    ! *** compressible case requires pressure ***
+    ! *** compressible case requires pressure (dom%press, as integrate_pressure_up leaves it for layer zlev) ***
 
     implicit none
 
@@ -238,16 +238,17 @@ contains
     integer,      intent(in)    :: dims(2,N_BDRY+1) 
 
     integer  :: d, id
-    real(dp) :: rho_dz_theta, exner
+    real(dp) :: rho_dz, rho_dz_theta, exner
 
     id = idx (i, j, offs, dims) + 1
 
-    if (compressible) then ! rho = P / (kappa theta pi)
+    if (compressible) then ! rho = P / (kappa theta pi), with theta = rho_dz_theta / rho_dz the potential temperature
        d = dom%id + 1
+       rho_dz       = sol_mean(S_MASS,zlev)%data(d)%elts(id) + sol(S_MASS,zlev)%data(d)%elts(id)
        rho_dz_theta = sol_mean(S_TEMP,zlev)%data(d)%elts(id) + sol(S_TEMP,zlev)%data(d)%elts(id)
        exner = c_p * (dom%press%elts(id)/p_0)**kappa
 
-       scalar(id) = dom%press%elts(id) / (kappa * rho_dz_theta * exner) 
+       scalar(id) = dom%press%elts(id) / (kappa * (rho_dz_theta / rho_dz) * exner) 
     else ! gravitational density (Boussinesq approximation)
        scalar(id) = ref_density * (1.0_dp - (mean_t(id) + temp(id)) / (mean_m(id) + mass(id)))
     end if
