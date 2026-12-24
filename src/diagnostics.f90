@@ -13,7 +13,7 @@ module diagnostics_mod
   use init_mod,       only : surf_geopot
   use integrate_mod,  only : integrate_hex
   use patch_mod,      only : PATCH_SIZE
-  use utils_mod,      only : dz_l, interp, porous_density, pressure_i, z_i
+  use utils_mod,      only : dz_l, interp, phi_node, porous_density, pressure_i, z_i
 
   use domain_mod,     only : Domain, Float_Field, dscalar, exner, exner_fun, grid, h_flux, ke, mass, temp, mean_m, mean_t, scalar, &
        sol, sol_mean, topography, trend, velo, velo1, velo2, vort, idx
@@ -708,6 +708,7 @@ contains
 
   function eta_e (dom, i, j, zlev, offs, dims, q) result(val)
     ! Free surface perturbation at edges
+    ! With mode splitting, layer zlevels+1 of the mass holds the free surface times the porosity (barotropic_2d_mod)
     implicit none
     type(Domain)                              :: dom
     integer                                   :: i, j, zlev
@@ -726,9 +727,10 @@ contains
     idN  = idx (i,   j+1, offs, dims)
 
     if (mode_split) then
-       val(RT+1) = interp (q(S_MASS,zlevels+1)%data(d)%elts(id+1), q(S_MASS,zlevels+1)%data(d)%elts(idE+1))
-       val(DG+1) = interp (q(S_MASS,zlevels+1)%data(d)%elts(id+1), q(S_MASS,zlevels+1)%data(d)%elts(idNE+1))
-       val(UP+1) = interp (q(S_MASS,zlevels+1)%data(d)%elts(id+1), q(S_MASS,zlevels+1)%data(d)%elts(idN+1))
+       eta0 = q(S_MASS,zlevels+1)%data(d)%elts(id+1) / phi_node (d, id+1, zlevels)
+       val(RT+1) = interp (eta0, q(S_MASS,zlevels+1)%data(d)%elts(idE+1)  / phi_node (d, idE+1,  zlevels))
+       val(DG+1) = interp (eta0, q(S_MASS,zlevels+1)%data(d)%elts(idNE+1) / phi_node (d, idNE+1, zlevels))
+       val(UP+1) = interp (eta0, q(S_MASS,zlevels+1)%data(d)%elts(idN+1)  / phi_node (d, idN+1,  zlevels))
     else
        eta0 = free_surface (dom, i, j, zlev, offs, dims, q)
        val(RT+1) = interp (eta0, free_surface (dom, i+1, j,   zlev, offs, dims, q))
