@@ -61,7 +61,8 @@ contains
   end function temperature_eos
 
   function dk_buoyancy_eos (salinity, temperature, dk_salinity, dk_temperature, z) result(val)
-    ! Vertical difference of buoyancy given salinity and temperature and vertical differences in salinity and temperature
+    ! Vertical difference of buoyancy given salinity and temperature and vertical differences in salinity and temperature:
+    ! buoyancy_eos (salinity + dk_salinity, temperature + dk_temperature, z) - buoyancy_eos (salinity, temperature, z)
     ! neglects any change in z
     ! (used in flux computations)
     implicit none
@@ -75,8 +76,8 @@ contains
 
     if (eos_nl) then ! nonlinear equation of state
        val = &
-            (a_0 * (1.0_dp + 0.5_dp * lambda_1 * T_a + mu_1 * z) * dk_temperature &
-            - b_0 * (1.0_dp - 0.5_dp * lambda_2 * S_a - mu_2 * z) * dk_salinity &
+            (a_0 * (1.0_dp + lambda_1 * (T_a + 0.5_dp * dk_temperature) + mu_1 * z) * dk_temperature &
+            - b_0 * (1.0_dp - lambda_2 * (S_a + 0.5_dp * dk_salinity) - mu_2 * z) * dk_salinity &
             + nu_0 * (S_a * dk_temperature + T_a * dk_salinity + dk_salinity * dk_temperature)) / ref_density
     else
        val = (a_0 * (1.0_dp +  mu_1 * z) * dk_temperature  - b_0 * (1.0_dp - mu_2 * z) * dk_salinity) / ref_density
