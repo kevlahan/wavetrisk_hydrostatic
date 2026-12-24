@@ -229,11 +229,21 @@ contains
        call vtk_close
 
 
-       write (6,'(2(a,i8),a,f6.1,/)') &
-            "Number of active cells = ", ncell, &
-            " number of unique vertices = ", nvertex, &
-            " compression ratio = ", &
-            dble(2 * (2 + 10 * 4**max_level)) / dble(ncell)
+       ! Compression ratio: cells of the complete grid at max_level (20 4^J triangles, 10 4^J + 2 hexagons) per active cell.
+       ! The triangle file holds each vertex once per rank, the hexagon file the six vertices of every cell
+       if (type == "tri") then
+          write (6,'(2(a,i8),a,f6.1,/)') &
+               "Number of active cells = ", ncell, &
+               " number of unique vertices = ", nvertex, &
+               " compression ratio = ", &
+               dble(20 * 4**max_level) / dble(ncell)
+       else
+          write (6,'(2(a,i8),a,f6.1,/)') &
+               "Number of active cells = ", ncell, &
+               " number of vertices = ", HEX_VERT * ncell, &
+               " compression ratio = ", &
+               dble(10 * 4**max_level + 2) / dble(ncell)
+       end if
 
 
        write (6,'(a,/)') '*************************************************************&
