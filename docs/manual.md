@@ -52,6 +52,9 @@ The main changes since 2.6 (the detailed record of the work is `docs/wavetrisk-2
 - Standard test suite (`test/suite`): short `drake` and `climate` runs on a few tasks that print PASS or FAIL for task-count independence, saves and restarts, VTK export, regrid, layouts, ZERO-node poison builds, mass conservation, stored references (with tolerances for a new installation) and Valgrind Memcheck ([Section 4.6](#markdown-header-46-standard-test-suite)).
 - Speed: `climate` with Simple Physics (J5-J7, 30 layers) at 160 tasks runs about 4-5 times as many simulated days per hour as 2.5. With the same layout and task count a step takes 0.87-0.90 of the time of the December 2026 version of 2.6 for `drake` (60 layers, TKE closure) and 0.91-0.95 for `climate`.
 
+<details>
+<summary>Earlier versions (2.6 to 0.1)</summary>
+
 ##### WAVETRISK 2.6
 Faster regular time step for the native domain solver (see `docs/wavetrisk-2.6-notes.md` and [Section 1.2](#markdown-header-12-optimization)). At 160 MPI tasks the adaptive J5–J7 `climate` case with Simple Physics and 30 layers runs 2.0× faster at tolerance 0.025 and 2.3× faster at 0.05. The elliptic solver used by `mode_split` is faster too.
 
@@ -114,6 +117,8 @@ Consolidated common communication interfaces by reusing shared abstract interfac
 
 ##### WAVETRISK 0.1
 - 2D shallow water equations on the plane. Implemented in `matlab`.
+
+</details>
 
 ## Contents 
 [1. Compiling](#markdown-header-1-compiling)  
@@ -416,6 +421,10 @@ In addition to visualization of the spherical data, vtk files are used for data 
 The scripts that read the exports also read the per-layer archives of earlier versions. In those archives `Penalization` is layer 1's mask in every layer. With longitude-latitude files made from them, `--penalization-max` in `statistics.py` and `rms_velocity_vtp.py` therefore leaves out land correctly at depth only in flat-bottom runs.
 
 The basic scripts read and convert the exports:
+
+<details>
+<summary>Reading and converting exports: wt_vtk.py, wt_vtk_expand.py, xyz2lonlat.py, xyz2lonlat_layers.py</summary>
+
 <pre>
 <code>
     wt_vtk.py       : Reads an export (run_tttt_tri.vtp, or the per-layer archives of earlier versions): layers with
@@ -445,7 +454,13 @@ The basic scripts read and convert the exports:
 </code>
 </pre>
 
+</details>
+
 **Climatologies.** The standard tool for zonal climatologies of the atmosphere is `native_zonal_statistics.py`. It reads the exports themselves and integrates each field over the triangles of the adaptive grid in latitude bands, layer by layer, without interpolating to a uniform grid first, so an adaptive run and a uniform run are averaged in the same way:
+
+<details>
+<summary>Zonal climatologies: native_zonal_statistics.py, plot_zonal_statistics.py, integrate_vti_vert.py, compare_zonal_climates_uncertainty.py</summary>
+
 <pre>
 <code>
     native_zonal_statistics.py: Zonal climatology (time means, time standard deviations, 95% confidence intervals,
@@ -480,6 +495,11 @@ The basic scripts read and convert the exports:
 </code>
 </pre>
 
+</details>
+
+<details>
+<summary>3D data, means and profiles: lonlat_to_3D.py</summary>
+
 <pre>
 <code>
     lonlat_to_3D.py : 3D data, zonal and meridional means and vertical profiles on a uniform (lon, lat, P/Ps) grid,
@@ -508,6 +528,11 @@ The basic scripts read and convert the exports:
 </code>
 </pre>
 
+</details>
+
+<details>
+<summary>Statistics by layer and region: statistics.py, rms_velocity_vtp.py, integrate_ex.py, utilities.py</summary>
+
 <pre>
 <code>
     statistics.py   : Area-weighted means (avg) or rms of a field over a latitude band, layer by layer, with their
@@ -527,7 +552,14 @@ The basic scripts read and convert the exports:
     utilities.py    : Functions used by the scripts (spherical cell areas, latitude bands, archives).
 </code>
 </pre>
+
+</details>
+
 Other scripts in `~/post/paraview`:
+
+<details>
+<summary>Pressure levels, averages, differences and other tools</summary>
+
 <pre>
 <code>
     lonlat_to_pressure_level.py   : Time mean of the fields interpolated to a pressure level (--pressure-hpa,
@@ -544,6 +576,9 @@ Other scripts in `~/post/paraview`:
     Jet_matlab.xml                : The matlab jet colour map for paraview (Color Map Editor, Choose Preset, Import).
 </code>
 </pre>
+
+</details>
+
 The scripts need python with `numpy`, `scipy`, `matplotlib`, `vtk` and `mpi4py` (on bbserv: `module load spack/1.2 gcc/16.2.0 mvapich/4.1 python-sci`; ParaView's `pvpython` also has them, but it changes a negative number argument such as `-90` to `--90`, so use `python` for `statistics.py` and `rms_velocity_vtp.py`). More information about the python codes, including input variables and output, is included in each script.  
 
 The `matlab` script `post/matlab/plot_vertical_profile.m` plots the temperature profile averaged over the sphere from the `.csv` file written by `lonlat_to_3D.py` (set `csv_file` at its top). Scripts no longer maintained are kept in `post/archive`.
