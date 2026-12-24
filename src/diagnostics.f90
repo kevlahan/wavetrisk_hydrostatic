@@ -11,7 +11,7 @@ module diagnostics_mod
 
   use domain_ops_mod, only : apply, apply_onescale_to_patch, compute_onescale, compute_onescale_to_patch
   use init_mod,       only : surf_geopot
-  use integrate_mod,  only : integrate_hex
+  use integrate_mod,  only : integrate_hex, integrate_tri
   use patch_mod,      only : PATCH_SIZE
   use utils_mod,      only : dz_l, interp, phi_node, porous_density, pressure_i, z_i
 
@@ -29,7 +29,7 @@ module diagnostics_mod
   public :: f_coriolis_edge, f_coriolis_node
   public :: cal_density, cal_div, cal_geopot, cal_surf_press, cal_temp, cal_vort, post_vort, integrate_pressure_up
   public :: curlv_e, div, gradi_e
-  public :: kinetic_energy, pot_energy, pot_enstrophy, topo, total_ke, u_mag, umag
+  public :: kinetic_energy, layer_ke, pot_energy, pot_enstrophy, topo, total_ke, u_mag, umag
   public :: layer1_ke, layer2_ke, one_layer_ke, barotropic_ke, baroclinic_velocity, barotropic_velocity
 
 
@@ -877,6 +877,32 @@ contains
          * dom%areas%elts(id+1)%hex_inv/4.0_dp 
   end function kinetic_energy
 
+  function layer_ke (dom, i, j, zlev, offs, dims) result(val)
+    ! Kinetic energy per unit area of layer zlev [J/m^2]: its mass per unit area times kinetic_energy. The sum of this
+    ! value times the cell area over the nodes is the kinetic energy of the TRiSK scheme.
+    ! Integration domain (mask logic): the integrand is zero outside the active nodes
+    implicit none
+
+    type(Domain), intent(inout) :: dom
+    integer,      intent(in)    :: i, j, zlev
+    integer,      intent(in)    :: offs(N_BDRY+1)
+    integer,      intent(in)    :: dims(2,N_BDRY+1)
+    real(dp)                    :: val
+
+    integer :: d, id
+
+    d  = dom%id + 1
+    id = idx (i, j, offs, dims)
+
+    if (dom%mask_n%elts(id+1) >= ADJZONE) then
+       val = (sol_mean(S_MASS,zlev)%data(d)%elts(id+1) + sol(S_MASS,zlev)%data(d)%elts(id+1)) &
+            * kinetic_energy (dom, i, j, zlev, offs, dims)
+    else
+       val = 0.0_dp
+    end if
+  end function layer_ke
+
+
   function layer1_ke (dom, i, j, zlev, offs, dims) result(val)
 
     implicit none
@@ -1087,8 +1113,12 @@ contains
   end function one_layer_ke
 
   function pot_energy (dom, i, j, zlev, offs, dims) result(val)
-    ! Square of the mass per unit area of layer zlev. The potential energy of a single layer is the integral of
-    ! g / (2 ref_density) times this value
+    ! Gravitational potential energy per unit area of layer zlev [J/m^2]: its mass per unit area times g z at the middle of
+    ! the layer (z_i: the topography plus the layers below, z = 0 at mean sea level). The integral, summed over the layers,
+    ! is the potential energy of the fluid. For one layer of thickness h on a flat bottom at z_b it is g mu (z_b + h/2):
+    ! the shallow-water value g rho h^2 / 2 plus g z_b times the mass.
+    ! Compressible case: z_i needs dom%surf_press (cal_surf_press).
+    ! Integration domain (mask logic): the integrand is zero outside the active nodes
     implicit none
 
     type(Domain), intent(inout) :: dom
@@ -1102,8 +1132,12 @@ contains
 
     id = idx (i, j, offs, dims)
 
-    rho_dz = sol_mean(S_MASS,zlev)%data(dom%id+1)%elts(id+1) + sol(S_MASS,zlev)%data(dom%id+1)%elts(id+1)
-    val = rho_dz**2
+    if (dom%mask_n%elts(id+1) >= ADJZONE) then
+       rho_dz = sol_mean(S_MASS,zlev)%data(dom%id+1)%elts(id+1) + sol(S_MASS,zlev)%data(dom%id+1)%elts(id+1)
+       val = grav_accel * rho_dz * z_i (dom, i, j, zlev, offs, dims, sol(:,1:))
+    else
+       val = 0.0_dp
+    end if
   end function pot_energy
 
 
@@ -1259,8 +1293,9 @@ contains
 
 
   function total_ke (itype) result(val)
-    ! Sum over the layers of the integral of u^2/2 over the sphere, on the coarsest level [m^4/s^2]. The layers are not
-    ! weighted by their masses. itype is not used
+    ! Total kinetic energy [J]: the sum over the layers of the integral over the sphere of the layer's kinetic energy per
+    ! unit area (layer_ke). itype = "adaptive": over the adaptive grid (integrate_tri); any other value: over the hexagons
+    ! of the coarsest level (integrate_hex)
 
     implicit none
 
@@ -1271,7 +1306,11 @@ contains
 
     val = 0.0_dp
     do k = 1, zlevels
-       val = val + integrate_hex (kinetic_energy, k)
+       if (trim (itype) == "adaptive") then
+          val = val + integrate_tri (layer_ke, k)
+       else
+          val = val + integrate_hex (layer_ke, k)
+       end if
     end do
   end function total_ke
 
