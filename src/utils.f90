@@ -154,7 +154,8 @@ contains
 
   
   function dz_i (dom, i, j, zlev, offs, dims, q) result(val)
-    ! Thickness of layer zlev at nodes
+    ! Thickness of layer zlev at nodes, from the state q
+    ! q(:,:) is re-based to 1: where the actual argument starts at zmin < 1 (sol with soil levels) pass sol(:,1:)
     implicit none
 
     type(Domain),      intent(in)         :: dom
@@ -171,8 +172,7 @@ contains
     id = idx (i, j, offs, dims) + 1
 
     if (compressible) then ! dz = mu alpha = mu (kappa theta pi) / p = kappa Theta pi / p
-       ! sol(:,1:): q(:,:) is re-based to 1, and sol starts at zmin (< 1 with soil levels)
-       p         = pressure_i (dom, i, j, zlev, offs, dims, sol(:,1:))
+       p         = pressure_i (dom, i, j, zlev, offs, dims, q) ! mid-layer pressure of the same state
        exner     = c_p * (p/p_0)**kappa
        rho_dz_theta = sol_mean(S_TEMP,zlev)%data(d)%elts(id) + q(S_TEMP,zlev)%data(d)%elts(id)
 
