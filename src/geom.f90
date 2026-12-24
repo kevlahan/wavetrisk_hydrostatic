@@ -40,12 +40,16 @@ contains
 
 
   function dist (p, q) result(val)
-    ! Geodesic distance between points on the sphere with coordinates p and q
+    ! Geodesic distance between points on the sphere with coordinates p and q, from the sine of their angle (|p x q| / R^2).
+    ! This is accurate for points that are close, as grid neighbours are. Points more than a quarter circle apart
+    ! (p.q < 0) have the supplementary angle
     implicit none
     type(Coord), intent(in) :: p, q
     real(dp)                :: val
 
     val = radius * asin (sqrt ((p%y * q%z - p%z * q%y)**2 + (p%z * q%x - p%x * q%z)**2 + (p%x * q%y - p%y * q%x)**2)/radius**2)
+
+    if (inner (p, q) < 0.0_dp) val = MATH_PI * radius - val
   end function dist
 
   
@@ -278,6 +282,7 @@ contains
 
   
   function triarea (A, B, C) result(val)
+    ! Area of the spherical triangle A B C (l'Huilier's formula), sides shorter than a half circle
     implicit none
     type(Coord), intent(in) :: A, B, C
     real(dp)                :: val
@@ -302,6 +307,7 @@ contains
 
   
   function distn (p, q) result(val)
+    ! Angle between points p and q on the sphere, as dist
     implicit none
     type(Coord), intent(in) :: p, q
     real(dp)                :: val
@@ -312,9 +318,11 @@ contains
 
     if (sindist > 1.0_dp) then
        val = asin (1.0_dp)
-       return
+    else
+       val = asin (sindist)
     end if
-    val = asin (sindist)
+
+    if (inner (p, q) < 0.0_dp) val = MATH_PI - val
   end function distn
 
 
