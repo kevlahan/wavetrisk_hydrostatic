@@ -679,6 +679,10 @@ contains
   subroutine run_zstd(command)
     character(*), intent(in) :: command
     integer :: launch, rc
+    ! cmdstat and exitstat are intent(inout): libgfortran reads their values on entry and writes back only a changed
+    ! status, so they must be defined before the call (Valgrind Memcheck: uninitialised value at the rc test below)
+    launch = 0
+    rc     = 0
     call execute_command_line('zstd -q '//command,cmdstat=launch,exitstat=rc)
     if (launch /= 0) error stop 'cannot start zstd'
     if (rc /= 0) error stop 'checkpoint zstd operation failed'
