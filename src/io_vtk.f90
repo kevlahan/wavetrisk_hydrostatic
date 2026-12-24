@@ -17,7 +17,8 @@ module io_vtk_mod
 
   use arch_mod,           only : barrier, n_process, rank
   use comm_mpi_mod,       only : gather_int, gather_vec, sum_int, update_bdry
-  use domain_ops_mod,     only : apply_bdry,  apply_d, apply_no_bdry_to_patch, apply_onescale_to_patch, apply_to_penta_d
+  use domain_ops_mod,     only : apply_bdry,  apply_d, apply_no_bdry_to_patch, apply_onescale_to_patch, apply_to_penta_d, &
+       compute_onescale_to_patch
   use diagnostics_mod,    only : cal_div, cal_surf_press, cal_vort, integrate_pressure_up, post_vort
   use integrate_mod,      only : active_level, pre_levelout, post_levelout, save_tri
   use ops_mod,            only : step1
@@ -174,8 +175,8 @@ contains
           vort   => grid(d)%vort%elts
 
 
-          ! Pressure.
-          call apply_d (integrate_pressure_up, grid(d), k,      0, 1)
+          ! Pressure and geopotential of the layer.
+          call layer_pressure (grid(d), k)
 
           ! Zonal and meridional velocities.
           call apply_d (interp_UVW_latlon, grid(d), z_null, 0, 1)
@@ -244,6 +245,25 @@ contains
     if (allocated (cell_vert_index)) deallocate (cell_vert_index)
 
   end subroutine write_and_export
+
+
+  subroutine layer_pressure (dom, k)
+    ! Pressure and geopotential of layer k of dom (integrate_pressure_up, after layer k-1), at the computed nodes:
+    ! cal_surf_press sets the surface pressure and geopotential that the integration starts from at these nodes only
+    ! (domain_ops_mod, COMPUTED NODES). The caller associates the layer's pointers (mass, temp, mean_m, mean_t, exner)
+    implicit none
+
+    type(Domain), intent(inout) :: dom
+    integer,      intent(in)    :: k
+
+    integer :: j, l
+
+    do l = level_start, level_end
+       do j = 1, dom%lev(l)%length
+          call compute_onescale_to_patch (integrate_pressure_up, dom, dom%lev(l)%elts(j), k, 0, 1)
+       end do
+    end do
+  end subroutine layer_pressure
 
 
   logical function penal_varies ()
