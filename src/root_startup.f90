@@ -244,6 +244,8 @@ contains
        do k = 1, 2
           call init (dom%pack(k,i_), 0)
           call init (dom%unpk(k,i_), 0)
+          call init (dom%pack_spare(k,i_), 0)
+          call init (dom%unpk_spare(k,i_), 0)
        end do
     end do
     call init (dom%send_pa_all, 0)
@@ -438,7 +440,7 @@ contains
        do r = 1, dom%send_conn(src+1)%length, 4
           i  = dom%send_conn(src+1)%elts(r)
           j  = dom%send_conn(src+1)%elts(r+1)
-          pa = dom%send_conn(src+1)%elts(r+2)
+          pa = abs (dom%send_conn(src+1)%elts(r+2))
           e  = dom%send_conn(src+1)%elts(r+3)
           if (e /= NODE) cycle
           n = n + 1
@@ -830,7 +832,7 @@ contains
        do r = 1, dom%send_conn(src+1)%length, 4
           i  = dom%send_conn(src+1)%elts(r)
           j  = dom%send_conn(src+1)%elts(r+1)
-          pa = dom%send_conn(src+1)%elts(r+2)
+          pa = abs (dom%send_conn(src+1)%elts(r+2))
           e  = dom%send_conn(src+1)%elts(r+3)
           if (e /= NODE) cycle
           n = n + 1

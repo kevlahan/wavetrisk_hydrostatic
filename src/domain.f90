@@ -82,6 +82,7 @@ module domain_mod
      type(Int_Array)                                          :: send_pa_all
      type(Int_Array), dimension(N_GLO_DOMAIN)                 :: recv_pa, send_conn
      type(Int_Array), dimension(AT_NODE:AT_EDGE,N_GLO_DOMAIN) :: pack, unpk
+     type(Int_Array), dimension(AT_NODE:AT_EDGE,N_GLO_DOMAIN) :: pack_spare, unpk_spare ! 1: feeds row -3 (HALO RULES 12)
      type(Int_Array), dimension(:,:), allocatable             :: src_patch
      type(Int_Array)                                          :: partners ! see add_partner
 
@@ -234,6 +235,8 @@ contains
        do i = 1, N_GLO_DOMAIN
           call init (self%pack(k,i), 0)
           call init (self%unpk(k,i), 0)
+          call init (self%pack_spare(k,i), 0)
+          call init (self%unpk_spare(k,i), 0)
        end do
     end do
 

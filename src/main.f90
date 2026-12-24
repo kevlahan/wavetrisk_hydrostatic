@@ -1179,6 +1179,8 @@ contains
           do k = AT_NODE, AT_EDGE
              if (allocated(grid(d)%pack(k,i)%elts)) deallocate (grid(d)%pack(k,i)%elts)
              if (allocated(grid(d)%unpk(k,i)%elts)) deallocate (grid(d)%unpk(k,i)%elts)
+             if (allocated(grid(d)%pack_spare(k,i)%elts)) deallocate (grid(d)%pack_spare(k,i)%elts)
+             if (allocated(grid(d)%unpk_spare(k,i)%elts)) deallocate (grid(d)%unpk_spare(k,i)%elts)
           end do
        end do
 

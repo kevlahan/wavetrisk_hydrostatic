@@ -1,7 +1,8 @@
 ! HALO RULES
 !
 ! Each Float_Field has a flag, bdry_uptodate, and an epoch, bdry_epoch. Its halos are current (halo_current) when
-! the flag is set and the epoch equals halo_epoch: every halo slot that an exchange feeds holds its owner's value.
+! the flag is set and the epoch equals halo_epoch: every halo slot that an exchange feeds holds its owner's value (but
+! for the spare row -3, rule 12).
 !
 ! 1. Readers. A routine that reads a field's halo calls update_bdry on it first. update_bdry returns at once
 !    when the halos are current, so the call is cheap and is never left out "because the caller has done it".
@@ -94,6 +95,11 @@
 !    region that holds no storage yet is fed at a later call, once a neighbour holds it); when p appears,
 !    create_comm adds only the slots not fed already (skip_fed). Not covered: Domain corners (sides 5 to 8) and
 !    the poles, which have their own entries, and the pentagon slots of rule 6 (b).
+! 12. The spare row. Row -3 of the halo (the third row across a south or west side of a Domain) is read by no operator:
+!    a routine reads the variables of its two nearest neighbours only. Its slots are in the send and receive lists, marked
+!    in pack_spare and unpk_spare (create_pack_st), and masks and geometry are exchanged there; the plans of the
+!    Float_Fields (compile_boundary_groups, compile_local_copies) leave them out. So a fed slot of row -3 never holds its
+!    owner's value of a Float_Field, and must not be read.
 
 module comm_mpi_mod
 
@@ -564,10 +570,12 @@ contains
              end if
              do kind = AT_NODE, AT_EDGE
                 if (outgoing) then
-                   call filter_boundary_slots(grid(local)%pack(kind,remote), grid(local)%level, kind, &
+                   call filter_boundary_slots(grid(local)%pack(kind,remote), grid(local)%pack_spare(kind,remote), &
+                                              grid(local)%level, kind, &
                                               first_level, last_level, work(used+1)%slots(kind))
                 else
-                   call filter_boundary_slots(grid(local)%unpk(kind,remote), grid(local)%level, kind, &
+                   call filter_boundary_slots(grid(local)%unpk(kind,remote), grid(local)%unpk_spare(kind,remote), &
+                                              grid(local)%level, kind, &
                                               first_level, last_level, work(used+1)%slots(kind))
                 end if
              end do
@@ -589,8 +597,9 @@ contains
     peers = pack(all_peers, any(counts > 0, dim=1))
   end subroutine compile_boundary_groups
 
-  subroutine filter_boundary_slots(raw, levels, kind, first_level, last_level, filtered)
-    type(Int_Array), intent(in) :: raw, levels
+  subroutine filter_boundary_slots(raw, spare, levels, kind, first_level, last_level, filtered)
+    ! The entries of list raw at levels first_level..last_level, without the spare halo row (HALO RULES 12)
+    type(Int_Array), intent(in) :: raw, spare, levels
     integer, intent(in) :: kind, first_level, last_level
     type(Int_Array), intent(out) :: filtered
     integer :: i, level, width
@@ -599,6 +608,7 @@ contains
     width = merge(EDGE, 1, kind == AT_EDGE)
     filtered%length = 0
     do i = 1, raw%length
+       if (spare%elts(i) == 1) cycle
        level = levels%elts(abs(raw%elts(i))/width+1)
        if (level < first_level .or. level > last_level) cycle
        filtered%length = filtered%length+1
@@ -610,7 +620,7 @@ contains
   subroutine compile_local_copies(first_level, last_level, copies)
     ! The same-rank copies of levels first_level..last_level: for each pair (src, dest) of Domains on this rank, in the
     ! order src then dest, the entries of src's pack list for dest whose destination slot (dest's unpk list for src) lies
-    ! at those levels, in list order
+    ! at those levels, in list order, without the spare halo row (HALO RULES 12)
     integer, intent(in) :: first_level, last_level
     type(Local_Copy), allocatable, intent(out) :: copies(:)
 
@@ -629,10 +639,12 @@ contains
        dest_glo = glo_id(rank+1, dest)
           do kind = AT_NODE, AT_EDGE
              width = merge(EDGE, 1, kind == AT_EDGE)
-             associate(pk => grid(src)%pack(kind,dest_glo+1), up => grid(dest)%unpk(kind,src_glo+1))
+             associate(pk => grid(src)%pack(kind,dest_glo+1), up => grid(dest)%unpk(kind,src_glo+1), &
+                  spare => grid(dest)%unpk_spare(kind,src_glo+1))
                allocate(from(pk%length), to(pk%length))
                n = 0
                do i = 1, pk%length
+                  if (spare%elts(i) == 1) cycle
                   level = grid(dest)%level%elts(abs(up%elts(i))/width+1)
                   if (level < first_level .or. level > last_level) cycle
                   n = n+1
