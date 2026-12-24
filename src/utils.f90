@@ -1016,7 +1016,7 @@ contains
 
   
   function radial_basis_fun (dx, npts, r) result(val)
-    ! Radial basis function for smoothing topography
+    ! Radial basis function for smoothing topography: the Gaussian exp (-(r / (npts dx))^2) of the distance r
     implicit none
     integer, intent(in) :: npts
     real(dp),intent(in) :: dx, r
@@ -1024,7 +1024,7 @@ contains
 
     real(dp) :: alph
 
-    alph = 1 / (dx_avg(min_level) * dble(npts))
+    alph = 1 / (dx * dble(npts))
 
     val = exp__flush (-(alph*r)**2)
   end function radial_basis_fun
