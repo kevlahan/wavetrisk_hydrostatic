@@ -15,6 +15,7 @@ module io_vtk_mod
        dscalar, mass, temp, mean_m, mean_t, scalar, velo, velo1, velo2, vort, &
        penal_node, sol, sol_mean, topography, trend, idx
 
+  use adapt_mod,          only : WT_after_scalar
   use arch_mod,           only : barrier, n_process, rank
   use comm_mpi_mod,       only : gather_int, gather_vec, sum_int, update_bdry
   use domain_ops_mod,     only : apply_bdry,  apply_d, apply_no_bdry_to_patch, apply_onescale_to_patch, apply_to_penta_d, &
@@ -1345,13 +1346,22 @@ contains
     ! the height z_k of layer k moves with d z_k/dt = - Sum_{j below k} div(mu_j u_j)/rho_j (layer value: mean of its two
     ! interfaces; rho_j the porous density, as z_i), and
     !    w_k = d z_k/dt + u_k.grad(z_k)
-    ! w = 0 at a flat bottom at rest, and w at the top layer includes the free-surface tendency
+    ! The numerical diffusion of the layer masses also moves the interfaces but is not a velocity: it is left out.
+    ! w = 0 at a flat bottom at rest. Without mode_split w at the top layer includes the free-surface tendency.
+    !
+    ! With mode_split the sum over the whole column is not the free-surface tendency: the free surface moves with the mean
+    ! of the column fluxes at the two ends of the step, and each level solves for its own. The layers are dilated to it
+    ! (barotropic_correction), so the column sum is removed with the same dilation, linear in height; w then omits the
+    ! free-surface tendency
     implicit none
 
     call update_bdry (sol, NONE, 912)
 
-    ! trend(S_MASS,k) = + div(mu u) of each layer
+    ! trend(S_MASS,k) = + div(mu u) of each layer, through the transform that the masses take each step: it rebuilds a fine
+    ! node's mass from the coarse node, so where the coarse fluxes are not all restricted (the adjacent zone of a refined
+    ! region) the layers do not follow the fine node's own divergence. vel_vert holds the wavelets
     call layer_mass_divergence
+    call WT_after_scalar (trend(S_MASS,1:zlevels), vel_vert)
 
     call apply_bdry (cal_w, z_null, 0, 1)
 
@@ -1361,7 +1371,7 @@ contains
 
 
   subroutine cal_w (dom, i, j, zlev, offs, dims)
-    ! Vertical velocity w = - Sum_below div(mu u)/rho + u.grad(z)
+    ! Vertical velocity w = - Sum_below div(mu u)/rho + u.grad(z), less the column sum with mode_split (vertical_velocity)
 
     implicit none
 
@@ -1371,7 +1381,7 @@ contains
     integer(4),   intent(in)    :: dims(2,N_BDRY+1)
 
     integer(4) :: d, id, k
-    real(dp)   :: dz_dt(0:zlevels)
+    real(dp)   :: dz_dt(0:zlevels), height(0:zlevels)
 
     d   = dom%id + 1
     id  = idx (i, j, offs, dims)
@@ -1381,6 +1391,16 @@ contains
     do k = 1, zlevels
        dz_dt(k) = dz_dt(k-1) - trend(S_MASS,k)%data(d)%elts(id+1) / porous_density (d, id+1, k)
     end do
+
+    ! Remove the column sum by layer dilation (vertical_velocity)
+    if (mode_split) then
+       height(0) = 0.0_dp ! height of the interfaces above the bottom
+       do k = 1, zlevels
+          height(k) = height(k-1) + (sol_mean(S_MASS,k)%data(d)%elts(id+1) + sol(S_MASS,k)%data(d)%elts(id+1)) &
+               / porous_density (d, id+1, k)
+       end do
+       dz_dt = dz_dt - height / height(zlevels) * dz_dt(zlevels)
+    end if
 
     do k = 1, zlevels
        vel_vert(k)%data(d)%elts(id+1) = interp (dz_dt(k-1), dz_dt(k)) + u_grad_z ()
