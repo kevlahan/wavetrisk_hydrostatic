@@ -47,14 +47,17 @@ contains
 
   
   subroutine init_Patch (self, elts_start, level, chdrn, neigh)
-    ! Initializes new patch
+    ! Initializes new patch: every child is chdrn and every neighbour neigh (0: none yet), not active, not deleted
     implicit none
     type(Patch), intent(inout) :: self
     integer,     intent(in)    :: elts_start, chdrn, level, neigh
 
     self%elts_start = elts_start
     self%level      = level
-    self%deleted     = .false.
+    self%children   = chdrn
+    self%neigh      = neigh
+    self%active     = 0
+    self%deleted    = .false.
   end subroutine init_Patch
 
   subroutine init_Bdry_Patch (self, elts_start, side, neigh)
@@ -63,7 +66,8 @@ contains
     integer,          intent(in)    :: elts_start, neigh, side
 
     self%elts_start = elts_start
-    self%side = side
+    self%side  = side
+    self%neigh = neigh
   end subroutine init_Bdry_Patch
 
   subroutine init_Overl_Area (self, areas)
