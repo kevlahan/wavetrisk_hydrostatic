@@ -1,13 +1,14 @@
 %% Load data
 clear; clc
 
-machine    = "gra-dtn1.alliancecan.ca";
-
-dir_remote = "~/proj/drake/slow_rotation/J8Z60/spectra"; dir_local = "~/hydro/drake";
+% Spectrum files <run>_spec.tgz written by the model (set these three lines)
+machine    = "local";   % host holding the spectra; "local" means no transfer
+dir_remote = "";        % directory of the spectrum files on machine
+dir_local  = ".";       % local directory for the spectrum files
 
 % Transfer all spectrum files at once
-scp_cmd = "scp "+machine+":"""+dir_remote+"/*spec"" "+dir_local;
-if ~strcmp(machine,"mac")
+if ~strcmp(machine,"local")
+    scp_cmd = "scp "+machine+":"""+dir_remote+"/*spec*"" "+dir_local;
     unix (sprintf(scp_cmd));
 end
 %%
@@ -29,16 +30,16 @@ Z_linear = [ ...
 
 
 %% Analyze spectrum data
-clc; global KM; global tanh_strat; format short e
+clc; global KM; global tanh_strat; format short e; close all
 
-dir           = "~/hydro/drake/J8Z60_linear/";
-tanh_strat    = false;        % tanh profile (or linear) for drake case
+dir           = dir_local+"/";  % directory of the spectrum files
+tanh_strat    = true;        % tanh profile (or linear) for drake case
 test_case     = "drake";        % prefix for test case
 level         = 8;           % resolution level
 zlevels       = 60;          % number of vertical layers
-type          = "flux";      % u, curlu, divu or topo
+type          = "u";      % u, curlu, divu, flux or topo
 avg           = true;       % analyze average spectrum or individual spectra
-power_law_fit = false;       % plot power law fit
+power_law_fit = true;       % plot power law fit
 plot_spec     = true;        % plot spectrum
 
 if tanh_strat
@@ -48,11 +49,13 @@ else
 end
 
 if tanh_strat
-    layers = [1 23 54 60]; % tanh
+    layers = [1 22 54 60]; % tanh
+    %layers = 1:60;
 else
     layers = [1 14 46 60]; % linear
+    %layers = 1:60;
 end
-layers = 1:2:zlevels;
+
 if avg
     cp_min = 1; cp_max=cp_min; 
 else
@@ -69,12 +72,9 @@ end
 % Power law fitting ranges
 range = zeros(zlevels,2);
 if tanh_strat
-    range( 1:15,1) = 250; range(1 :15,2) = 80;
-    range(16:20,1) = 250; range(16:20,2) = 80;
-    range(21:35,1) = 260; range(21:35,2) = 110;
-    range(25:40,1) = 180; range(25:60,2) = 100;
-    range(41:49,1) = 180; range(41:49,2) = 90;
-    range(50:60,1) = 160; range(50:60,2) = 60;
+    range( 1:19,1) = 250; range( 1:19,2) =  60;
+    range(20:26,1) = 250; range(20:26,2) = 100;
+    range(27:60,1) = 180; range(27:60,2) =  60;
 else
     range( 1:30,1) = 170; range( 1:30,2) = 50;
     range(31:60,1) = 140; range(31:60,2) = 50;
@@ -140,10 +140,11 @@ for cp_id = cp_min:cp_max
     untar(tgzfile, tmpdir); % uncompress spectrum tar file
 
     if power_law_fit
-        fprintf("Layer     p")
+        fprintf("Layer     p    range(1)  range(2)")
     end
 
-    for zlev = fliplr(layers)
+    layer_fluxes = zeros(numel(layers),1); Z_fluxes = layer_fluxes;
+    for zlev = (layers)
 
         % Load data
         k = compose("%04d",zlev);
@@ -163,7 +164,10 @@ for cp_id = cp_min:cp_max
         power  = pspec(2:end,2); % power (variance) spectrum (equivalent to usual amplitude squared integrated over shells)
         rms    = pspec(2:end,3); % RMS power spectrum used in geodesy rms = sqrt(power/(2l+1))
 
-        disp([scales(20) zlev Z_tanh(zlev) sign(power(20))])
+        %disp([scales(20) zlev Z_tanh(zlev) sign(power(20))])
+
+        % Normalized flux at z=-200m
+        layer_fluxes(zlev) = power(33+1)/max(abs(power)); Z_fluxes(zlev) = Z_tanh(zlev);
 
         % Plot energy spectra
 
@@ -180,7 +184,7 @@ for cp_id = cp_min:cp_max
             st_err = sqrt(diag(inv(S.R)*inv(S.R'))*S.normr^2/S.df); % error in coefficients from covariance matrix of P
 
             %fprintf("\n %3.0f    %.2f +/- %.2f", zlev, -P(1), st_err(1));
-            fprintf("\n %3.0f    %.2f", zlev, -P(1)); % no fit error
+            fprintf("\n %3.0f    %.2f   %.0f     %.0f", zlev, -P(1), range(zlev,1), range(zlev,2)); % no fit error
             pow_law (cp_idx,zlev) = -P(1);
         end
 
@@ -220,7 +224,7 @@ for cp_id = cp_min:cp_max
             hp(icurve) = h;
 
             if power_law_fit % plot fit
-                powerlaw (scales, 1.2*power, [range(zlev,1) range(zlev,2)], -P(1))
+                powerlaw (scales, 1.2*power, [range(zlev,1) range(zlev,2)], -P(1));
             end
 
             if strcmp(ax.YScale,'log')
@@ -279,8 +283,23 @@ if strcmp(test_case,"drake")
     end
 end
 
+%% Flux sign
+figure('Visible','on','Units','pixels','Position',[100 700 800 600]);pbaspect([4 3 1]);
+semilogx(Z_fluxes,layer_fluxes,'-o','linewidth',2);
+set(gca,"fontsize",20);grid on;set (gca,"Xdir","reverse");
+
+xline(-70,'k-','linewidth',3)
+xline(-200,'g-','linewidth',3)
+xline(-600,'m-','linewidth',3)
+
+yline(0,'k-','linewidth',1)
+
+xlabel("\lambda [km]");
+ylabel("\Pi(\lambda)/\Pi_{max}")
+title("Normalized flux at z = -200 m")
+
 %% Plot power law profile with depth
-if drake
+if strcmp(test_case,"drake")
     cp1 = 34; cp2 = 34;
     z = -H + H/zlevels * (0.5 + (0:59)); % evenly spaced
 else
@@ -297,67 +316,7 @@ plot(mean(pow_law(cp1:cp2,:),1),z,'ro-','linewidth',2);grid on;hold on;
 axis([-3.5 -1 -H 0])
 xlabel('$p, E(k)\propto k^{p}$','interpreter','latex');ylabel('z [m]');set(gca,'fontsize',18)
 
-%% Plot local region
-local     = false;
-region    = "mid";
-data_file = load_data(test_case, dir, run_id, cp_id, zlev, type, machine, false);
 
-fid = fopen(data_file);
-data = fread(fid,"double"); 
-N = round(-3/2 + sqrt(2*(numel(data)+1)));
-data = reshape (data, N+1, N/2+1)';
-dmin = min(min(data)); dmax = max(max(data));
-fprintf("Minimum value of data = %8.4e\n", dmin);
-fprintf("Maximum value of data = %8.4e\n", dmax);
-
-lon  = (-N/2:N/2) * 360/N;
-lat  = (-N/4:N/4) * 360/N;
-
-% Target area for local spectral analysis
-if local
-    if strcmp(region,"southern") % Vortical region at southern edge of land mass
-        lat0   = -40;
-        lon0   =  20;
-        theta0 =  30;
-    elseif strcmp(region,"equator") % Vortical region at equator
-        lat0   = 0;
-        lon0   = 35;
-        theta0 = 20;
-    elseif strcmp(region,"mid") % Vortical region at 45 N
-        lat0   =  45;
-        lon0   =  35;
-        theta0 =  20;
-    elseif strcmp(region,"laminar") % Laminar region
-        lat0   =  0;
-        lon0   = -100;
-        theta0 =  20;
-    end
-    
-    lat_min = lat0 - theta0;
-    lat_max = lat0 + theta0;
-    lon_min = lon0 - theta0;
-    lon_max = lon0 + theta0;
-else
-    lat_min = min(lat);
-    lat_max = max(lat);
-    lon_min = min(lon);
-    lon_max = max(lon);
-end
-ax = [lon_min lon_max lat_min lat_max];
-
-field_limit = max(abs(dmin),abs(dmax));
-
-% Color vorticity beyond vort_limit to maximum colors
-data(data > field_limit)  =  field_limit;
-data(data < -field_limit) = -field_limit;
-
-c_scale = linspace(-field_limit, field_limit, 100); 
-smooth  = 0;
-lines   = 0;
-shift   = 0;
-v_title = strip(type,'right','u')+" \bfu";
-plot_lon_lat_data(data(1:4:end,1:4:end), lon(1:4:end), lat(1:4:end), c_scale, v_title, smooth, shift, lines);
-axis(ax);
 %%
 function powerlaw (scales, power, range, p)
 % Plots power law -p between scales s1 and s2 (s2 > s1) 

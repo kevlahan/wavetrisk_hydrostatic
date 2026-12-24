@@ -465,6 +465,14 @@ In addition to visualization of the spherical data, vtk files are used for data 
                                     convergence table of a pooled .vti or of the archive.
     integrate_vti_vert.py         : Vertical integral of every field of a pooled zonal .vti (or archive) against
                                     latitude, written as a .csv file.
+    compare_zonal_climates_uncertainty.py: Compares a low resolution and a high resolution adaptive climatology
+                                    with a high resolution uniform reference (three archives, in this order):
+                                    area- and mass-weighted rms errors, the gain of the adaptive run and its
+                                    bootstrap 95% interval over model years (at least four years).
+                      python compare_zonal_climates_uncertainty.py low.tar.gz adaptive.tar.gz reference.tar.gz
+
+                      native_zonal_statistics.py and lonlat_to_3D.py use it to write the convergence table
+                      run_climatology_season_convergence.txt of the climatology.
 </code>
 </pre>
 
@@ -503,8 +511,11 @@ In addition to visualization of the spherical data, vtk files are used for data 
                       KE, DeltaSM, DeltaI, VertFluxKE, and EnergyDiagnostics (ocean energy profiles).
                       python statistics.py avg|rms run k1 k2 t1 t2 dt lat1 lat2 scl_Omega scl_radius field_type [field]
 
-    rms.py          : Area-weighted rms of a field over a latitude band for each layer and lon-lat file
-                      (one row per file, not the time mean and standard deviation of statistics.py).
+    rms_velocity_vtp.py: Area-weighted rms velocity (zonal, meridional, horizontal; vertical and 3D with
+                      --include-vertical) of one lon-lat file, over the whole sphere or a latitude-longitude region
+                      (--lat-min, --lat-max, --lon-min, --lon-max; the longitude range may cross the date line),
+                      optionally only cells with Penalization <= --penalization-max.
+                      python rms_velocity_vtp.py run_tri_lonlat_zzz_tttt.vtp [options]
 
     integrate_ex.py : Area integrals and area-weighted means of all cell fields (areas on the sphere) of an export
                       layer (--layer K), a lon-lat file or a legacy file.
@@ -515,18 +526,23 @@ In addition to visualization of the spherical data, vtk files are used for data 
 Other scripts in `~/post/paraview`:
 <pre>
 <code>
-    lonlat_to_pressure_level.py   : Time-averaged lon-lat fields interpolated to a pressure level.
+    lonlat_to_pressure_level.py   : Time mean of the fields interpolated to a pressure level (--pressure-hpa,
+                                    default 500), as a uniform lon-lat .vti image, from the exports (serial or mpi):
+                                    python lonlat_to_pressure_level.py run Jmin Jmax nz t1 t2 [--pressure-hpa P]
     average_vti_vtp_vtk_data.py   : Averages all .vtk, .vti or .vtp files in a directory, or all exports (every layer,
                                     or one layer with --layer K, written as average.vtk).
     diff_vti_vtp_vtk_data.py      : Difference of two .vtk, .vti or .vtp data sets, or of two exports (every layer,
                                     or one layer with --layer K), with area-weighted relative errors.
     vtp2vti.py                    : Converts a lon-lat .vtp file to .vti image data.
     count_triangles.py            : Counts the triangular cells of the exports (from the file headers).
+    extract_compression.py        : Time and grid compression ratio of each export, from a run's log file
+                                    (written to log_compression, one export per line).
+    Jet_matlab.xml                : The matlab jet colour map for paraview (Color Map Editor, Choose Preset, Import).
 </code>
 </pre>
-The scripts need python with `numpy`, `scipy`, `matplotlib`, `vtk` and `mpi4py` (on bbserv: `module load spack/1.2 gcc/16.2.0 mvapich/4.1 python-sci`; ParaView's `pvpython` also has them, but it changes a negative number argument such as `-90` to `--90`, so use `python` for `statistics.py` and `rms.py`). More information about the python codes, including input variables and output, is included in each script.  
+The scripts need python with `numpy`, `scipy`, `matplotlib`, `vtk` and `mpi4py` (on bbserv: `module load spack/1.2 gcc/16.2.0 mvapich/4.1 python-sci`; ParaView's `pvpython` also has them, but it changes a negative number argument such as `-90` to `--90`, so use `python` for `statistics.py` and `rms_velocity_vtp.py`). More information about the python codes, including input variables and output, is included in each script.  
 
-The `matlab` script `post/matlab/plot_vertical_profile.m` plots the temperature profile averaged over the sphere from the `.csv` file written by `lonlat_to_3D.py` (set `csv_file` at its top).
+The `matlab` script `post/matlab/plot_vertical_profile.m` plots the temperature profile averaged over the sphere from the `.csv` file written by `lonlat_to_3D.py` (set `csv_file` at its top). Scripts no longer maintained are kept in `post/archive`.
 
 <a id="markdown-header-33-spherical-harmonics-global-and-local-spectral-analysis"></a>
 ### 3.3 Spherical harmonics global and local spectral analysis
@@ -538,7 +554,7 @@ The test case spherical_harmonics provides tools for computing spherical harmoni
 
 `SHTOOLS` requires the libraries `lapack, blas and fftw3`.
 
-An example matlab m-file `spherical_harmonic_analysis.m` is also provided for visualizing the spectra produced by this test case.
+The matlab script `post/matlab/spherical_harmonic_analysis.m` plots the spectra produced by this test case (the archive `run_spec.tgz`): energy spectra of chosen layers against wavelength, with power-law fits over set wavelength ranges, the normalized energy flux, and the power-law exponent against depth. The run, the spectrum type (`u`, `curlu`, `divu`, `flux` or `topo`), the layers and the fit ranges are set at its top.
  
 
 <a id="markdown-header-4-test-cases"></a>
@@ -1536,4 +1552,4 @@ To load a saved state:
 ## 9. VTK data analysis
 An extensive set of python codes are provided in `~/post/paraview` for performing various conversions (e.g., from `vtk` to `vti` or `vtp` format), for constructing a 3D data set from the layer data and performing statistical analysis using the `vtk` data files. For example, `xyz2lonlat.py` computes the longitude-latitude projection from the spherical data, while `xyz2lonlat_layers.py` is a parallel version to do the conversion for all layers. The scripts are listed in [Section 3.2](#markdown-header-32-data-analysis-of-vtk-files-using-python-scripts).
 
-The scripts that read the exports themselves (`run_tttt_tri.vtp`, [Section 3.1](#markdown-header-31-viewing-spherical-data-with-paraview)) do so through `wt_vtk.py`, one layer at a time and with the plain field names: `xyz2lonlat.py`, `xyz2lonlat_layers.py`, `native_zonal_statistics.py`, `average_vti_vtp_vtk_data.py`, `diff_vti_vtp_vtk_data.py` and `count_triangles.py` (which reads only the file header). They also read the per-layer archives of earlier versions. The other scripts read the longitude-latitude files `run_tri_lonlat_zzz_tttt.vtp` written by `xyz2lonlat.py`, or the `.vti` images made from them, whose arrays have the plain field names layer by layer (`Penalization` is that layer's mask), so ParaView state files and scripts written for them are unchanged. In the per-layer archives of earlier versions `Penalization` is layer 1's mask in every layer, so with longitude-latitude files made from them `--penalization-max` in `statistics.py` and `rms.py` leaves out land correctly at depth only in flat-bottom runs. A tool that needs one legacy file per layer gets it from `wt_vtk_expand.py`.
+The scripts that read the exports themselves (`run_tttt_tri.vtp`, [Section 3.1](#markdown-header-31-viewing-spherical-data-with-paraview)) do so through `wt_vtk.py`, one layer at a time and with the plain field names: `xyz2lonlat.py`, `xyz2lonlat_layers.py`, `native_zonal_statistics.py`, `average_vti_vtp_vtk_data.py`, `diff_vti_vtp_vtk_data.py` and `count_triangles.py` (which reads only the file header). They also read the per-layer archives of earlier versions. The other scripts read the longitude-latitude files `run_tri_lonlat_zzz_tttt.vtp` written by `xyz2lonlat.py`, or the `.vti` images made from them, whose arrays have the plain field names layer by layer (`Penalization` is that layer's mask), so ParaView state files and scripts written for them are unchanged. In the per-layer archives of earlier versions `Penalization` is layer 1's mask in every layer, so with longitude-latitude files made from them `--penalization-max` in `statistics.py` and `rms_velocity_vtp.py` leaves out land correctly at depth only in flat-bottom runs. A tool that needs one legacy file per layer gets it from `wt_vtk_expand.py`.
