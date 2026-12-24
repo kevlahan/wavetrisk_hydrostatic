@@ -93,7 +93,8 @@ contains
 
 
   function geodesic (p, q) result(val)
-    ! Great circle (minimum) distance between points with coordinates p and q
+    ! Great circle (minimum) distance between points with coordinates p and q, from the cosine of their angle: right at
+    ! any separation, but accurate only to about 1e-8 radians (use dist for points that are close)
     implicit none
     type (Coord), intent(in) :: p, q
     real(dp)                 :: val
@@ -102,8 +103,9 @@ contains
 
     call cart2sph (p, lon1, lat1)
     call cart2sph (q, lon2, lat2)
-    
-    val = radius * acos (sin (lat1) * sin (lat2) + cos (lat1) * cos (lat2) * cos (lon2-lon1))
+
+    ! Rounding can put the cosine just outside [-1, 1] for (nearly) coincident or opposite points
+    val = radius * acos (max (-1.0_dp, min (1.0_dp, sin (lat1) * sin (lat2) + cos (lat1) * cos (lat2) * cos (lon2-lon1))))
   end function geodesic
 
   
