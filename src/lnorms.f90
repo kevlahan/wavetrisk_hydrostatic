@@ -1,8 +1,9 @@
 module lnorms_mod
 
   use kind_mod,   only : dp
-  use shared_mod, only : ADJZONE, EDGE, N_BDRY, RT, UP, lnorm, S_TEMP, S_MASS, S_VELO, scalars
+  use shared_mod, only : ADJZONE, Coord, EDGE, N_BDRY, RT, DG, UP, lnorm, S_TEMP, S_MASS, S_VELO, scalars
   use domain_mod, only : Domain, sol, sol_mean, idx
+  use geom_mod,   only : direction, inner
  
   implicit none
 
@@ -181,8 +182,12 @@ contains
     ! Velocity magnitude at a node from its own three edges, as diagnostics_mod u_mag, but from the active edges only
     ! (mask_e >= ADJZONE). An active node on the rim of the active zone can hold edges that lead to inactive nodes.
     ! Nothing keeps the values there sound, and a wrong one would set the velocity threshold of the whole layer.
-    ! The mean over the active edges stands for the cell (0 if the node holds none). With three active edges the result
-    ! is u_mag's, bit for bit. has_active (optional) tells whether the node holds an active edge
+    ! With no inactive edge the result is u_mag's, bit for bit. One inactive edge leaves two components of the velocity,
+    ! which determine it: with the unit vectors t_a, t_b along the two active edges and c = t_a . t_b,
+    !    |u|^2 = (u_a^2 + u_b^2 - 2 c u_a u_b) / (1 - c^2)
+    ! A single active edge gives one component: its weighted square stands for the cell (the mean over the directions is
+    ! right, single values lie between 0 and 1.41 of the speed). No active edge: 0.
+    ! has_active (optional) tells whether the node holds an active edge
     implicit none
 
     type(Domain),      intent(inout) :: dom
@@ -192,16 +197,18 @@ contains
     logical, optional, intent(out)   :: has_active
     real(dp)                         :: val
 
-    integer  :: id
-    logical  :: active(1:EDGE)
-    real(dp) :: prim_dual(1:EDGE), u(1:EDGE)
+    integer     :: a, b, id, idE, idN, idNE
+    logical     :: active(1:EDGE), live(1:EDGE)
+    real(dp)    :: c, prim_dual(1:EDGE), u(1:EDGE)
+    type(Coord) :: t(1:EDGE)
 
     id = idx (i, j, offs, dims)
 
     prim_dual = dom%len%elts(EDGE*id+RT+1:EDGE*id+UP+1) * dom%pedlen%elts(EDGE*id+RT+1:EDGE*id+UP+1)
 
     ! A pentagon's zero-length edge has no weight and is left out as well
-    active = dom%mask_e%elts(EDGE*id+RT+1:EDGE*id+UP+1) >= ADJZONE .and. prim_dual > 0.0_dp
+    live   = prim_dual > 0.0_dp
+    active = dom%mask_e%elts(EDGE*id+RT+1:EDGE*id+UP+1) >= ADJZONE .and. live
 
     if (present (has_active)) has_active = any (active)
 
@@ -210,8 +217,25 @@ contains
 
     u = sol(S_VELO,zlev)%data(dom%id+1)%elts(EDGE*id+RT+1:EDGE*id+UP+1)
 
-    val = sqrt (sum (u**2 * prim_dual, mask=active) * (sum (prim_dual) / sum (prim_dual, mask=active)) &
-         * dom%areas%elts(id+1)%hex_inv)
+    if (count (active) == 2 .and. all (live)) then
+       ! Unit vectors along the node's edges, in the direction of positive velocity: RT to the east node, DG from the
+       ! north-east node, UP to the north node
+       idE  = idx (i+1, j,   offs, dims)
+       idNE = idx (i+1, j+1, offs, dims)
+       idN  = idx (i,   j+1, offs, dims)
+       t(RT+1) = direction (dom%node%elts(id+1),   dom%node%elts(idE+1))
+       t(DG+1) = direction (dom%node%elts(idNE+1), dom%node%elts(id+1))
+       t(UP+1) = direction (dom%node%elts(id+1),   dom%node%elts(idN+1))
+
+       a = findloc (active, .true., dim=1)
+       b = findloc (active, .true., dim=1, back=.true.)
+       c = inner (t(a), t(b))
+
+       val = sqrt ((u(a)**2 + u(b)**2 - 2.0_dp * c * u(a) * u(b)) / (1.0_dp - c**2))
+    else
+       val = sqrt (sum (u**2 * prim_dual, mask=active) * (sum (prim_dual) / sum (prim_dual, mask=active)) &
+            * dom%areas%elts(id+1)%hex_inv)
+    end if
   end function u_mag_active
 
 
