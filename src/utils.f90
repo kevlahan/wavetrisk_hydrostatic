@@ -991,24 +991,24 @@ contains
 
   
   subroutine wrapij (i, j, nx, ny, i0, j0)
+    ! Indices (i0,j0), 1 <= i0 <= nx and 1 <= j0 <= ny, of the point (i,j) of a global longitude-latitude grid of nx by ny
+    ! cells with data at the cell centres: latitude -90 + (j-1/2) 180/ny degrees, longitude periodic in i with period nx.
+    ! A row beyond a pole (1-ny <= j <= 0 or ny+1 <= j <= 2 ny) is the row reflected in that pole, on the opposite
+    ! meridian (nx must be even). i and j are also set to i0 and j0
     implicit none
     integer, intent(in)    :: nx, ny
     integer, intent(inout) :: i, j
     integer, intent(out)   :: i0, j0
 
-    if (j > ny) then
-       j = ny - mod (j, ny)
-       i = i + int (dble(nx)/dble(2))
-    elseif (j < 1) then 
+    if (j > ny) then     ! beyond the north pole
+       j = 2*ny + 1 - j
+       i = i + nx/2
+    elseif (j < 1) then  ! beyond the south pole
        j = 1 - j
-       i = i + int (dble(ny)/dble(2))
+       i = i + nx/2
     end if
 
-    if (i > nx) then
-       i = mod (i, nx)
-    elseif (i < 1) then
-       i = nx + mod (i, nx)
-    end if
+    i = modulo (i-1, nx) + 1
 
     i0 = i
     j0 = j
