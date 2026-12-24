@@ -347,7 +347,8 @@ contains
   
  function centroid (points, n) result(val)
     ! Computes centroid of polygon given coordinates for its n nodes
-    ! Simple area-weighted average (second-order accurate, stable)
+    ! Simple area-weighted average (second-order accurate, stable): the polygon is cut into the n triangles made by its
+    ! sides and the mean of its nodes, and their centroids are weighted by their areas
     implicit none
     integer,                   intent(in) :: n
     type(Coord), dimension(n), intent(in) :: points
@@ -362,7 +363,7 @@ contains
     do i = 2, n
        cc = cc + points(i)
     end do
-    cc = cc / 6.0_dp
+    cc = cc / real (n, dp)
     
     val = ORIGIN
     do i = 1, n
