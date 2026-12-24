@@ -977,7 +977,8 @@ contains
 
 
   function N_i (dom, i, j, zlev, offs, dims) result(val)
-    ! Brunt-Vaisala frequency at nodes at layer interface above layer zlev
+    ! Brunt-Vaisala frequency at nodes at layer interface above layer zlev: N^2 = g/theta dtheta/dz (compressible) or
+    ! - g/rho drho/dz (incompressible), real where the stratification is stable
     ! *** need zlev /= zlevels ***
 
     implicit none
@@ -1005,12 +1006,13 @@ contains
 
        val = sqrt ( grav_accel *  dtheta/dz / theta_l) 
     else                     ! incompressible
-       rho1 = porous_density (d, id+1, zlev)
-       rho2 = porous_density (d, id+1, zlev+1) 
+       ! sol(:,1:): as for dz_l above
+       rho1 = density_i (dom, i, j, zlev,   offs, dims, sol(:,1:))
+       rho2 = density_i (dom, i, j, zlev+1, offs, dims, sol(:,1:))
        rho_l = interp (rho1, rho2)
        drho = rho2 - rho1
 
-       val = sqrt ( grav_accel * drho/dz / rho_l )
+       val = sqrt (- grav_accel * drho/dz / rho_l)
     end if
   end function N_i
 
