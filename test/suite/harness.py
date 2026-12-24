@@ -9,7 +9,7 @@ switches read from environment variables. Unset, every switch leaves the stock b
   thr.txt       rank 0 writes the adaptive thresholds of every layer after each step, in hex, one line per layer
   WT_TKE=1      drake: tke_closure = .true. (stock .false.)
   WT_ENERGY=1   log_total_mass = .true. (main_mod prints the relative mass error each step); drake: rank 0 also writes
-                step, time, total kinetic energy (diagnostics_mod/total_ke) and, with the TKE closure, the tke range on
+                step, time, total kinetic energy in J (diagnostics_mod/total_ke) and, with the TKE closure, the tke range on
                 level_start (surface min, max; interior min, max) to energy.txt each step
   WT_REGRID=0   regrid_ratio = 0: no regrid between saves (stock 1.3)
   WT_EXPORT=K   write_and_export returns at once: no VTK export (a save still checkpoints; the save numbering is unchanged)
