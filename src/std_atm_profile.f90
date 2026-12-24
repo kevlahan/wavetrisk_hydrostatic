@@ -8,6 +8,10 @@ module std_atm_profile_mod
   ! N.B.  The extension above 86 km is using data from Hanli.  It is not complete
   !       since the hardcoded parameter (c1) needs adjustment above 86 km.
   !
+  ! Heights are geopotential heights. Pressure and temperature are continuous at the region boundaries up to 71 km
+  ! (pressure to 3e-5, the precision of the table). The table's pressure at 86 km is 17% above the pressure the formula
+  ! gives just below it, so pressure and std_atm_height are discontinuous there.
+  !
   ! -------------------------------------------------------------------------------
 
   use kind_mod, only : dp
@@ -162,8 +166,8 @@ contains
   subroutine std_atm_temp(height, temp)
 
     ! arguments
-    real(dp), intent(in)  :: height(:) ! std pressure in Pa
-    real(dp), intent(out) :: temp(:)   ! temperature
+    real(dp), intent(in)  :: height(:) ! height above sea level in meters
+    real(dp), intent(out) :: temp(:)   ! std temperature in K
 
     ! local vars
     integer :: i, ii, k, nlev
