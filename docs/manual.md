@@ -965,11 +965,9 @@ traversed before reaching a uniform grid (which will in general contain inactive
 
 <code>Type(Int_Array)</code> has components <code>elts(:)%length</code> (where <code>elts</code> is an integer array of element indices on each sub-domain and and length is an integer giving the size of <code>elts</code>). It is used for masks, levels and parallel communication variables.
 
-<code>Type(Topo_Array)</code> has components <code>data(:)%bdry_uptodate%pos</code> (where <code>data</code> is a <code>Float_Array, bdry_uptodate</code> is a <code>logical</code> and <code>pos</code> is an
-<code>integer</code>) and is used for NCAR topography data.
+<code>Type(Topo_Array)</code> has components <code>elts(:)</code> (real values) and <code>node(:)</code> (<code>Type(Coord)</code>, their coordinates) and is used for NCAR topography data.
 
-<code>Type(Float_Field)</code> has components <code>data(:)%bdry_uptodate%pos</code> (where <code>data</code> is a <code>Float_Array, bdry_uptodate</code> is a <code>logical</code> and <code>pos</code> is an
-<code>integer</code>) and is used for equation variables such as <code>sol, trend, wav_coeff, sca_coeff</code>.
+<code>Type(Float_Field)</code> has components <code>data(:)</code> (a <code>Float_Array</code> for each sub-domain), <code>pos</code> (an <code>integer</code>: values at nodes or at edges) and <code>bdry_uptodate</code> (a <code>logical</code>: whether the halos are up to date, [Section 7.9](#markdown-header-79-domain-boundary-cells)), and is used for equation variables such as <code>sol, trend, wav_coeff, sca_coeff</code>.
 
 <code>Type(Domain)</code> has many components defining the grid and is the size of the total number of sub-domains on each processor <code>n_domain(rank+1)</code>.  It is used for the variable <code>grid(:)</code>.
 
@@ -1101,35 +1099,49 @@ A routine is applied to edges (velocity) using commands like:
     call apply_bdry (routine, zlev, 0, 0)  (st = 0, en = 0)
 </code>
 </pre>
-since all edges are included in the actual domain. Routines modifying edge values should NOT be applied to `(0,1)` since `(0,1)` includes the two poles which do not have associated edges (edge values would therefore be incorrect). Instead, to include poles in routines that modify both nodes and edges (like remap and physics models), the routine apply_no_bdry should be used:
+since all edges are included in the actual domain. Routines modifying edge values should NOT be applied to `(0,1)` since `(0,1)` includes the two poles which do not have associated edges (edge values would therefore be incorrect). Instead, to include the poles in a routine that modifies both nodes and edges, use:
+<pre>
+<code>
+    call apply_no_bdry2 (routine, zlev)
+</code>
+</pre>
+which passes `routine` an integer argument that is 1 at a pole and 0 elsewhere, so that it can leave out the edges at a pole. To visit every node exactly once over all Domains (counts, sums, minima), each pole only in the Domain that owns it, use:
 <pre>
 <code>
     call apply_no_bdry (routine, zlev)
 </code>
 </pre>
-This routine supplies an integer to the routine that is 1 if it being applied to edges, thus allowing the routine to exclude edge updates.
 
-After applying these routines, the ghost nodes/edges are NOT correct for ghost cells outside `(0,1)` (for scalars) and `(0,0)` (for velocity) for any variables modified by the routine.  The routine should indicate this by setting
+These routines visit every stored node of all levels. The `compute_*` routines of `domain_ops_mod` (e.g. `compute_onescale (routine, l, zlev, st, en)`) take the same ranges but visit only the computed nodes of a level: use them for the dynamics and the split steps ([Section 7.10](#markdown-header-710-calculations-on-adapted-grid)).
+
+**Updating the halos.** After such a call the ghost values of the modified variable are not correct outside `(0,1)` for nodes and `(0,0)` for edges. They are corrected by an exchange with the neighbouring Domains, on the same task or on another (`comm_mpi_mod`):
+<pre>
+<code>
+    call update_bdry  (variable, NONE)     exchange all levels
+    call update_bdry  (variable, l)        exchange level l only
+    call update_bdry1 (variable, l1, l2)   exchange levels l1 to l2
+</code>
+</pre>
+`variable` is a `Float_Field`, or a rank 1 or 2 array of them (e.g. `sol(:,1:zlevels)`), which is exchanged in one message per pair of tasks. An optional last integer argument is a label that identifies the call if an exchange deadlocks.
+
+Two rules keep the halos correct:
+
+- *A routine that modifies a variable* marks its halos as out of date when it has finished writing:
 <pre>
 <code>
     variable%bdry_uptodate = .false.
 </code>
 </pre>
-where variable is the name of the modified variable (e.g. sol). The ghost cells are then corrected by the update routine:
-<pre>
-<code>
-    call update_bdry (variable, l)    to update at level l only
-    call update_bdry (variable, NONE) to update at all levels
-</code>
-</pre>
-The update command should be called by all routines requiring correct node values outside (0,1) and correct edge values outside `(0,0)`.
+- *A routine that reads the halos of a variable* calls `update_bdry` first. The call returns at once if the halos are up to date, so it costs almost nothing and should never be left out.
 
-!! The update routine corrects ghost cell values only on `(-(BDRY_THICKNESS-1), BDRY_THICKNESS)`, not `(-BDRY_THICKNESS, BDRY_THICKNESS)`. Therefore, the default value
+Only `comm_mpi_mod` sets the mark to `.true.`, after an exchange of all levels. An exchange of some levels leaves it unchanged, so inside a loop over levels exchange level by level, and after the loop call `update_bdry (variable, NONE)` before reading the halos of other levels. A change of the grid also makes all halos out of date, without any mark. To let other work run during an exchange, call `update_bdry__start` and then `update_bdry__finish` with the same arguments; only one such exchange may be open at a time, and `variable` must not be modified in between. The complete rules, with those for the poles, the masks and the Runge-Kutta updates, are given under HALO RULES at the start of `src/comm_mpi.f90`.
+
+Rely on the ghost values only on `(-(BDRY_THICKNESS-1), BDRY_THICKNESS)`, not on `(-BDRY_THICKNESS, BDRY_THICKNESS)`: a few cells of the halo have no counterpart in the neighbouring Domain. The value
 <pre>
 <code>
     BDRY_THICKNESS = 3
 </code>
-</pre>   
+</pre>
 ensures that 2 nearest neighbours are correct for nodes evaluated on `(0,1)` (i.e. ghost cells `-2, 3`), which is sufficient provided no routine requires more than two nearest neighbour nodes/edges in each direction at the same level.
 
 **Pentagons.** The 12 pentagons (the two poles among them) lie at corners of Domains, where the regular `(i,j)` index has one cell too many. Each Domain that meets such a corner stores one of the pentagon's five triangles in its halo as two halves: two triangle slots with the same circumcentre, and between them an edge whose dual edge length `pedlen` is zero. The two halves are treated as the one triangle that they are:
