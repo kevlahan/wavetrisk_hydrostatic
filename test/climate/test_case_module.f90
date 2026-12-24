@@ -175,8 +175,8 @@ contains
 
     ! Decrease divu viscosity near pentagons to avoid spurious vorticity generation
     penta  = .false.
-    C_temp = C_visc(S_DIVU,1:zlevels)
     if (Laplace_divu == 1) then
+       C_temp = C_visc(S_DIVU,1:zlevels)
        do ip = 1, 12
           if (geodesic (dom%node%elts(id+1), penta_node(ip)) < 1.5 * dx_avg(min_level)) then
              penta = .true.
