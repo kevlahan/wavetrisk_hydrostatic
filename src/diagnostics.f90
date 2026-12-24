@@ -1316,7 +1316,7 @@ contains
 
 
   subroutine umag (q)
-    ! Evaluate complete velocity trend by adding gradient terms to previously calculated source terms on entire grid
+    ! Velocity magnitude at the nodes of the entire grid (cal_umag)
     !
     ! Input:  velocity field q at a single vertical layer
     ! Output: velocity magnitude stored in dom%ke
@@ -1325,15 +1325,13 @@ contains
 
     type(Float_Field), target, intent(in) :: q
 
-    integer :: k
-
     integer :: d, p
 
     do d = 1, size(grid)
        velo => q%data(d)%elts
        ke   => grid(d)%ke%elts
        do p = MIN_LEVEL_PATCH+1, grid(d)%patch%length
-          call apply_onescale_to_patch (cal_umag, grid(d), p-1, k, 0, 1)
+          call apply_onescale_to_patch (cal_umag, grid(d), p-1, z_null, 0, 1)
        end do
        nullify (ke, velo)
     end do
