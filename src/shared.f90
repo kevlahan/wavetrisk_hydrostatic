@@ -461,10 +461,10 @@ module shared_mod
   real(dp) :: a_0                     = 1.6550e-1 * KG / METRE**3 / CELSIUS     ! linear coefficient of thermal expansion for seawater 
   real(dp) :: b_0                     = 7.6554e-1 * KG / METRE**3 / (GRAM / KG) ! linear haline expansion coefficient for seawater
   real(dp) :: lambda_1                = 5.9520e-2                               ! cabbeling coefficient in T^2
-  real(dp) :: lambda_2                = 5.4914e-4                               ! cabbeling coefficient in S^2
+  real(dp) :: lambda_2                = 5.4914e-4 / (GRAM / KG)                 ! cabbeling coefficient in S^2
   real(dp) :: mu_1                    = 1.4970e-4 / METRE                       ! thermobaric coefficient in temperature (pressure effect)
   real(dp) :: mu_2                    = 1.1090e-5 / METRE                       ! thermobaric coefficient in salinity (pressure effect)
-  real(dp) :: nu_0                    = 2.4341e-3                               ! cabbeling coefficient in temperature S, T
+  real(dp) :: nu_0                    = 2.4341e-3 * KG / METRE**3 / CELSIUS / (GRAM / KG) ! cabbeling coefficient in S T
   real(dp) :: T_ref                   = 10        * CELSIUS                     ! reference temperature
   real(dp) :: S_ref                   = 35        * GRAM / KG                   ! reference salinity
 
