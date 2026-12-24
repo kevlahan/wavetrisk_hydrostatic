@@ -45,8 +45,8 @@ contains
 
   
   function z_i (dom, i, j, zlev, offs, dims, q) result(val)
-    ! Position of vertical level zlev at nodes
-    ! *** compressible case requires dom%surf_press ***
+    ! Height of the middle of layer zlev at nodes: the topography plus the layer thicknesses (as dz_i) below it
+    ! *** compressible case requires dom%surf_press (the pressure at the lower interface of layer 1) ***
     
     implicit none
     
@@ -58,7 +58,7 @@ contains
     real(dp)                              :: val
 
     integer                     :: d, id, l
-    real(dp)                    :: dz, exner, rho_dz, rho_dz_theta, p
+    real(dp)                    :: dz, exner, rho_dz, rho_dz_theta, p, p_mid
     real(dp), dimension(0:zlev) :: z
 
     d = dom%id + 1
@@ -71,10 +71,11 @@ contains
        if (compressible) then
           rho_dz_theta = sol_mean(S_TEMP,l)%data(d)%elts(id) + q(S_TEMP,l)%data(d)%elts(id)
 
-          p     = p - grav_accel * rho_dz
-          exner = c_p * (p/p_0)**kappa
+          p_mid = p - 0.5_dp * grav_accel * rho_dz ! pressure at the middle of layer l, as dz_i
+          exner = c_p * (p_mid/p_0)**kappa
           
-          dz = kappa * rho_dz_theta * exner / p
+          dz = kappa * rho_dz_theta * exner / p_mid
+          p  = p - grav_accel * rho_dz             ! pressure at the upper interface of layer l
        else 
           dz = rho_dz / porous_density (d, id, l)
        end if
@@ -86,8 +87,9 @@ contains
 
   
   function zl_i (dom, i, j, zlev, offs, dims, q, pos) result(val)
-    ! Position of interface below (l=-1) or above (l=1) vertical level zlev nodes
-    ! *** compressible case requires dom%surf_press ***
+    ! Height of the interface below (pos=-1) or above (pos=1) layer zlev at nodes: the topography plus the layer
+    ! thicknesses (as dz_i) below it
+    ! *** compressible case requires dom%surf_press (the pressure at the lower interface of layer 1) ***
     implicit none
 
     type(Domain),      intent(in)         :: dom
@@ -98,7 +100,7 @@ contains
     real(dp)                              :: val
    
     integer  :: d, id, l, lmax
-    real(dp) :: dz, exner, rho_dz, rho_dz_theta, p
+    real(dp) :: dz, exner, rho_dz, rho_dz_theta, p, p_mid
 
     d = dom%id + 1
     id = idx (i, j, offs, dims) + 1
@@ -116,10 +118,11 @@ contains
        if (compressible) then
           rho_dz_theta = sol_mean(S_TEMP,l)%data(d)%elts(id) + q(S_TEMP,l)%data(d)%elts(id)
 
-          p     = p - grav_accel * rho_dz
-          exner = c_p * (p/p_0)**kappa
+          p_mid = p - 0.5_dp * grav_accel * rho_dz ! pressure at the middle of layer l, as dz_i
+          exner = c_p * (p_mid/p_0)**kappa
           
-          dz = kappa * rho_dz_theta * exner / p
+          dz = kappa * rho_dz_theta * exner / p_mid
+          p  = p - grav_accel * rho_dz             ! pressure at the upper interface of layer l
        else 
           dz = rho_dz / porous_density (d, id, l)
        end if
