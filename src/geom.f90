@@ -394,14 +394,15 @@ contains
 
   
   function normalize_Coord (self) result(val)
+    ! Unit vector along self. The zero vector has no direction and gives the zero vector
     implicit none
     type(Coord), intent(in) :: self
     type(Coord)             :: val
     
     real(dp) :: nrm
 
-    nrm = sqrt (self%x**2 + self%y**2 + self%z**2) + eps (radius)
-    if(nrm >= eps(radius)) then
+    nrm = sqrt (self%x**2 + self%y**2 + self%z**2)
+    if (nrm > 0.0_dp) then
        val = Coord (self%x/nrm, self%y/nrm, self%z/nrm)
     else
        val = ORIGIN
