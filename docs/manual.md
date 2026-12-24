@@ -443,7 +443,7 @@ See [Section 8](#markdown-header-8-paraview-visualization) for tips for visualiz
 ### 3.2 Data analysis of vtk files using python scripts
 In addition to visualization of the spherical data, vtk files are used for data analysis, either using the built-in paraview filters, or by using python code. Some python codes are included in `~/post/paraview`, described below.
 
-**Which files each script reads.** `xyz2lonlat.py`, `native_zonal_statistics.py`, `average_vti_vtp_vtk_data.py`, `diff_vti_vtp_vtk_data.py` and `integrate_ex.py` read the exports themselves (`run_tttt_tri.vtp`, [Section 3.1](#markdown-header-31-viewing-spherical-data-with-paraview)) through `wt_vtk.py`, one layer at a time and with the plain field names. `xyz2lonlat_layers.py`, `lonlat_to_3D.py` and `lonlat_to_pressure_level.py` also start from the exports, which they convert with `xyz2lonlat.py`; `count_triangles.py` and `save_index.py` read only the file headers. The other scripts read the longitude-latitude files `run_tri_lonlat_zzz_tttt.vtp` written by `xyz2lonlat.py`, or the `.vti` images made from them. The arrays of these files have the plain field names (`Penalization` is that layer's mask), as in earlier versions, so ParaView state files and scripts written for them still work.
+**Which files each script reads.** `xyz2lonlat.py`, `native_zonal_statistics.py`, `average_vti_vtp_vtk_data.py`, `diff_vti_vtp_vtk_data.py` and `integrate_ex.py` read the exports themselves (`run_tttt_tri.vtp`, [Section 3.1](#markdown-header-31-viewing-spherical-data-with-paraview)) through `wt_vtk.py`, one layer at a time and with the plain field names. `xyz2lonlat_layers.py`, `lonlat_to_3D.py` and `lonlat_to_pressure_level.py` also start from the exports, which they convert with `xyz2lonlat.py`; `vtk2netcdf.py` converts the exports to NetCDF, also through `wt_vtk.py`; `count_triangles.py` and `save_index.py` read only the file headers. The other scripts read the longitude-latitude files `run_tri_lonlat_zzz_tttt.vtp` written by `xyz2lonlat.py`, or the `.vti` images made from them. The arrays of these files have the plain field names (`Penalization` is that layer's mask), as in earlier versions, so ParaView state files and scripts written for them still work.
 
 The scripts that read the exports also read the per-layer archives of earlier versions. In those archives `Penalization` is layer 1's mask in every layer. With longitude-latitude files made from them, `--penalization-max` in `statistics.py` and `rms_velocity_vtp.py` therefore leaves out land correctly at depth only in flat-bottom runs.
 
@@ -504,6 +504,99 @@ The basic scripts read and convert the exports:
                       than the restarted one are not recognized: check the times if a run was restarted that way.
 </code>
 </pre>
+
+</details>
+
+**NetCDF.** `vtk2netcdf.py` converts the exports to NetCDF files that follow the CF conventions (version 1.11), the common standard for atmosphere and ocean model output, for use with `xarray`, `ncview`, Panoply, CDO, NCO and similar tools:
+
+<details>
+<summary>Conversion to NetCDF: vtk2netcdf.py</summary>
+
+<pre>
+<code>
+    vtk2netcdf.py   : Converts exports to NetCDF, on a uniform longitude-latitude grid or on the adaptive grid itself.
+
+                      Usage: python vtk2netcdf.py run t1 [t2] [options]
+                          run, t1, t2      run name, first and last export (one export if t2 is left out)
+                          --grid lonlat    (default) uniform longitude-latitude grid: all exports in one file,
+                                           run_lonlat.nc
+                          --grid native    the adaptive grid: one file per export (the grid changes), run_tttt_native.nc
+                          --resolution DEG longitude-latitude spacing in degrees. Default 64/2^J, J the finest level in
+                                           the exports: 2 (J=5), 1 (J=6), 0.5 (J=7), 0.25 (J=8)
+                          --fields A,B     only these fields (and the vertical position of the layers)
+                          --layers 1,5-10  only these layers
+                          --hex            read the hexagon exports; --level J: only the hexagons of level J
+                          --min-sea-fraction F, --keep-land    treatment of land, see below
+                          --start-date YYYY-MM-DD              date of time 0
+                          --step-days D    for the exports of earlier versions, which hold no time: time = number x D
+                          --input-dir DIR, --output FILE, --library netCDF4|scipy, --compression 0-9
+
+                      Examples:
+                          python vtk2netcdf.py SimpleJ5J7Z30 1 73
+                          python vtk2netcdf.py SimpleJ5J7Z30 1 73 --resolution 1 --fields Temperature,Velocity_Zonal
+                          python vtk2netcdf.py drakeJ6J8Z60 6 --grid native --layers 60
+
+                      In python:
+                          import xarray as xr
+                          ds = xr.open_dataset("SimpleJ5J7Z30_lonlat.nc")
+                          ds.Temperature.sel(layer=1).isel(time=0).plot()
+                          T = ds.Temperature.weighted(ds.cell_area).mean(("lat", "lon"))    # climate
+                          u = ds.Velocity_Zonal.weighted(ds.cell_area * ds.sea_fraction).mean(("lat", "lon"))   # drake
+</code>
+</pre>
+
+*Longitude-latitude grid: what is conserved.* The value of an output cell is the mean of the export's cells over it, weighted by the areas of overlap. These areas are exact: the sides of the export's cells are great circles, those of the output cells are meridians and parallels. Poles and date line need no special treatment by the user. Therefore
+
+- for each field, layer and time, the integral over the sphere (sum of `cell_area` × value) is that of the triangles of the export, to the single precision of the values (relative differences of about 10<sup>-9</sup>), at any resolution;
+- a constant field stays constant, and no value is outside the range of the export's values;
+- the mean over each output cell is that of the export's cells taken as constant over their area (first-order accuracy). An output grid finer than the triangles shows the triangles; it adds no information.
+
+Fields are averaged one by one on model layers, so integrals of products (for example `dz` × `Temperature`, or kinetic energy) are not conserved: compute them on the native grid. `Velocity_Zonal` and `Velocity_Meridional` are averaged as two scalars, not as a vector. Within about one cell of the poles, where the zonal direction turns through a large angle across a cell, they have little meaning (this is also true of the triangles of the export). `Level` is the finest level in the output cell.
+
+*Native grid.* The file holds the export's cell values unchanged, the centres of the cells (`lon`, `lat`), their vertices (`lon_bnds`, `lat_bnds`) and their areas. The dimension `cell` replaces `lat` and `lon`. The centre is the normalized mean of the vertices.
+
+*Land.* Incompressible runs mark land by `Penalization`, 0 in the sea and 1 on land with values between at the coast. The file holds `sea_fraction` = 1 − `Penalization` (per layer if the mask differs between layers). Cells whose sea fraction is below `--min-sea-fraction` (default 0.01) are missing. On the longitude-latitude grid the means are over the sea only (weights area × sea fraction), so weight sums by `cell_area` × `sea_fraction`: the integral over the sea is then that of the export, except for the sea in the missing cells (about 2·10<sup>-5</sup> of the total for drake J6J7; with a very small `--min-sea-fraction` the difference is again about 10<sup>-9</sup>). Fields without layers use the mask of the top layer. `--keep-land` ignores the mask. In compressible runs there is no land mask, and no value is missing over topography.
+
+*Variables.* The names are those of the export ([Section 3.1](#markdown-header-31-viewing-spherical-data-with-paraview)) without the layer number, with the dimensions (`time`, `layer`, `lat`, `lon`), and with units and, where the CF table has one, `standard_name`. Differences and additions:
+
+| variable | content |
+|---|---|
+| `layer` | model layer, 1 is the lowest |
+| `Pressure` (compressible) | pressure at the middle of the layer [Pa], `P/Ps` × `Ps`: the vertical position of the layers |
+| `Geopot_Height` (incompressible) | height of the middle of the layer [m], negative below mean sea level: the vertical position of the layers |
+| `P_over_Ps` | `P/Ps` of the export |
+| `dz` | as in the export: compressible, mass of the layer per unit area divided by `ref_density`; incompressible, thickness × porosity, which is the thickness where there is no land |
+| `Surface_Temperature` | layer 0 of the export (Simple physics) |
+| `sea_fraction` | sea fraction of the cell (incompressible) |
+| `cell_area` | area of the cell [m<sup>2</sup>], for the radius of the run |
+| `export` | number of the export |
+
+`time` is the time stored in the export, in days since `--start-date`, with years of 365 days (`calendar = "365_day"`; `xarray` needs the package `cftime` to decode it). The default date of time 0 is 0001-03-22 for compressible runs, the day used in the log of the climate test case, and 0001-01-01 for incompressible runs. For exports of earlier versions the time is taken from `run_saves.txt` (see `save_index.py`) or from `--step-days`.
+
+*Hexagon exports.* They do not hold the land mask, so land is not marked. In an adaptive run hexagons of different levels overlap: the longitude-latitude grid then needs `--level J` with a complete level, usually the coarsest. Use the triangle exports to keep the full resolution.
+
+*Size and time.* A drake J6J8 export with 60 layers (523 000 triangles, 590 MB) takes 30 s and 1.5 GB of memory for a 0.25° grid (702 MB) and 21 s and 0.9 GB for the native grid (496 MB) on a laptop. The exports are read one layer at a time, so memory does not grow with the number of exports. With `scipy` the files are not compressed and the whole output file is held in memory until it is written.
+
+*Installing netCDF4.* The script uses the python package `netCDF4` (compressed NetCDF-4) if it is there, otherwise `scipy` (NetCDF-3). On a personal computer, in a virtual environment:
+<pre>
+<code>
+    python3 -m venv ~/venvs/wavetrisk
+    . ~/venvs/wavetrisk/bin/activate
+    pip install numpy scipy vtk netCDF4 xarray matplotlib
+</code>
+</pre>
+On bbserv, a virtual environment that also sees the packages of `python-sci` (see `module help python-sci`), made once:
+<pre>
+<code>
+    module --force purge
+    module load spack/1.2 gcc/16.2.0 mvapich/4.1 python-sci
+    python -m venv ~/venvs/wavetrisk
+    echo /2/sw/spack-1.2/views/python-sci-gcc-16.2.0-mvapich-4.1/lib/python3.13/site-packages > ~/venvs/wavetrisk/lib/python3.13/site-packages/python-sci.pth
+    . ~/venvs/wavetrisk/bin/activate
+    pip install netCDF4 xarray
+</code>
+</pre>
+Afterwards load the same modules and activate the environment in each session or job script.
 
 </details>
 
@@ -630,7 +723,7 @@ Other scripts in `~/post/paraview`:
 
 </details>
 
-The scripts need python with `numpy`, `scipy`, `matplotlib`, `vtk` and `mpi4py` (on bbserv: `module load spack/1.2 gcc/16.2.0 mvapich/4.1 python-sci`; ParaView's `pvpython` also has them, but it changes a negative number argument such as `-90` to `--90`, so use `python` for `statistics.py` and `rms_velocity_vtp.py`); `save_index.py` needs only python itself. More information about the python codes, including input variables and output, is included in each script.  
+The scripts need python with `numpy`, `scipy`, `matplotlib`, `vtk` and `mpi4py` (on bbserv: `module load spack/1.2 gcc/16.2.0 mvapich/4.1 python-sci`; ParaView's `pvpython` also has them, but it changes a negative number argument such as `-90` to `--90`, so use `python` for `statistics.py` and `rms_velocity_vtp.py`); `save_index.py` needs only python itself, and `vtk2netcdf.py` needs `numpy`, `scipy` and `vtk`, with `netCDF4` recommended. More information about the python codes, including input variables and output, is included in each script.  
 
 The `matlab` script `post/matlab/plot_vertical_profile.m` plots the temperature profile averaged over the sphere from the `.csv` file written by `lonlat_to_3D.py` (set `csv_file` at its top). Scripts no longer maintained are kept in `post/archive`.
 
