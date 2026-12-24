@@ -163,9 +163,10 @@ contains
     
     real(dp)                    :: source(EDGE)
     
-    integer                        :: ip, id, idE, idN, idNE
-    real(dp), dimension(1:zlevels) :: C_temp 
-    logical                        :: penta 
+    integer  :: ip, id, idE, idN, idNE
+    real(dp) :: nu_divu
+
+    real(dp), parameter :: C_divu_penta = 0.05_dp ! diffusion number of div u near the pentagons with Laplace_divu = 1
     
     id = idx (i, j, offs, dims)
 
@@ -173,26 +174,27 @@ contains
     idNE = idx (i+1, j+1, offs, dims)
     idN  = idx (i,   j+1, offs, dims)
 
-    ! Decrease divu viscosity near pentagons to avoid spurious vorticity generation
-    penta  = .false.
-    if (Laplace_divu == 1) then
-       C_temp = C_visc(S_DIVU,1:zlevels)
-       do ip = 1, 12
-          if (geodesic (dom%node%elts(id+1), penta_node(ip)) < 1.5 * dx_avg(min_level)) then
-             penta = .true.
-             C_visc(S_DIVU,1:zlevels) = 0.05_dp
-             exit
-          end if
-       end do
-    end if
-    
     source = 0.0_dp
 
-    if (Laplace_divu /= 0) source = (-1)**(Laplace_divu-1) * nu_scale (S_DIVU, zlev) * grad_divu ()
+    if (Laplace_divu /= 0) then
+       nu_divu = nu_scale (S_DIVU, zlev)
+
+       ! Laplace_divu = 1: the diffusion number is C_divu_penta in place of C_visc(S_DIVU,zlev) at the nodes less than
+       ! 1.5 dx_avg(min_level) from a pentagon, to avoid spurious vorticity generation there (nu_scale is proportional
+       ! to the diffusion number)
+       if (Laplace_divu == 1 .and. C_visc(S_DIVU,zlev) > 0.0_dp) then
+          do ip = 1, 12
+             if (geodesic (dom%node%elts(id+1), penta_node(ip)) < 1.5 * dx_avg(min_level)) then
+                nu_divu = nu_divu * (C_divu_penta / C_visc(S_DIVU,zlev))
+                exit
+             end if
+          end do
+       end if
+
+       source = (-1)**(Laplace_divu-1) * nu_divu * grad_divu ()
+    end if
 
     if (Laplace_rotu /= 0) source = source - (-1)**(Laplace_rotu-1) * nu_scale (S_ROTU, zlev) * curl_rotu ()
-
-    if (penta) C_visc(S_DIVU,1:zlevels) = C_temp
     
   contains
     
