@@ -426,10 +426,11 @@ class Converter:
                                          cell_methods="time: point" + (" area: maximum" if horizontal == ("lat", "lon") else ""))
                 continue
             where = " where sea" if self.land and mean and n != "Topography" and horizontal == ("lat", "lon") else ""
-            aux = " ".join(x for x in (coordinates, None if two or n == self.position else self.table[self.position][0]) if x)
+            # The vertical position (self.position) is not named in "coordinates": CDO stops at an auxiliary coordinate that
+            # depends on time, layer and cell, or does not show it as a variable
             self.v[n] = out.variable(
                 name, "f4", dims2 if two else dims3, missing=self.land and n != "Topography", chunks=chunk2 if two else chunk3,
-                standard_name=standard, long_name=long_name, units=units, coordinates=aux or None, **common,
+                standard_name=standard, long_name=long_name, units=units, **common, **lonlat,
                 units_metadata="temperature: on_scale" if units == "K" else None,
                 cell_methods="time: point" + (f" area: mean{where}" if mean else ""))
 
