@@ -1208,11 +1208,15 @@ contains
     ! trend(S_MASS,k) = + div(mu u) of each layer
     call layer_mass_divergence
 
+    ! One divergence at a time over all the levels: the restriction at level l reads the fluxes of level l+1, which are
+    ! kept in one work field (level_divergence)
     do k = 1, zlevels
+       ! div(p_s,e u) in vel_vert(k)
        do l = level_end, level_start, -1
-          ! div(p_s,e u) in vel_vert(k)
           call level_divergence (k, l, 6, vel_vert(k), 914)
-          ! div(u) in trend(S_TEMP,k)
+       end do
+       ! div(u) in trend(S_TEMP,k)
+       do l = level_end, level_start, -1
           call level_divergence (k, l, 5, trend(S_TEMP,k), 916)
        end do
     end do
@@ -1242,7 +1246,9 @@ contains
 
   subroutine level_divergence (k, l, itype, div_out, tag)
     ! + div of the step1 flux of type itype (5: u, 6: p_s,e u, 7: mu_e u) of layer k at level l, into div_out (a restriction
-    ! of the finer level's where that level exists), with the exchanges that the next level down needs
+    ! of the finer level's where that level exists), with the exchanges that the next level down needs. The fluxes are in
+    ! horiz_flux(S_TEMP), and those of level l+1 are read here: call it for one itype from level_end down to level_start
+    ! before another itype uses the field
     implicit none
 
     integer,           intent(in)            :: k, l, itype, tag
