@@ -183,8 +183,6 @@ Consolidated common communication interfaces by reusing shared abstract interfac
 >[8.14 Save animation](#markdown-header-814-save-animation)  
 >[8.15 Save state](#markdown-header-815-save-state)  
 
-[9. VTK data analysis](#markdown-header-9-vtk-data-analysis)  
-
 <a id="markdown-header-1-compiling"></a>
 ## 1. Compiling
 The compile options and their default values are given at the start of the `Makefile`. Note that WAVETRISK requires the gnu compiler collection. WAVETRISK is generally Fortran 2008 compliant. WAVETRISK requires the lapack and netcdf libraries (and shtools/fftw for the spherical harmonics post-processing test case).
@@ -350,7 +348,7 @@ Note that patches that do not include significant cells (i.e. cells in the activ
 
 Even though non-significant patches are deleted, the adaptive grid always ensures that at least the 4 nearest neighbours of significant cells (i.e. cells outside the adjacent zone) are included in each direction. This allows the computation of operators that require at most 5 nearest neighbours. Any such neighbours that are not significant have the mask value `ZERO`. The inverse wavelet transform onto the adaptive grid ensures these `ZERO` cells have correct data (by interpolation). The trend is computed on the `ADJZONE` mask plus the nearest two neighbouring nodes edges and the support of the flux restriction (all labelled `TRSK`, [Section 7.10](#markdown-header-710-calculations-on-adapted-grid)), but only cells in the `ADJZONE` are used for grid adaptation.
 
-Data is written for post processing in VTK XML format, one file per export ([Section 3.1](#markdown-header-31-viewing-spherical-data-with-paraview)), by the routine `io_vtk_mod/write_and_export` at an interval defined by the test case. Only significant cells are saved (i.e. cells in the active zone plus adjacent zone). These files can be analyzed using the python routines described in [VTK data analysis](#markdown-header-9-vtk-data-analysis) and visualized using `paraview`.
+Data is written for post processing in VTK XML format, one file per export ([Section 3.1](#markdown-header-31-viewing-spherical-data-with-paraview)), by the routine `io_vtk_mod/write_and_export` at an interval defined by the test case. Only significant cells are saved (i.e. cells in the active zone plus adjacent zone). These files can be analyzed using the python routines described in [Section 3.2](#markdown-header-32-data-analysis-of-vtk-files-using-python-scripts) and visualized using `paraview`.
 
 <a id="markdown-header-23-running-a-test-case"></a>
 ### 2.3 Running a test case
@@ -411,7 +409,13 @@ In python, `post/paraview/wt_vtk.py` reads an export and returns any layer as a 
 See [Section 8](#markdown-header-8-paraview-visualization) for tips for visualizing data and making movies using [paraview.org](https://paraview.org).
 <a id="markdown-header-32-data-analysis-of-vtk-files-using-python-scripts"></a>
 ### 3.2 Data analysis of vtk files using python scripts
-In addition to visualization of the spherical data, vtk files are used for data analysis, either using the built-in paraview filters, or by using python code. Some python codes are included in `~/post/paraview`:  
+In addition to visualization of the spherical data, vtk files are used for data analysis, either using the built-in paraview filters, or by using python code. Some python codes are included in `~/post/paraview`, described below.
+
+**Which files each script reads.** `xyz2lonlat.py`, `native_zonal_statistics.py`, `average_vti_vtp_vtk_data.py`, `diff_vti_vtp_vtk_data.py` and `integrate_ex.py` read the exports themselves (`run_tttt_tri.vtp`, [Section 3.1](#markdown-header-31-viewing-spherical-data-with-paraview)) through `wt_vtk.py`, one layer at a time and with the plain field names. `xyz2lonlat_layers.py`, `lonlat_to_3D.py` and `lonlat_to_pressure_level.py` also start from the exports, which they convert with `xyz2lonlat.py`; `count_triangles.py` reads only the file headers. The other scripts read the longitude-latitude files `run_tri_lonlat_zzz_tttt.vtp` written by `xyz2lonlat.py`, or the `.vti` images made from them. The arrays of these files have the plain field names (`Penalization` is that layer's mask), as in earlier versions, so ParaView state files and scripts written for them still work.
+
+The scripts that read the exports also read the per-layer archives of earlier versions. In those archives `Penalization` is layer 1's mask in every layer. With longitude-latitude files made from them, `--penalization-max` in `statistics.py` and `rms_velocity_vtp.py` therefore leaves out land correctly at depth only in flat-bottom runs.
+
+The basic scripts read and convert the exports:
 <pre>
 <code>
     wt_vtk.py       : Reads an export (run_tttt_tri.vtp, or the per-layer archives of earlier versions): layers with
@@ -1547,9 +1551,3 @@ To load a saved state:
     File -> Load State...
 </code>
 </pre>
-
-<a id="markdown-header-9-vtk-data-analysis"></a>
-## 9. VTK data analysis
-An extensive set of python codes are provided in `~/post/paraview` for performing various conversions (e.g., from `vtk` to `vti` or `vtp` format), for constructing a 3D data set from the layer data and performing statistical analysis using the `vtk` data files. For example, `xyz2lonlat.py` computes the longitude-latitude projection from the spherical data, while `xyz2lonlat_layers.py` is a parallel version to do the conversion for all layers. The scripts are listed in [Section 3.2](#markdown-header-32-data-analysis-of-vtk-files-using-python-scripts).
-
-The scripts that read the exports themselves (`run_tttt_tri.vtp`, [Section 3.1](#markdown-header-31-viewing-spherical-data-with-paraview)) do so through `wt_vtk.py`, one layer at a time and with the plain field names: `xyz2lonlat.py`, `xyz2lonlat_layers.py`, `native_zonal_statistics.py`, `average_vti_vtp_vtk_data.py`, `diff_vti_vtp_vtk_data.py` and `count_triangles.py` (which reads only the file header). They also read the per-layer archives of earlier versions. The other scripts read the longitude-latitude files `run_tri_lonlat_zzz_tttt.vtp` written by `xyz2lonlat.py`, or the `.vti` images made from them, whose arrays have the plain field names layer by layer (`Penalization` is that layer's mask), so ParaView state files and scripts written for them are unchanged. In the per-layer archives of earlier versions `Penalization` is layer 1's mask in every layer, so with longitude-latitude files made from them `--penalization-max` in `statistics.py` and `rms_velocity_vtp.py` leaves out land correctly at depth only in flat-bottom runs. A tool that needs one legacy file per layer gets it from `wt_vtk_expand.py`.
