@@ -2,7 +2,7 @@ module test_case_mod
   ! Module file for climate test case
   
   use kind_mod,   only : dp
-  use shared_mod, only : BDRY_THICKNESS, CP_EVERY, DEG, DOMAIN_LEVEL, EDGE, HOUR, N_BDRY, N_GLO_DOMAIN, N_VARIABLE, &
+  use shared_mod, only : BDRY_THICKNESS, Coord, CP_EVERY, DEG, DOMAIN_LEVEL, EDGE, HOUR, N_BDRY, N_GLO_DOMAIN, N_VARIABLE, &
        DAY, KM, METRE, NONE, PATCH_LEVEL, SECOND, RT, DG, UP, LORT, UPLT, TRIAG, &
        Laplace_divu, Laplace_rotu, Laplace_sclr, &
        S_DIVU, S_ROTU, S_MASS, S_TEMP, S_VELO, &
@@ -19,7 +19,7 @@ module test_case_mod
   use comm_mpi_mod,            only : get_timing, update_bdry
   use domain_mod,              only : Domain, Float_Field, grid, sol, sol_mean, sso_param, topography, id_edge, idx
   use domain_ops_mod,          only : apply, apply_bdry, apply_onescale_to_patch
-  use geom_mod,                only : cart2sph, geodesic
+  use geom_mod,                only : cart2sph, inner
   use NCAR_topo_mod,           only : assign_NCAR_topo
   use physics_Held_Suarez_mod, only : cal_theta_eq, delta_T, delta_theta, k_a, k_f, k_s, sigma_b, sigma_t, T_mean, T_tropo
   use sso_mod,                 only : blocking_drag, cal_sso_param, wave_drag
@@ -46,6 +46,9 @@ module test_case_mod
   ! Floor of the layer velocity norms in the dynamic thresholds (set_thresholds_case; 0 switches it off). From rest the
   ! norms start at zero, and tol times them would refine nearly the whole grid in the first steps
   real(dp) :: u_floor
+
+  ! Limit of near_pentagon (the nodes with lower div u viscosity when Laplace_divu = 1): set in initialize_dt_viscosity_case
+  real(dp) :: penta_cos
 
   ! CAM-SE values for 120 km resolution (approximately J6)
   integer,  parameter :: level_CAM = 6
@@ -163,7 +166,7 @@ contains
     
     real(dp)                    :: source(EDGE)
     
-    integer  :: ip, id, idE, idN, idNE
+    integer  :: id, idE, idN, idNE
     real(dp) :: nu_divu
 
     real(dp), parameter :: C_divu_penta = 0.05_dp ! diffusion number of div u near the pentagons with Laplace_divu = 1
@@ -183,12 +186,7 @@ contains
        ! 1.5 dx_avg(min_level) from a pentagon, to avoid spurious vorticity generation there (nu_scale is proportional
        ! to the diffusion number)
        if (Laplace_divu == 1 .and. C_visc(S_DIVU,zlev) > 0.0_dp) then
-          do ip = 1, 12
-             if (geodesic (dom%node%elts(id+1), penta_node(ip)) < 1.5 * dx_avg(min_level)) then
-                nu_divu = nu_divu * (C_divu_penta / C_visc(S_DIVU,zlev))
-                exit
-             end if
-          end do
+          if (near_pentagon (dom%node%elts(id+1))) nu_divu = nu_divu * (C_divu_penta / C_visc(S_DIVU,zlev))
        end if
 
        source = (-1)**(Laplace_divu-1) * nu_divu * grad_divu ()
@@ -224,6 +222,27 @@ contains
   end function physics_velo_source_case
 
   
+  function near_pentagon (p) result(val)
+    ! True if the point p of the sphere is less than 1.5 dx_avg(min_level) along a great circle from one of the twelve
+    ! pentagons q: the cosine of the angle between them, p . q / radius^2, is above that of the limit (penta_cos, set in
+    ! initialize_dt_viscosity_case)
+    implicit none
+
+    type(Coord), intent(in) :: p
+    logical                 :: val
+
+    integer :: ip
+
+    val = .false.
+    do ip = 1, 12
+       if (inner (p, penta_node(ip)) > penta_cos) then
+          val = .true.
+          return
+       end if
+    end do
+  end function near_pentagon
+
+
   subroutine init_sol (dom, i, j, zlev, offs, dims)
     implicit none
 
@@ -738,6 +757,9 @@ contains
     C_visc(S_MASS:S_TEMP,:) = 0.05_dp ! scalars mu and Theta together: a uniform theta stays uniform
     C_visc(S_DIVU,:)        = 0.25_dp
     C_visc(S_ROTU,:)        = 0.60_dp
+
+    ! Limit of near_pentagon: radius^2 times the cosine of the angle of 1.5 dx_avg(min_level) on the sphere
+    penta_cos = radius**2 * cos (1.5_dp * dx_avg(min_level) / radius)
   end subroutine initialize_dt_viscosity_case
   
 
