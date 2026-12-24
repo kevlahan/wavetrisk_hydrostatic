@@ -38,6 +38,7 @@ module main_mod
   use NCAR_topo_mod,      only : load_topo
   use refine_patch_mod,   only : add_second_level, comm_root_areas
   use remap_mod,          only : remap_vertical_coordinates
+  use save_index_mod,     only : index_checkpoint
   use utils_mod,          only : hex_len, hex_pedlen, interp, nu_scale, porous_density, tri_perim
   use vert_diffusion_mod, only : vertical_diffusion
   use wavelet_mod,        only : forward_scalar_transform, forward_wavelet_transform, init_wavelets, inverse_scalar_transform, &
@@ -160,6 +161,7 @@ contains
        cp_idx = resume
        call read_checkpoint_directory (cp_idx)
        call restart
+       if (trim (test_case) /= "spherical_harmonics") call index_checkpoint (cp_idx) ! an earlier run may have no index
     else
        call init_basic
        call init_structures

@@ -22,6 +22,7 @@ module checkpoint_mod
   use patch_mod,        only : PATCH_SIZE
   use refine_patch_mod, only : check_child_required, check_pole_rings, pole_ring_exists, pole_ring_required, pole_rings_on, &
        supp_refresh, post_refine, refine_patch1, refine_patch2
+  use save_index_mod,   only : index_checkpoint
   use wavelet_mod,      only : Restrict_scalar
 
   implicit none 
@@ -363,6 +364,7 @@ contains
     keep_stage = .false.
     if (present(prepare_load)) keep_stage = prepare_load
     call publish_checkpoint(filename, stage, payload(1:payload_len), rank_disp, keep_stage)
+    call index_checkpoint(id)
     loaded_version = CP_VERSION
     if (keep_stage) then
        if (allocated(prepared_file)) then ! a file prepared for another load: not read now

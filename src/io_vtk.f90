@@ -22,6 +22,7 @@ module io_vtk_mod
   use diagnostics_mod,    only : cal_div, cal_surf_press, cal_vort, integrate_pressure_up, post_vort
   use integrate_mod,      only : active_level, pre_levelout, post_levelout, save_tri
   use ops_mod,            only : step1
+  use save_index_mod,     only : index_export
   use multi_level_mod,    only : cpt_or_restr_flux, PLUS_DIV
   use utils_mod,          only : interp_UVW_latlon, hex2tri2, interp, phi_node, porous_density, z_i, zero_float
 
@@ -79,6 +80,7 @@ module io_vtk_mod
   integer,           allocatable :: layers(:)                                    ! layers exported
   logical                        :: penal_layers                                 ! penalization varies with the layer
   character(len=3)               :: vtk_type                                     ! "tri" or "hex"
+  character(len=:),  allocatable :: vtk_file                                     ! name of the file
 
   interface
      integer(c_int) function compress2 (dest, dest_len, source, source_len, level) bind(C, name='compress2')
@@ -408,12 +410,11 @@ contains
 
     write (isv, '(i4.4)') int(iwrite, kind=4)
     if (type == "tri") then
-       open (unit=VTK_UNIT, file=trim(run_id)//"_"//isv//"_tri.vtp", form="unformatted", access="stream", &
-            status="replace")
+       vtk_file = trim(run_id)//"_"//isv//"_tri.vtp"
     else
-       open (unit=VTK_UNIT, file=trim(run_id)//"_"//isv//"_hex.vtu", form="unformatted", access="stream", &
-            status="replace")
+       vtk_file = trim(run_id)//"_"//isv//"_hex.vtu"
     end if
+    open (unit=VTK_UNIT, file=vtk_file, form="unformatted", access="stream", status="replace")
     write (VTK_UNIT) vtk_header (type)
     data_size = 0
   contains
@@ -583,6 +584,7 @@ contains
     write (VTK_UNIT) lf//'  </AppendedData>'//lf//'</VTKFile>'//lf
     write (VTK_UNIT, pos=1) vtk_header (vtk_type)
     close (VTK_UNIT)
+    call index_export (vtk_file)
     deallocate (arr_name, arr_type, arr_ncomp, arr_in, arr_offset)
   end subroutine vtk_close
 

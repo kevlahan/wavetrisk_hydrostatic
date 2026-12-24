@@ -310,6 +310,7 @@ SRC = kind.f90 \
       lin_solve.f90 \
       barotropic_2d.f90 \
       time_integr.f90 \
+      save_index.f90 \
       checkpoint.f90 \
       NCAR_topo.f90 \
       vert_diffusion.f90 \
