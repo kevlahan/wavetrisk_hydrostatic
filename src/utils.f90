@@ -944,41 +944,61 @@ contains
 
   
   subroutine smoothing_rbf (dx, npts, nsmth, data)
-    ! Smooths data(lon,lat) over neighbouring region using radial basis functions
+    ! Smooths data(lon,lat) nsmth times: each value becomes the average of the (2 npts + 1)^2 values around it, weighted
+    ! by radial_basis_fun (dx, npts, r) with r the great-circle distance to each of them.
+    ! data is given at the cell centres of a global longitude-latitude grid of nx by ny cells (the convention of wrapij,
+    ! which finds the neighbours beyond a pole): latitude -90 + (j-1/2) 180/ny degrees, nx even.
+    ! The neighbourhood is in grid indices, so near a pole it covers a shorter distance in longitude than in latitude
     implicit none
     integer,  intent(in)    :: npts, nsmth
     real(dp), intent(in)    :: dx
     real(dp), intent(inout) :: data(:,:)
 
     integer                               :: i, ismth, i0, ii, iw, j, j0, jj, jw, nx, ny
-    real(dp)                              :: r, M_topo, sw_topo, topo_sum, wgt
+    real(dp)                              :: dlat, dlon, hav, lat, lat0, r, M_topo, sw_topo, topo_sum
+    real(dp)                              :: wgt(-npts:npts,-npts:npts)
     real(dp), allocatable, dimension(:,:) :: data_old
 
     nx = size(data,1); ny = size(data,2)
     allocate (data_old(nx,ny))
 
+    dlat =     MATH_PI / dble (ny)
+    dlon = 2 * MATH_PI / dble (nx)
+
     data_old = data
 
     do ismth = 1, nsmth
-       do i = 1, nx
-          do j = 1, ny
+       do j = 1, ny
+          ! Weights of the neighbours of a point of row j (the same for every longitude): great-circle distance between
+          ! the cell centres by the haversine formula
+          lat = (dble (j) - 0.5_dp) * dlat - MATH_PI/2
+          do ii = -npts, npts
+             do jj = -npts, npts
+                iw = 1 + ii
+                jw = j + jj
+                call wrapij (iw, jw, nx, ny, i0, j0)
+
+                lat0 = (dble (j0) - 0.5_dp) * dlat - MATH_PI/2
+                hav  = sin (0.5_dp * (lat0 - lat))**2 + cos (lat) * cos (lat0) * sin (0.5_dp * dble (i0 - 1) * dlon)**2
+                r    = 2 * radius * asin (min (1.0_dp, sqrt (hav)))
+
+                wgt(ii,jj) = radial_basis_fun (dx, npts, r)
+             end do
+          end do
+
+          do i = 1, nx
              sw_topo  = 0.0_dp
              topo_sum = 0.0_dp
              do ii = -npts, npts
                 do jj = -npts, npts
-
-                   r = sqrt (dble(ii**2 + jj**2)) * MATH_PI * radius / dble (ny)
-
-                   wgt = radial_basis_fun (dx, npts, r)
-
                    iw = i + ii
                    jw = j + jj
                    call wrapij (iw, jw, nx, ny, i0, j0)
 
                    M_topo = data_old(i0, j0)
 
-                   topo_sum = topo_sum + wgt * M_topo
-                   sw_topo  = sw_topo  + wgt
+                   topo_sum = topo_sum + wgt(ii,jj) * M_topo
+                   sw_topo  = sw_topo  + wgt(ii,jj)
                 end do
              end do
              data(i,j) = topo_sum / sw_topo
