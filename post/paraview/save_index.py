@@ -56,7 +56,8 @@ def checkpoint_clock(path):
     """(step, time [day], number of the export saved with it) of a checkpoint; ValueError if it cannot be read"""
     proc = None
     if path.suffix == ".zst":
-        proc = subprocess.Popen(["zstd", "-dcq", "--", str(path)], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        with open(path, "rb") as archive:   # as standard input: zstd refuses a symbolic link
+            proc = subprocess.Popen(["zstd", "-dcq"], stdin=archive, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         f = proc.stdout
     else:
         f = open(path, "rb")
@@ -70,7 +71,7 @@ def checkpoint_clock(path):
         step, seconds, _, iwrite = struct.unpack("<idqi", f.read(24))
         return step, seconds / DAY, iwrite
     except struct.error:
-        raise ValueError("incomplete file") from None
+        raise ValueError("incomplete or damaged file") from None
     finally:
         f.close()
         if proc:
