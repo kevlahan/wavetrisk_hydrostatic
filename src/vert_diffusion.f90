@@ -297,14 +297,14 @@ contains
        if (mode_split) then
           eta = sol(S_MASS,zlevels+1)%data(d)%elts(id) / phi_node (d, id, zlevels) ! the stored value is phi eta
        else
-          eta = free_surface (dom, i, j, z_null, offs, dims, sol)
+          eta = free_surface (dom, i, j, z_null, offs, dims, sol(:,1:))
        end if
        z = topography%data(d)%elts(id)
 
        Kt(0)%data(d)%elts(id) = Kt_analytic (z, eta)
        Kv(0)%data(d)%elts(id) = Kv_analytic (z, eta)
        do l = 1, zlevels
-          z = z + dz_i (dom, i, j, l, offs, dims, sol)
+          z = z + dz_i (dom, i, j, l, offs, dims, sol(:,1:))
           Kt(l)%data(d)%elts(id) = Kt_analytic (z, eta)
           Kv(l)%data(d)%elts(id) = Kv_analytic (z, eta)
        end do
@@ -322,7 +322,7 @@ contains
       integer  :: k, l
 
       do k = 1, zlevels
-         dz(k) = dz_i (dom, i, j, k, offs, dims, sol)
+         dz(k) = dz_i (dom, i, j, k, offs, dims, sol(:,1:))
       end do
 
       do l = 1, zlevels-1
@@ -379,7 +379,7 @@ contains
     d = dom%id + 1
 
     do k = 1, zlevels
-       dz(k) = dz_i (dom, i, j, k, offs, dims, sol)
+       dz(k) = dz_i (dom, i, j, k, offs, dims, sol(:,1:))
     end do
     Nsq = N_sq (dom, i, j, offs, dims, dz)
     e(0) = e_0
@@ -444,7 +444,7 @@ contains
        n2 = max (id, idf(e))
        if (shear_cache(d)%ends(1,eid) /= n1 .or. shear_cache(d)%ends(2,eid) /= n2) then
           do k = 1, zlevels
-             dze(k) = interp (dz(k), dz_i (dom, ifar(e), jfar(e), k, offs, dims, sol))
+             dze(k) = interp (dz(k), dz_i (dom, ifar(e), jfar(e), k, offs, dims, sol(:,1:)))
              u(k)   = sol(S_VELO,k)%data(d)%elts(eid)
           end do
           do l = 1, zlevels-1
@@ -492,13 +492,13 @@ contains
     if (mode_split) then
        eta = sol(S_MASS,zlevels+1)%data(d)%elts(id) / phi_node (d, id, zlevels) ! the stored value is phi eta
     else
-       eta = free_surface (dom, i, j, z_null, offs, dims, sol)
+       eta = free_surface (dom, i, j, z_null, offs, dims, sol(:,1:))
     end if
 
     ! Layer thicknesses and interface positions
     z(0) = topography%data(d)%elts(id)
     do k = 1, zlevels
-       dz(k) = dz_i (dom, i, j, k, offs, dims, sol)
+       dz(k) = dz_i (dom, i, j, k, offs, dims, sol(:,1:))
        z(k) = z(k-1) + dz(k)
     end do
 
@@ -618,7 +618,7 @@ contains
 
     ! Layer thicknesses
     do k = 1, zlevels
-       dz(:,k) = dz_e (dom, i, j, k, offs, dims, sol)
+       dz(:,k) = dz_e (dom, i, j, k, offs, dims, sol(:,1:))
     end do
 
     do l = 1, zlevels-1
@@ -907,7 +907,7 @@ contains
 
     dmass(id_i) = 0.0_dp
 
-    dz_k = dz_i (dom, i, j, zlev, offs, dims, sol)
+    dz_k = dz_i (dom, i, j, zlev, offs, dims, sol(:,1:))
 
     if (zlev > 1 .and. zlev < zlevels) then
        dtemp(id_i) = scalar_flux(1) - scalar_flux(-1)
@@ -940,7 +940,7 @@ contains
       temp_l = sol_mean(S_TEMP,zlev+l)%data(d)%elts(id_i) + sol(S_TEMP,zlev+l)%data(d)%elts(id_i)
       b_l = temp_l / mass_l
 
-      dz_l = interp (dz_k,  dz_i(dom, i, j, zlev+l, offs, dims, sol)) ! thickness of layer centred on interface
+      dz_l = interp (dz_k,  dz_i(dom, i, j, zlev+l, offs, dims, sol(:,1:))) ! thickness of layer centred on interface
 
       val = l * visc * (b_l - b_0) / dz_l
     end function scalar_flux
@@ -963,7 +963,7 @@ contains
     d = dom%id + 1
     id = idx (i, j, offs, dims)
 
-    dz_k = dz_e (dom, i, j, zlev, offs, dims, sol)
+    dz_k = dz_e (dom, i, j, zlev, offs, dims, sol(:,1:))
 
     if (zlev > 1 .and. zlev < zlevels) then
        dvelo(id_edge(id)) = (velo_flux(1) - velo_flux(-1)) / dz_k
@@ -985,7 +985,7 @@ contains
       real(dp) :: dzl(3), visc(3)
 
       visc = Kv(zlev+min(0,l))%data(d)%elts(id+1)
-      dzl = 0.5 * (dz_k + dz_e (dom, i, j, zlev+l, offs, dims, sol)) ! thickness of layer centred on interface
+      dzl = 0.5 * (dz_k + dz_e (dom, i, j, zlev+l, offs, dims, sol(:,1:))) ! thickness of layer centred on interface
 
       val= l * visc * (sol(S_VELO,zlev+l)%data(d)%elts(id_edge(id)) - velo(id_edge(id))) / dzl
     end function velo_flux
