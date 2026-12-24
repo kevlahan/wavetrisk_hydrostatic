@@ -202,6 +202,16 @@ Qualification driver (`climate` with the same configuration calls, fixed 40-step
 
 Not verified: long runs other than the 30-day `climate` run, other test cases and physics packages, other compilers, MPI libraries and machines, and builds with contraction enabled. A macOS release build (gfortran with LTO) compiles and links but was not run.
 
+### Split steps
+
+The method of split steps (manual, Section 7.13) was checked with a test harness, a patch on top of the source that is not part of the repository:
+
+- Test A counted the mask classes behind the rule for which columns a split step computes.
+- Test B applied a synthetic split step (add a constant, or scale by 1 + ε). It was kept to round-off at every node with mask above `ZERO`. At `ZERO` nodes (outside the grid) the values can differ from the exact ones by up to a quarter of the change; no computation reads them.
+- Test C measured how much `WT_after_step` changes computed values. After a split step the change is at round-off. After a Runge-Kutta stage or the free-surface update it is at round-off for velocity, and μ and Θ change only at transitions. Where all the edges of a coarse node are restricted, μ and Θ are at round-off, at the 12 pentagons as elsewhere.
+
+For the free-surface update the increment form was also tried: it drifted mass by about 3×10<sup>-8</sup> over 300 drake steps, so it is not used.
+
 ## For developers
 
 - Test changes with fewer tasks than Domains (several Domains per rank) through at least one checkpoint restart. A restart redistributes Domains between ranks, and state kept between time steps must follow the new number of Domains. Runs with one Domain per rank, such as `climate` J5–J7 at 160 tasks, never exercise this.
