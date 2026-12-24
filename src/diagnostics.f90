@@ -625,7 +625,8 @@ contains
 
   
   function density_i (dom, i, j, zlev, offs, dims, q) result(val)
-    ! Density at nodes
+    ! Density at nodes, from the state q
+    ! q(:,:) is re-based to 1: where the actual argument starts at zmin < 1 (sol with soil levels) pass sol(:,1:)
 
     implicit none
 
@@ -646,8 +647,7 @@ contains
        rho_dz_theta = sol_mean(S_TEMP,zlev)%data(d)%elts(id) + q(S_TEMP,zlev)%data(d)%elts(id)
        rho_dz       = sol_mean(S_MASS,zlev)%data(d)%elts(id) + q(S_MASS,zlev)%data(d)%elts(id)
 
-       ! sol(:,1:): q(:,:) is re-based to 1, and sol starts at zmin (< 1 with soil levels)
-       p    = pressure_i (dom, i, j, zlev, offs, dims, sol(:,1:))
+       p    = pressure_i (dom, i, j, zlev, offs, dims, q)
 
        temp = (rho_dz_theta / rho_dz) * (p/p_0)**kappa ! temperature
 
