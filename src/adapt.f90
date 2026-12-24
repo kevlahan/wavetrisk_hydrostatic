@@ -6,7 +6,7 @@ module adapt_mod
        scalars, S_VELO, z_null
   
   use arch_mod,         only : rank
-  use comm_mpi_mod,     only : update_bdry
+  use comm_mpi_mod,     only : comm_masks_mpi, update_bdry
   use domain_ops_mod,   only : apply_interscale_d, apply_onescale_d, apply_to_penta_d
   use init_mod,         only : noarg_sub, set_thresholds, update
   use dyn_arrays,       only : Int_Array
@@ -89,8 +89,14 @@ contains
     ! Mask for restriction at same scale
     call mask_restrict_same_scale
 
-    ! Determine whether any new patches are required
-    if (refine ()) call post_refine
+    ! Determine whether any new patches are required. A patch that refine creates is connected to its neighbours only by
+    ! post_refine, so in the same pass the box rule for its children cannot see the marks in its halo: once the masks
+    ! are exchanged over the new connections, refine again until no patch is added. Further passes add patches only
+    ! where active nodes reach the edge of the stored grid (e.g. a threshold of 0 on a partly filled level)
+    do while (refine ())
+       call post_refine
+       call comm_masks_mpi (NONE)
+    end do
 
     ! Adjacent zone at finer scale
     call mask_adj_finer_scale
