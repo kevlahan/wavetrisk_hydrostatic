@@ -92,13 +92,13 @@ module domain_mod
      type(Float_Array) :: geopot      ! geopotential
      type(Float_Array) :: u_zonal     ! zonal velocity
      type(Float_Array) :: v_merid     ! meridional velocity
-     type(Float_Array) :: press_lower ! mass in adjacent vertical cell
-     type(Float_Array) :: geopot_lower! geopotential in adjacent vertical cell
+     type(Float_Array) :: press_lower ! pressure at the lower interface of the next layer to integrate (integrate_pressure_up)
+     type(Float_Array) :: geopot_lower! geopotential at the lower interface of the layer last integrated
      type(Float_Array) :: vort        ! vorticity on triangles
      type(Float_Array) :: ke          ! kinetic energy
      type(Float_Array) :: bernoulli   ! Bernoulli function
      type(Float_Array) :: divu        ! divergence of velocity
-     type(Float_Array) :: qe          !
+     type(Float_Array) :: qe          ! potential vorticity at edges
   end type Domain
 
   type Float_Field
@@ -337,6 +337,7 @@ contains
     ! Atmosphere/ocean layers
     do k = 1, zlevels
        ! Set reasonable default values for new boundary patches to avoid NaN if variable undefined in boundary
+       ! (placeholders: the mass-weighted temperature gets the same default as the mass)
        if (compressible) then
           def_val = a_vert_mass(k) + b_vert_mass(k) * p_0 / grav_accel
        else
@@ -358,7 +359,7 @@ contains
        call extend (sol_mean(S_VELO,k)%data(d), EDGE * num, 0.0_dp)
     end do
 
-    ! Free surface
+    ! Free surface (k = zlevels+1 after the loop over the layers)
     if (mode_split) then
        do v = scalars(1), scalars(2)
           if (split_mean_perturbation) then 
@@ -581,7 +582,7 @@ contains
   
   pure function idx_hex_UPLT (i, j, offs, dims) result(hex_idx)
     ! Return the indices of the six child hexagons overlapping
-    ! the LORT parent triangle.
+    ! the UPLT parent triangle.
     implicit none
 
     integer, intent(in) :: i, j
