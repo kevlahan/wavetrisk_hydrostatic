@@ -44,8 +44,8 @@ contains
 
   
   function integrate_hex (fun, zlev, level) result(val)
-    ! Integrate over adaptive hexagons, where the hex_fun is defined by the routine fun.
-    ! If optional variable coarse_only = .true. the integration is carried out over level_start only.
+    ! Integrate over the hexagons of a single level, where the integrand hex_fun is defined by the routine fun:
+    ! over level if it is present, otherwise over the coarsest level level_start.
     implicit none
     integer, intent(in)           :: zlev
     integer, intent(in), optional :: level

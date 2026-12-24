@@ -526,7 +526,8 @@ contains
   
   
   subroutine post_vort (dom, p, c, offs, dims, zlev)
-    ! Correct values for vorticity and qe at pentagon points
+    ! Vorticity of the merged triangle at pentagon corner c of patch p: the circulation of its three outer edges over its
+    ! area, written to both of its stored halves
     
     implicit none
     
@@ -1086,7 +1087,8 @@ contains
   end function one_layer_ke
 
   function pot_energy (dom, i, j, zlev, offs, dims) result(val)
-
+    ! Square of the mass per unit area of layer zlev. The potential energy of a single layer is the integral of
+    ! g / (2 ref_density) times this value
     implicit none
 
     type(Domain), intent(inout) :: dom
@@ -1106,7 +1108,8 @@ contains
 
 
   function pot_enstrophy (dom, i, j, zlev, offs, dims) result(val)
-    ! Computes potential enstrophy in two layer mode split case
+    ! Computes potential enstrophy ((vorticity + f) / h)^2 / 2 in two layer mode split case (zlev = 3: both layers).
+    ! Reads the relative vorticity at the nodes from dom%ke, where the caller puts it
     implicit none
 
     type(Domain), intent(inout) :: dom
@@ -1256,7 +1259,8 @@ contains
 
 
   function total_ke (itype) result(val)
-    ! Computes total kinetic energy
+    ! Sum over the layers of the integral of u^2/2 over the sphere, on the coarsest level [m^4/s^2]. The layers are not
+    ! weighted by their masses. itype is not used
 
     implicit none
 
