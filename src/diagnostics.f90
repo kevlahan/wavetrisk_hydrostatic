@@ -272,8 +272,10 @@ contains
   end subroutine cal_div
 
   subroutine cal_geopot (dom, i, j, zlev, offs, dims)
-    ! Compute geopotential in compressible case
-    ! Assumes that temperature has already been calculated and stored in exner_fun
+    ! Geopotential height [m] of the pressure level pressure_save(1) in the compressible case, stored in geopot_lower:
+    ! the surface height plus the hypsometric thickness R_d T / g * log (p_lower / p_upper) of each layer below the level.
+    ! Assumes that the temperature of each layer has already been calculated and stored in exner_fun (cal_temp), and
+    ! that pressure_save(1) lies between the surface pressure and the pressure at the top of the model
 
     implicit none
 
@@ -302,7 +304,7 @@ contains
             R_d/grav_accel * exner_fun(k)%data(d)%elts(id) * (log(pressure_lower)-log(pressure_upper))
 
        k = k+1
-       rho_dz = sol_mean(S_MASS,k+1)%data(d)%elts(id) + sol(S_MASS,k+1)%data(d)%elts(id)
+       rho_dz = sol_mean(S_MASS,k)%data(d)%elts(id) + sol(S_MASS,k)%data(d)%elts(id)
 
        pressure_lower = pressure_upper
        pressure_upper = pressure_lower - grav_accel * rho_dz
