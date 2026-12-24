@@ -5,6 +5,12 @@ module physics_Held_Suarez_mod
   !
   !    Bulletin of the American Meteorological Society 75 (10), 1825-1830
   !
+  !    Newtonian relaxation of the temperature to T_eq = max (T_tropo, (T_mean - delta_T sin^2(lat)
+  !    - delta_theta log (p/p_0) cos^2(lat)) (p/p_0)^kappa) at the rate k_T = k_a + (k_s - k_a) s cos^4(lat), and Rayleigh
+  !    friction at the rate k_v = k_f s, where s = max (0, (sigma - sigma_b) / (1 - sigma_b)).
+  !    Here sigma = (p - p_top) / (p_s - p_top), the model's own normalized pressure (the paper has sigma = p / p_s: the
+  !    two agree for p_top = 0), and the edges RT, DG, UP of a node take the friction rate of that node.
+  !
   ! !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
 
   use kind_mod, only : dp
@@ -34,8 +40,8 @@ module physics_Held_Suarez_mod
   real(dp) :: k_a            = 1.0_dp/40.0_dp / DAY                 ! cooling at free surface of atmosphere
   real(dp) :: k_f            = 1.0_dp         / DAY                 ! Rayleigh friction
   real(dp) :: k_s            = 0.25_dp        / DAY                 ! cooling at surface
-  real(dp) :: delta_T        = 60.0_dp        * KELVIN/METRE        ! meridional temperature gradient
-  real(dp) :: delta_theta    = 10.0_dp        * KELVIN/METRE        ! vertical temperature gradient
+  real(dp) :: delta_T        = 60.0_dp        * KELVIN              ! equator to pole temperature difference
+  real(dp) :: delta_theta    = 10.0_dp        * KELVIN              ! vertical potential temperature difference
   real(dp) :: sigma_b        = 0.7_dp                               ! normalized tropopause pressure height
   real(dp) :: gamma_T        = 5e-3_dp        * KELVIN/METRE        ! temperature lapse rate
   real(dp) :: delta_T2       = 4.8e5_dp       * KELVIN              ! empirical temperature difference
