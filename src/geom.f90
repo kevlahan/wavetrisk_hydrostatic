@@ -437,23 +437,23 @@ contains
 
   
   subroutine wrap_lonlat (lat, lon)
-    ! Wraps longitude and latitude onto [-pi,pi] and [-pi/2,pi/2]
+    ! Wraps longitude and latitude onto [-pi,pi] and [-pi/2,pi/2]: the same point of the sphere, for any input angles
     implicit none
     real(dp), intent(inout) :: lat, lon
 
+    ! Latitude as an angle in [-pi, pi] along its meridian circle
+    if (abs (lat) > MATH_PI) lat = modulo (lat + MATH_PI, 2*MATH_PI) - MATH_PI
+
+    ! Beyond a pole the point is on the opposite meridian
     if (lat > MATH_PI/2) then
-       lat =  MATH_PI/2 - mod (lat, MATH_PI/2)
+       lat =  MATH_PI - lat
        lon = lon + MATH_PI
     elseif (lat < -MATH_PI/2) then 
-       lat = -MATH_PI/2 - mod (lat, MATH_PI/2)
+       lat = -MATH_PI - lat
        lon = lon + MATH_PI
     end if
 
-    if (lon > MATH_PI) then
-       lon = -MATH_PI + mod (lon, MATH_PI)
-    elseif (lon < - MATH_PI) then
-       lon =  MATH_PI + mod (lon, MATH_PI)
-    end if
+    if (lon > MATH_PI .or. lon < -MATH_PI) lon = modulo (lon + MATH_PI, 2*MATH_PI) - MATH_PI
   end subroutine wrap_lonlat
 
   
