@@ -1278,25 +1278,16 @@ contains
 
 
   function hex_perim (dom, i, j, offs, dims) result(val)
-    ! Perimeter of hexagon associated to i, j
-    use domain_mod
+    ! Perimeter of hexagon associated to i, j: the sum of its six edge lengths (pedlen; five at a pentagon, whose missing
+    ! edge has length zero)
     implicit none
-    integer                        :: i, j
-    integer, dimension(N_BDRY+1)   :: offs
-    integer, dimension(2,N_BDRY+1) :: dims
-    type(Domain)                   :: dom
-    real(dp)                       :: val
+    integer,      intent(in) :: i, j
+    integer,      intent(in) :: offs(N_BDRY+1)
+    integer,      intent(in) :: dims(2,N_BDRY+1)
+    type(Domain), intent(in) :: dom
+    real(dp)                 :: val
 
-    integer :: id, idW, idSW, idS
-    
-    id   = idx (i,   j,   offs, dims)
-    idW  = idx (i-1, j,   offs, dims)
-    idSW = idx (i-1, j-1, offs, dims)
-    idS  = idx (i,   j-1, offs, dims)
-
-    val = &
-         dom%pedlen%elts(EDGE*id +RT+1) + dom%len%elts(EDGE*id  +DG+1) + dom%len%elts(EDGE*id +UP+1) + &
-         dom%pedlen%elts(EDGE*idW+RT+1) + dom%len%elts(EDGE*idSW+DG+1) + dom%len%elts(EDGE*idS+UP+1)
+    val = sum (hex_pedlen (dom, i, j, offs, dims))
   end function hex_perim
 
   
