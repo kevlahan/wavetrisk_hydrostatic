@@ -419,93 +419,114 @@ In addition to visualization of the spherical data, vtk files are used for data 
 
     wt_vtk_expand.py: Writes layers of an export as separate legacy .vtk files (run_tri_zzz_tttt.vtk).
 
-    xyz2lonlat.py.  : Transforms the xyz vtk data to longitude-latitude vtk data without interpolation 
-                      (i.e. retaining the triangular cells transformed to lon-lat coordinates).  
+    xyz2lonlat.py   : Transforms the xyz data of chosen layers and exports to longitude-latitude data without
+                      interpolation (the triangular cells in lon-lat coordinates, split at the date line and the poles).
 
-                      Usage: python xyz2lonlat.py run z1 z2 t1 t2 Delaunay
-                          run      = prefix name of files (without tri)
+                      Usage: python xyz2lonlat.py run Jmin Jmax z1 z2 t1 t2 y
+                          run      = run name (exports run_tttt_tri.vtp)
                           Jmin     = minimum level
                           Jmax     = maximum level
-                          z1       = first z layer
-                          z2       = last  z layer
-                          t1       = first time
-                          t2       = last time
-                          straight = y/n (straight or jagged longitude edges)
-                          Delaunay = y/n (interpolate to Delaunay grid to remove gaps)
+                          z1       = first layer
+                          z2       = last  layer
+                          t1       = first export
+                          t2       = last  export
+                          y        = y or n (accepted for old scripts; both give the same output)
 
-                      Output is file_lonlat run_tri_zzz_tttt.vtk or or run_tri_zzz_tttt.vtp (Delaunay=y)
+                      Output: run_tri_lonlat_zzz_tttt.vtp, one file per layer and export, with the plain field
+                      names (Temperature, Velocity_Zonal, ..., Penalization of that layer).
+
+    xyz2lonlat_layers.py: xyz2lonlat for all layers of exports t1 ... t2, serial or with mpi (tasks <= layers):
+                      python xyz2lonlat_layers.py run Jmin Jmax nz t1 t2
+                      srun -n nz python -m mpi4py xyz2lonlat_layers.py run Jmin Jmax nz t1 t2
+</code>
+</pre>
+
+**Climatologies.** The standard tool for zonal climatologies of the atmosphere is `native_zonal_statistics.py`. It reads the exports themselves and integrates each field over the triangles of the adaptive grid in latitude bands, layer by layer, without interpolating to a uniform grid first, so an adaptive run and a uniform run are averaged in the same way:
+<pre>
+<code>
+    native_zonal_statistics.py: Zonal climatology (time means, time standard deviations, 95% confidence intervals,
+                      eddy kinetic energy, eddy heat and momentum fluxes, temperature variance) from the exports.
+
+                      Usage: python native_zonal_statistics.py run nz season t1 t2 [options]
+                             srun -n N python -m mpi4py native_zonal_statistics.py run nz season t1 t2 --mpi
+                          run       = run name (exports run_tttt_tri.vtp)
+                          nz        = number of layers (and of output P/Ps levels)
+                          season    = all, spring, summer, fall or winter
+                          t1, t2    = first and last export (t1 >= 1)
+                          --step-days D     days between exports (default 5)
+                          --latitudes N     number of latitude bands (default 286)
+                          --start-date, --first-model-year, --vertical-smoothing, --input-dir, --output-dir
+
+                      Output: run_statistics_zonal_season.vti (pooled over all years) and the archive
+                      run_statistics_zonal_season_native.tar.gz holding the pooled image and one image per model year.
+                      season = all needs complete years of exports (365 must be a multiple of D).
+
+    plot_zonal_statistics.py      : Figures (mean, standard deviation, confidence interval half width) and the
+                                    convergence table of a pooled .vti or of the archive.
+    integrate_vti_vert.py         : Vertical integral of every field of a pooled zonal .vti (or archive) against
+                                    latitude, written as a .csv file.
 </code>
 </pre>
 
 <pre>
 <code>
-    lonlat_to_3D.py : Generates a 3D data files, zonal/meridional projections and vertical profiles 
-                      from a series of layers in directory folder.
- 
-                      Use: python lonlat_to_3D.py run Jmin Jmax nz t1 t2 lon_min lon_max lat_min lat_max vert_min vert_max
-    
-                      Required input parameters:
-                          run          = prefix name of files (run name)
+    lonlat_to_3D.py : 3D data, zonal and meridional means and vertical profiles on a uniform (lon, lat, P/Ps) grid,
+                      from the exports (it calls xyz2lonlat_layers.py itself).
+
+                      Usage: python lonlat_to_3D.py run compressible Jmin Jmax nz seasons [season] t1 t2 [options]
+                          run          = run name
                           compressible = y (compressible) or n (incompressible) simulation
                           Jmin         = minimum level
                           Jmax         = maximum level
                           nz           = number of vertical layers
-                          t1           = first time
-                          t2           = last time
+                          seasons      = y (one season, named by season; needs --step-days) or n (all exports)
+                          t1, t2       = first and last export
+                          --output-grid-level J   level of the uniform output grid (default Jmax)
 
-                     Optional parameters:
-                          lon_min      = minimum longitude
-                          lon_max      = maximum latitude
-                          lat_min      = minimum longitude
-                          lat_max      = maximum latitude
-                          vert_min     = minimum vertical coordinate in (0,1)
-                          vert_max     = maximum vertical coordinate in (0,1)
-    
-                     Saves the data files:
-                          run_tttt.vtk            3D unstructured  (lon,lat,P/Ps) 3D vtk data
-                          run_tttt.vti            3D uniform  (lon,lat,P/Ps) 3D image data
-                          run_tttt_zonal.vti      2D uniform  (lat,P/Ps)     zonally averaged image data
-                          run_tttt_merid.vti      2D uniform  (lon,P/Ps)     meridionally averaged image data
-                          run_tttt_zonal_mean.vti 2D uniform  (lat,P/Ps)     zonally averaged image data averaged over [t1,t2]
-                          run_tttt_merid_mean.vti 2D uniform  (lon,P/Ps)     meridionally averaged image data averaged over [t1,t2]
-                          run_statistics_mean.vti 2D uniform  (lat,P/Ps)     statistics (temperature variance, eddy momentum flux, 
-                                                                             eddy heat flux, eddy kinetic energy)
-                          run_tttt.csv            1D uniform  (P/Ps)         vertical profiles averaged over the sphere
+                      Saves (season = all, or the season's name):
+                          run_season.vti                  3D uniform (lon,lat,P/Ps) image data averaged over [t1,t2]
+                          run_zonal_season.vti            2D uniform (lat,P/Ps) zonal mean
+                          run_merid_season.vti            2D uniform (lon,P/Ps) meridional mean
+                          run_statistics_zonal_season.vti 2D uniform (lat,P/Ps) statistics (temperature variance, eddy
+                                                          momentum flux, eddy heat flux, eddy kinetic energy)
+                          run_season.csv                  vertical profiles averaged over the sphere
+                          run_tttt.vtk                    3D unstructured (lon,lat,P/Ps) data, when t1 = t2
 
-                     3D data has dimensions N x N/2 x nz.  Vertical coordinate is P/Ps.
+                      Data has dimensions N x N/2 x nz. Use native_zonal_statistics.py for zonal climatologies.
 </code>
 </pre>
 
 <pre>
 <code>
-    rms.py          : Computes area-integrated rms statistics for various quantities.    
+    statistics.py   : Area-weighted means (avg) or rms of a field over a latitude band, layer by layer, with their
+                      time mean and standard deviation over a range of lon-lat files: Scalar fields, Rossby number,
+                      KE, DeltaSM, DeltaI, VertFluxKE, and EnergyDiagnostics (ocean energy profiles).
+                      python statistics.py avg|rms run k1 k2 t1 t2 dt lat1 lat2 scl_Omega scl_radius field_type [field]
 
-    integrate_ex.py : An example of computing integrated quantities.    
+    rms.py          : Area-weighted rms of a field over a latitude band for each layer and lon-lat file
+                      (one row per file, not the time mean and standard deviation of statistics.py).
 
-    utilities.py    : Various useful functions.    
+    integrate_ex.py : Area integrals and area-weighted means of all cell fields (areas on the sphere) of an export
+                      layer (--layer K), a lon-lat file or a legacy file.
 
-    statistics.py   : Taking the difference of two data sets in paraview using the python shell.
-</code>   
+    utilities.py    : Functions used by the scripts (spherical cell areas, latitude bands, archives).
+</code>
 </pre>
 Other scripts in `~/post/paraview`:
 <pre>
 <code>
-    xyz2lonlat_layers.py          : xyz2lonlat for all layers of an export (serial or mpi).
     lonlat_to_pressure_level.py   : Time-averaged lon-lat fields interpolated to a pressure level.
-    native_zonal_statistics.py    : Zonal climatologies computed directly from the spherical triangular layers.
-    plot_zonal_statistics.py      : Plots pooled zonal statistics from a vti file or statistics archive.
     average_vti_vtp_vtk_data.py   : Averages all .vtk, .vti or .vtp files in a directory, or all exports (every layer,
                                     or one layer with --layer K, written as average.vtk).
     diff_vti_vtp_vtk_data.py      : Difference of two .vtk, .vti or .vtp data sets, or of two exports (every layer,
-                                    or one layer with --layer K).
-    integrate_vti_vert.py         : Vertical integration of .vti data.
-    vtp2vti.py                    : Converts .vtp data to .vti image data.
+                                    or one layer with --layer K), with area-weighted relative errors.
+    vtp2vti.py                    : Converts a lon-lat .vtp file to .vti image data.
     count_triangles.py            : Counts the triangular cells of the exports (from the file headers).
 </code>
 </pre>
-More information about the python codes, including input variables and output, is included in each script.  
+The scripts need python with `numpy`, `scipy`, `matplotlib`, `vtk` and `mpi4py` (on bbserv: `module load spack/1.2 gcc/16.2.0 mvapich/4.1 python-sci`; ParaView's `pvpython` also has them, but it changes a negative number argument such as `-90` to `--90`, so use `python` for `statistics.py` and `rms.py`). More information about the python codes, including input variables and output, is included in each script.  
 
-The `matlab` script `post/matlab/plot_vertical_profile.m` plots vertical profiles of diagnostic variables averaged over the sphere using the `.csv` file generated by `lonlat_to_3D.py`.
+The `matlab` script `post/matlab/plot_vertical_profile.m` plots the temperature profile averaged over the sphere from the `.csv` file written by `lonlat_to_3D.py` (set `csv_file` at its top).
 
 <a id="markdown-header-33-spherical-harmonics-global-and-local-spectral-analysis"></a>
 ### 3.3 Spherical harmonics global and local spectral analysis

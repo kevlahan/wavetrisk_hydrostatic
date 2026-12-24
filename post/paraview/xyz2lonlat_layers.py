@@ -42,7 +42,7 @@ def parse_args():
     """)
     p = argparse.ArgumentParser(
         prog="xyz2lonlat_layers.py",
-        description="Convert all vertical layers of spherical <run>_tri_<t>.vtk.tgz to longitude-latitude data <run>_lonlat_<z>_<t>.vtp.",
+        description="Convert all vertical layers of the exports <run>_<t>_tri.vtp (or old archives <run>_tri_<t>.vtk.tgz) to longitude-latitude data <run>_tri_lonlat_<z>_<t>.vtp.",
         formatter_class=_Fmt,
         epilog=epilog,
     )

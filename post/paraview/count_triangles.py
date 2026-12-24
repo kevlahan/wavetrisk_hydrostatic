@@ -124,7 +124,7 @@ def count_triangles_binary_polydata(vtk_path: Path) -> int:
 
 def main() -> None:
     ap = argparse.ArgumentParser(
-        description="Count triangles from layer-1 legacy VTK BINARY POLYDATA inside *.vtk.tgz archives and write CSV."
+        description="Count the triangles of each export (from the XML header of *_####_tri.vtp, or from layer 1 of old *.vtk.tgz archives) and write a CSV."
     )
     ap.add_argument("input_dir", type=Path, help="Directory containing *_####_tri.vtp exports or old *.vtk.tgz files")
     ap.add_argument("-o", "--output", type=Path, default=Path("triangle_counts.csv"),

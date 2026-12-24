@@ -71,6 +71,7 @@ def main():
     p.add_argument("--out", default=".", help="directory for the layer files")
     a = p.parse_args()
     layers = [int(x) for x in a.layers.split(",")] if a.layers else None
+    Path(a.out).mkdir(parents=True, exist_ok=True)
     for t in range(a.t1, (a.t2 if a.t2 is not None else a.t1) + 1):
         expand(a.run, t, layers, a.grid, a.dir, a.out)
 

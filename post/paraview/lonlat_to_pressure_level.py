@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 # Usage examples:
-#   python lonlat_to_pressure_level_mean_native_griddata.py SimpleJ5Z30 5 5 30 30 163
-#   python lonlat_to_pressure_level_mean_native_griddata.py SimpleJ5Z30 5 5 30 30 163 --pressure-hpa 500
-#   srun -n 30 python -m mpi4py lonlat_to_pressure_level_mean_native_griddata.py SimpleJ5Z30 5 5 30 30 163 --pressure-hpa 500
+#   python lonlat_to_pressure_level.py SimpleJ5Z30 5 5 30 30 163
+#   python lonlat_to_pressure_level.py SimpleJ5Z30 5 5 30 30 163 --pressure-hpa 500
+#   srun -n 30 python -m mpi4py lonlat_to_pressure_level.py SimpleJ5Z30 5 5 30 30 163 --pressure-hpa 500
 #
 # Generates one time-averaged 2D lon-lat *.vti file with fields interpolated
 # directly from native uneven pressure columns to a specified pressure level.
@@ -295,7 +295,7 @@ DOC = textwrap.dedent("""\
 
 def parse_args():
     p = argparse.ArgumentParser(
-        prog="lonlat_to_pressure_level_mean_native_griddata.py",
+        prog="lonlat_to_pressure_level.py",
         description="Interpolate model output directly to a specified pressure level, average over time, and write one 2D lon-lat VTI file.",
         epilog=DOC,
         formatter_class=_Fmt,
