@@ -45,6 +45,10 @@ module io_vtk_mod
   ! ncoord_unique_loc, points_loc nvertex_unique_loc, cell data nvar*ncell_loc, cell vertex indices nvert*ncell_loc.
   ! cell_data holds the nvar values of every cell of one layer, cell by cell (variable ivar of cell i at nvar*(i-1)+ivar):
   ! 1 level, 2 topography, 3 penalization (tri) or mask (hex), 4 Ps or Eta, 5-12 the layer's own fields (var_name).
+  ! The layer fields are values of the layer: temperature [K] (or density [kg/m^3]) and P/Ps at its mid pressure (the mean
+  ! of the pressures at its two interfaces), the geopotential height [m] the mean of the heights of its two interfaces
+  ! (the layer's geopotential in the dynamics), dz [m] its mass per unit area divided by ref_density (incompressible: the
+  ! fluid thickness, thickness times porosity; compressible: the thickness at the reference density, not the geometric one).
 
   ! The grid is the same in every layer (the active cells do not depend on the layer, and each layer visits them in the
   ! same order): find_vertices finds the vertices and gathers the grid for the first layer exported only (grid_found)
@@ -968,7 +972,8 @@ contains
       outv(7)  = hex2tri2 (real(dom%v_merid%elts(neigh_id),             kind=sp), hex_area, tri_area, t) ! meridional velocity
       outv(8)  = hex2tri2 (real(vel_vert(zlev)%data(d)%elts(neigh_id),  kind=sp), hex_area, tri_area, t) ! OMEGA [Pa/s] (compressible) or w [m/s] (incompressible)
       outv(9)  = vort_tri (t)                                                                            ! vorticity (hexagon equivalant)
-      outv(10) = hex2tri2 (real(dom%geopot%elts(neigh_id) / grav_accel, kind=sp), hex_area, tri_area, t) ! geopotential height
+      outv(10) = hex2tri2 (real(0.5_dp * (dom%geopot_lower%elts(neigh_id) + dom%geopot%elts(neigh_id)) / grav_accel, kind=sp), &
+           hex_area, tri_area, t)                                                  ! geopotential height of the layer
       outv(11) = hex2tri2 (real(dom%press%elts(neigh_id) / Ps,          kind=sp), hex_area, tri_area, t) ! P/Ps
       outv(12) = hex2tri2 (real(rho_dz/ ref_density,                    kind=sp), hex_area, tri_area, t) ! dz
     end subroutine compute_data
@@ -1115,7 +1120,7 @@ contains
       outv(7)  = real (dom%v_merid%elts(id+1),             kind=sp) ! meridional velocity
       outv(8)  = real (vel_vert(zlev)%data(d)%elts(id+1),  kind=sp) ! OMEGA [Pa/s] (compressible) or w [m/s] (incompressible)
       outv(9)  = vorticity (dom, i, j, offs, dims)                  ! vorticity
-      outv(10) = real (dom%geopot%elts(id+1) / grav_accel, kind=sp) ! geopotential height
+      outv(10) = real (0.5_dp * (dom%geopot_lower%elts(id+1) + dom%geopot%elts(id+1)) / grav_accel, kind=sp) ! geopot. height
       outv(11) = real (dom%press%elts(id+1) / Ps,          kind=sp) ! P/Ps
       outv(12) = real (rho_dz / ref_density,               kind=sp) ! dz
     end subroutine compute_data
