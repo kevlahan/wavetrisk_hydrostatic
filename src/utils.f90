@@ -1120,18 +1120,24 @@ contains
     idNE = idx (i+1, j+1, offs, dims)
     idN  = idx (i,   j+1, offs, dims)
 
-    ! Reduction domain (mask logic): the active nodes
+    ! Reduction domain (mask logic): the active nodes. An edge of zero length (pedlen) is the missing edge of a pentagon
     if (dom%mask_n%elts(id+1) >= ADJZONE) then
        h0 = dom%surf_press%elts(id+1)
 
-       h1 = dom%surf_press%elts(idE+1)
-       rx0_max_loc = max (rx0_max_loc, rx0 ())
+       if (dom%pedlen%elts(EDGE*id+RT+1) > 0.0_dp) then
+          h1 = dom%surf_press%elts(idE+1)
+          rx0_max_loc = max (rx0_max_loc, rx0 ())
+       end if
 
-       h1 = dom%surf_press%elts(idNE+1)
-       rx0_max_loc = max (rx0_max_loc, rx0 ())
+       if (dom%pedlen%elts(EDGE*id+DG+1) > 0.0_dp) then
+          h1 = dom%surf_press%elts(idNE+1)
+          rx0_max_loc = max (rx0_max_loc, rx0 ())
+       end if
 
-       h1 = dom%surf_press%elts(idN+1)
-       rx0_max_loc = max (rx0_max_loc, rx0 ())
+       if (dom%pedlen%elts(EDGE*id+UP+1) > 0.0_dp) then
+          h1 = dom%surf_press%elts(idN+1)
+          rx0_max_loc = max (rx0_max_loc, rx0 ())
+       end if
     end if
     
   contains
@@ -1167,22 +1173,28 @@ contains
     idNE = idx (i+1, j+1, offs, dims)
     idN  = idx (i,   j+1, offs, dims)
 
-    ! Reduction domain (mask logic): the active nodes
+    ! Reduction domain (mask logic): the active nodes. An edge of zero length (pedlen) is the missing edge of a pentagon
     if (dom%mask_n%elts(id+1) >= ADJZONE) then
        z1 = p(id, zlev-1)
        z2 = p(id, zlev)
 
-       z3 = p(idE, zlev-1)
-       z4 = p(idE, zlev)
-       rx1_max_loc = max (rx1_max_loc, rx1 ())
+       if (dom%pedlen%elts(EDGE*id+RT+1) > 0.0_dp) then
+          z3 = p(idE, zlev-1)
+          z4 = p(idE, zlev)
+          rx1_max_loc = max (rx1_max_loc, rx1 ())
+       end if
 
-       z3 = p(idNE, zlev-1)
-       z4 = p(idNE, zlev)
-       rx1_max_loc = max (rx1_max_loc, rx1 ())
+       if (dom%pedlen%elts(EDGE*id+DG+1) > 0.0_dp) then
+          z3 = p(idNE, zlev-1)
+          z4 = p(idNE, zlev)
+          rx1_max_loc = max (rx1_max_loc, rx1 ())
+       end if
 
-       z3 = p(idN, zlev-1)
-       z4 = p(idN, zlev)
-       rx1_max_loc = max (rx1_max_loc, rx1 ())
+       if (dom%pedlen%elts(EDGE*id+UP+1) > 0.0_dp) then
+          z3 = p(idN, zlev-1)
+          z4 = p(idN, zlev)
+          rx1_max_loc = max (rx1_max_loc, rx1 ())
+       end if
     end if
     
   contains
@@ -1226,18 +1238,24 @@ contains
 
     d    = dom%id + 1
 
-    ! Reduction domain (mask logic): the active nodes
+    ! Reduction domain (mask logic): the active nodes. An edge of zero length (pedlen) is the missing edge of a pentagon
     if (dom%mask_n%elts(id+1) >= ADJZONE) then
        h0 = topography%data(d)%elts(id+1)
 
-       h1 = topography%data(d)%elts(idE+1)
-       rx0_max_loc = max (rx0_max_loc, rx0 ())
+       if (dom%pedlen%elts(EDGE*id+RT+1) > 0.0_dp) then
+          h1 = topography%data(d)%elts(idE+1)
+          rx0_max_loc = max (rx0_max_loc, rx0 ())
+       end if
 
-       h1 = topography%data(d)%elts(idNE+1)
-       rx0_max_loc = max (rx0_max_loc, rx0 ())
+       if (dom%pedlen%elts(EDGE*id+DG+1) > 0.0_dp) then
+          h1 = topography%data(d)%elts(idNE+1)
+          rx0_max_loc = max (rx0_max_loc, rx0 ())
+       end if
 
-       h1 = topography%data(d)%elts(idN+1)
-       rx0_max_loc = max (rx0_max_loc, rx0 ())
+       if (dom%pedlen%elts(EDGE*id+UP+1) > 0.0_dp) then
+          h1 = topography%data(d)%elts(idN+1)
+          rx0_max_loc = max (rx0_max_loc, rx0 ())
+       end if
     end if
     
   contains
@@ -1269,23 +1287,29 @@ contains
 
     id  = idx (i, j, offs, dims)
 
-    ! Reduction domain (mask logic): the active nodes
+    ! Reduction domain (mask logic): the active nodes. An edge of zero length (pedlen) is the missing edge of a pentagon
     ! (sol(:,1:): zl_i's q(:,:) is re-based to 1, and sol starts at zmin, < 1 with soil levels)
     if (dom%mask_n%elts(id+1) >= ADJZONE) then
        z1 = zl_i (dom, i, j, zlev, offs, dims, sol(:,1:), -1)
        z2 = zl_i (dom, i, j, zlev, offs, dims, sol(:,1:),  1)
 
-       z3 = zl_i (dom, i+1, j, zlev, offs, dims, sol(:,1:), -1)
-       z4 = zl_i (dom, i+1, j, zlev, offs, dims, sol(:,1:),  1)
-       rx1_max_loc = max (rx1_max_loc, rx1 ())
+       if (dom%pedlen%elts(EDGE*id+RT+1) > 0.0_dp) then
+          z3 = zl_i (dom, i+1, j, zlev, offs, dims, sol(:,1:), -1)
+          z4 = zl_i (dom, i+1, j, zlev, offs, dims, sol(:,1:),  1)
+          rx1_max_loc = max (rx1_max_loc, rx1 ())
+       end if
 
-       z3 = zl_i (dom, i+1, j+1, zlev, offs, dims, sol(:,1:), -1)
-       z4 = zl_i (dom, i+1, j+1, zlev, offs, dims, sol(:,1:),  1)
-       rx1_max_loc = max (rx1_max_loc, rx1 ())
+       if (dom%pedlen%elts(EDGE*id+DG+1) > 0.0_dp) then
+          z3 = zl_i (dom, i+1, j+1, zlev, offs, dims, sol(:,1:), -1)
+          z4 = zl_i (dom, i+1, j+1, zlev, offs, dims, sol(:,1:),  1)
+          rx1_max_loc = max (rx1_max_loc, rx1 ())
+       end if
 
-       z3 = zl_i (dom, i, j+1, zlev, offs, dims, sol(:,1:), -1)
-       z4 = zl_i (dom, i, j+1, zlev, offs, dims, sol(:,1:),  1)
-       rx1_max_loc = max (rx1_max_loc, rx1 ())
+       if (dom%pedlen%elts(EDGE*id+UP+1) > 0.0_dp) then
+          z3 = zl_i (dom, i, j+1, zlev, offs, dims, sol(:,1:), -1)
+          z4 = zl_i (dom, i, j+1, zlev, offs, dims, sol(:,1:),  1)
+          rx1_max_loc = max (rx1_max_loc, rx1 ())
+       end if
     end if
   contains
     function rx1 () result(val)
