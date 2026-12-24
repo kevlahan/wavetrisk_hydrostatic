@@ -66,14 +66,14 @@ contains
   end subroutine poison_zero1
 
   subroutine poison_trend (dq)
-    ! NaN at the owned nodes and edges that are not computed (mask < TRSK)
+    ! NaN at the owned nodes and edges where the trend is not computed (nodes of mask < TRSK, edges of mask < ADJZONE)
     type(Float_Field), intent(inout) :: dq(:,:)
     integer :: k, v
 
     if (.not. ZERO_POISON_BUILD) return
     do k = 1, size (dq,2)
        do v = 1, size (dq,1)
-          call poison_field (dq(v,k), TRSK)
+          call poison_field (dq(v,k), merge (ADJZONE, TRSK, dq(v,k)%pos == AT_EDGE))
        end do
     end do
   end subroutine poison_trend

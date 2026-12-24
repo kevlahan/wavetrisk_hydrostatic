@@ -9,7 +9,7 @@ module ops_mod
        kappa, p_0, p_top, ref_density, radius, RT, DG, UP, S_TEMP, TRIAG, LORT, UPLT, TRSK, mode_split, scalars, z_null
 
   use diagnostics_mod, only : cal_surf_press, cal_vort, div, gradi_e, integrate_pressure_up
-  use domain_ops_mod,  only : apply, apply_onescale_to_patch, computed_owner, computed_patch
+  use domain_ops_mod,  only : apply, apply_onescale_to_patch, computed_owner, computed_patch, kept_owner
   use patch_mod,       only : LAST, PATCH_SIZE
   use utils_mod,       only : interp, phi_node, porous_density
   use init_mod,        only : physics_scalar_flux, physics_velo_source, surf_geopot
@@ -34,6 +34,10 @@ module ops_mod
   !               Laplacian chain reads it and exchanges its results between Domains
   !   RSKIP_FLUX  step1 itype 1 and 5 (fluxes of the Laplacian pre-pass): the three owned edges are R_F edges
   !   RSKIP_GRAD  du_grad: the three owned edges are restricted parent edges of the velocity trend
+  ! KEPT EDGES. Nothing reads the velocity trend, or its Runge-Kutta update, at an edge of mask < ADJZONE (the inverse wavelet
+  ! transform rebuilds the velocity there), so du_source and du_grad run only at the nodes that own a kept edge
+  ! (domain_ops_mod kept_owner), and the update stops at the kept edges (computed_runs_mod).
+  !
   ! A node on a south or west Domain boundary whose comp_SW writes edges across that boundary is never skipped. In the
   ! ZERO-node poison build the skipped outputs are written as NaN instead, which shows any reader.
   integer, parameter, public :: RSKIP_STEP1 = 9, RSKIP_FLUX = 10, RSKIP_GRAD = 11
@@ -907,6 +911,7 @@ contains
     real(dp) :: Qperp_e(EDGE), physics(EDGE)
     
     id   =  idx (i, j, offs, dims)
+    if (.not. kept_owner (dom, id)) return ! KEPT EDGES
     id_e = id_edge (id)
     
     ! Calculate Q_perp
@@ -936,6 +941,7 @@ contains
     real(dp) :: rho_dz(0:NORTHEAST), rho_dz_theta(0:NORTHEAST) , theta(0:NORTHEAST) 
 
     id   = idx (i, j, offs, dims)
+    if (.not. kept_owner (dom, id)) return ! KEPT EDGES
     id_e = id_edge (id)
 
     ! Restricted parent edges (RESTRICTION-COVERED COARSE WORK): restrict_velocity_trend sets the trend

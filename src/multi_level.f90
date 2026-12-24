@@ -12,7 +12,7 @@ module multi_level_mod
   use comm_mpi_mod,    only : update_bdry, update_bdry__start, update_bdry__finish
   use diagnostics_mod, only : cal_div, cal_surf_press, integrate_pressure_up, post_vort
   use domain_ops_mod,  only : apply_interscale_to_patch, apply_interscale_to_patch3, apply_to_penta_d, apply_interscale_d, &
-       compute_onescale_to_patch, compute_owned_onescale_to_patch, computed_owner, apply_onescale_to_patch, &
+       compute_onescale_to_patch, compute_owned_onescale_to_patch, kept_owner, apply_onescale_to_patch, &
        compute_patch_and_pole
   use init_mod,        only : u_source    
   use ops_mod,         only : du_grad, du_source, post_step1, scalar_trend, step1, rskip, rskip_on, &
@@ -828,9 +828,8 @@ contains
     idNE_chd = idx (i_chd+1, j_chd+1, offs_chd, dims_chd)
     idN_chd  = idx (i_chd,   j_chd+1, offs_chd, dims_chd)
 
-    ! Computed at the parent (if it is a computed node: domain_ops_mod, COMPUTED NODES) where a child half-edge is not kept,
-    ! restricted below where it is
-    if (minval(dom%mask_e%elts(EDGE*id_chd+RT+1:EDGE*id_chd+UP+1)) < ADJZONE .and. computed_owner (dom, id_par)) &
+    ! Computed at the parent (if it owns a kept edge) where a child half-edge is not kept, restricted below where it is
+    if (minval(dom%mask_e%elts(EDGE*id_chd+RT+1:EDGE*id_chd+UP+1)) < ADJZONE .and. kept_owner (dom, id_par)) &
          call u_source (dom, i_par, j_par, zlev, offs_par, dims_par)
 
     ! Restriction (mask logic): kept child half-edges (ADJZONE) are restricted onto the parent edge
@@ -1251,7 +1250,7 @@ contains
 
     id_par = idx (i_par, j_par, offs_par, dims_par)
     id_chd = idx (i_chd, j_chd, offs_chd, dims_chd)
-    if (minval (dom%mask_e%elts(EDGE*id_chd+RT+1:EDGE*id_chd+UP+1)) < ADJZONE .and. computed_owner (dom, id_par)) &
+    if (minval (dom%mask_e%elts(EDGE*id_chd+RT+1:EDGE*id_chd+UP+1)) < ADJZONE .and. kept_owner (dom, id_par)) &
          fl(id_par+1) = ibset (fl(id_par+1), B_S)
     do e = RT, UP
        if (dom%mask_e%elts(EDGE*id_chd+e+1) >= ADJZONE) fl(id_par+1) = ibset (fl(id_par+1), B_V+e)
@@ -1268,7 +1267,7 @@ contains
     integer :: id
 
     id = idx (i, j, offs, dims)
-    fl(id+1) = ibset (fl(id+1), B_S)
+    if (kept_owner (dom, id)) fl(id+1) = ibset (fl(id+1), B_S)
   end subroutine mark_s
 
 

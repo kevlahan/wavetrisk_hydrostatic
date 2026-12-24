@@ -3,11 +3,11 @@ module computed_runs_mod
   ! updates of barotropic_2d_mod) writes, per position (AT_NODE, AT_EDGE) of one Domain: from the first slot of the
   ! storage advanced in time (first_step_node: level_start-1, or the root patch and its boundary patches with a
   ! computational root) to the end of the field, the runs of get_halo_free_runs (HALO RULES 8 in comm_mpi: every
-  ! caller runs WT_after_step next, whose exchange writes the fed halo slots) restricted to the computed slots, mask_n
-  ! >= TRSK at nodes and mask_e >= TRSK at edges (domain_ops_mod, COMPUTED NODES). The trends are computed there only;
-  ! the other slots keep their values until the next inverse wavelet transform rebuilds them.
+  ! caller runs WT_after_step next, whose exchange writes the fed halo slots) restricted to the slots whose trend is
+  ! computed: mask_n >= TRSK at nodes (domain_ops_mod, COMPUTED NODES) and mask_e >= ADJZONE at edges (ops_mod, KEPT EDGES).
+  ! The other slots keep their values until the next inverse wavelet transform rebuilds them.
   use kind_mod,     only : dp
-  use shared_mod,   only : AT_EDGE, AT_NODE, EDGE, TRSK
+  use shared_mod,   only : ADJZONE, AT_EDGE, AT_NODE, EDGE, TRSK
   use domain_mod,   only : Float_Field, first_step_node, grid
   use patch_mod,    only : PATCH_SIZE
   use comm_mod,     only : halo_edge_fed, halo_slot_fed
@@ -79,7 +79,7 @@ contains
          if (i <= grid(d)%mask_n%length) computed = grid(d)%mask_n%elts(i) >= TRSK
       else
          computed = .false.
-         if (i <= grid(d)%mask_e%length) computed = grid(d)%mask_e%elts(i) >= TRSK
+         if (i <= grid(d)%mask_e%length) computed = grid(d)%mask_e%elts(i) >= ADJZONE
       end if
     end function computed
   end subroutine set_computed_runs

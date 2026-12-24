@@ -7,7 +7,7 @@ module domain_ops_mod
   use kind_mod,    only : dp
 
   use shared_mod, only : N_BDRY, BDRY_THICKNESS, EDGE, level_start, level_end, IMINUS, IPLUS, JMINUS, JPlUS,  N_CHDRN, &
-       NONE, NORTHEAST, NORTHWEST, POLE, SOUTHEAST, TRSK
+       NONE, NORTHEAST, NORTHWEST, POLE, SOUTHEAST, TRSK, ADJZONE
 
   use domain_mod, only : chd_offs, Domain, get_offs_Domain, get_offs_Domain5, grid, idx
   use patch_mod,  only : PATCH_SIZE
@@ -21,7 +21,7 @@ module domain_ops_mod
   public :: apply_onescale_to_patch5, apply_onescale_to_patch2, apply_interscale, apply_interscale_d, apply_interscale_d2
   public :: apply_interscale_to_patch, apply_interscale_to_patch2, apply_interscale_to_patch22, apply_interscale_to_patch3
   public :: apply_to_pole, apply_to_pole_d, apply_to_pole_patch, apply_to_pole2, apply_to_penta, apply_to_penta_d
-  public :: compute_onescale, compute_onescale_to_patch, compute_owned_onescale_to_patch, computed_node, computed_owner
+  public :: compute_onescale, compute_onescale_to_patch, compute_owned_onescale_to_patch, computed_node, computed_owner, kept_owner
   public :: computed_patch, compute_onescale_and_pole, compute_patch_and_pole, apply_patch_and_pole
 
   ! COMPUTED NODES. The dynamics and the split steps compute values only at the nodes and edges of mask >= TRSK; nothing
@@ -37,6 +37,7 @@ module domain_ops_mod
   !                                   triangles LORT, UPLT): called where the node or one of its edges has mask >= TRSK
   !                                   (the owner rule: an edge is computed by the call at the node that owns it).
   ! Both skip a whole patch when none of its own nodes (or edges) is computed and the range has no boundary rows.
+  ! The kernels of the velocity trend skip further computed nodes, those without a kept edge (ops_mod, KEPT EDGES).
 
   
   interface
@@ -415,6 +416,16 @@ contains
 
     computed_owner = dom%mask_n%elts(id+1) >= TRSK .or. maxval (dom%mask_e%elts(EDGE*id+1:EDGE*id+EDGE)) >= TRSK
   end function computed_owner
+
+
+  logical function kept_owner (dom, id)
+    ! Node id (from 0) owns an edge of mask >= ADJZONE: the velocity trend is computed there (ops_mod, KEPT EDGES)
+    implicit none
+    type(Domain), intent(in) :: dom
+    integer,      intent(in) :: id
+
+    kept_owner = maxval (dom%mask_e%elts(EDGE*id+1:EDGE*id+EDGE)) >= ADJZONE
+  end function kept_owner
 
 
   logical function computed_patch (dom, p, owned)
