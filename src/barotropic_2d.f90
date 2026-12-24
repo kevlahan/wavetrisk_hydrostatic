@@ -9,7 +9,7 @@ module barotropic_2d_mod
   use comm_mpi_mod,    only : update_bdry
   use computed_runs_mod, only : Slot_Runs, computed_runs, set_computed_runs
   use diagnostics_mod, only : cal_div
-  use domain_ops_mod,  only : apply_interscale_to_patch3, compute_onescale, compute_onescale_to_patch
+  use domain_ops_mod,  only : apply_interscale_to_patch3, compute_onescale_and_pole, compute_patch_and_pole
   use init_mod,        only : elliptic_solver
   use multi_level_mod, only : restrict_edge_field
   use ops_mod,         only : step1
@@ -107,7 +107,8 @@ contains
     ! correction at the same node), so q is not exchanged: its halo values are not its owners' until the next exchange
     ! (WT_after_step's, in free_surface_update). The free surface it reads is sol's, exchanged by the 830 call
 
-    ! The loop below reads sol's free surface in the halo (st, en = 0, 1), whether or not q is sol
+    ! The loop below reads sol's free surface at the patch nodes and the poles (compute_patch_and_pole), whether or not
+    ! q is sol
     call update_bdry (sol(S_MASS,zlevels+1), NONE, 830)
     do l = level_end, level_start, -1
        call total_height (q(S_MASS,1:zlevels), exner_fun(1), l) ! sum mass perturbations
@@ -120,7 +121,7 @@ contains
              mean_m => sol_mean(S_MASS,k)%data(d)%elts
              mean_t => sol_mean(S_TEMP,k)%data(d)%elts
              do j = 1, grid(d)%lev(l)%length
-                call compute_onescale_to_patch (cal_barotropic_correction, grid(d), grid(d)%lev(l)%elts(j), k, 0, 1)
+                call compute_patch_and_pole (cal_barotropic_correction, grid(d), grid(d)%lev(l)%elts(j), k)
              end do
              nullify (mass, temp, mean_m, mean_t)
           end do
@@ -229,7 +230,7 @@ contains
     
     ! RHS of elliptic equation, -eta^*
     do l = level_end, level_start, -1
-       call compute_onescale (cal_rhs_elliptic, l, z_null, 0, 1)
+       call compute_onescale_and_pole (cal_rhs_elliptic, l, z_null)
     end do
     sol(S_TEMP,zlevels+1)%bdry_uptodate = .false.
   end subroutine rhs_elliptic
@@ -289,7 +290,7 @@ contains
        dscalar => Laplacian_scalar(S_MASS)%data(d)%elts
        h_flux  =>       horiz_flux(S_MASS)%data(d)%elts
        do j = 1, grid(d)%lev(l)%length
-          call compute_onescale_to_patch (cal_div, grid(d), grid(d)%lev(l)%elts(j), z_null, 0, 1)
+          call compute_patch_and_pole (cal_div, grid(d), grid(d)%lev(l)%elts(j), z_null)
        end do
        nullify (dscalar, h_flux)
     end do
@@ -299,7 +300,7 @@ contains
     lo_q => q; call point_to (lo_val, val)
     do d = 1, size(grid)
        do j = 1, grid(d)%lev(l)%length
-          call compute_onescale_to_patch (complete_elliptic_lo, grid(d), grid(d)%lev(l)%elts(j), z_null, 0, 1)
+          call compute_patch_and_pole (complete_elliptic_lo, grid(d), grid(d)%lev(l)%elts(j), z_null)
        end do
     end do
     nullify (lo_q, lo_val)
@@ -342,7 +343,7 @@ contains
     call point_to (lo_val, val)
     do d = 1, size(grid)
        do j = 1, grid(d)%lev(l)%length
-          call compute_onescale_to_patch (cal_elliptic_lo_diag, grid(d), grid(d)%lev(l)%elts(j), z_null, 0, 1)
+          call compute_patch_and_pole (cal_elliptic_lo_diag, grid(d), grid(d)%lev(l)%elts(j), z_null)
        end do
     end do
     nullify (lo_val)
@@ -450,7 +451,7 @@ contains
           dscalar => div_flux%data(d)%elts
           h_flux  => horiz_flux(S_MASS)%data(d)%elts
           do j = 1, grid(d)%lev(l)%length
-             call compute_onescale_to_patch (cal_div, grid(d), grid(d)%lev(l)%elts(j), z_null, 0, 1)
+             call compute_patch_and_pole (cal_div, grid(d), grid(d)%lev(l)%elts(j), z_null)
           end do
           nullify (dscalar, h_flux)
        end do
@@ -478,7 +479,7 @@ contains
           mass   =>               q(k)%data(d)%elts
           mean_m => sol_mean(S_MASS,k)%data(d)%elts
           do j = 1, grid(d)%lev(l)%length
-             call compute_onescale_to_patch (cal_height, grid(d), grid(d)%lev(l)%elts(j), k, 0, 1)
+             call compute_patch_and_pole (cal_height, grid(d), grid(d)%lev(l)%elts(j), k)
           end do
           nullify (mass, mean_m)
        end do
