@@ -1268,7 +1268,7 @@ These routines visit every stored node of all levels. The `compute_*` routines o
     call update_bdry1 (variable, l1, l2)   exchange levels l1 to l2
 </code>
 </pre>
-`variable` is a `Float_Field`, or a rank 1 or 2 array of them (e.g. `sol(:,1:zlevels)`), which is exchanged in one message per pair of tasks. An optional last integer argument is a label that identifies the call if an exchange deadlocks.
+`variable` is a `Float_Field`, or a rank 1 or 2 array of them (e.g. `sol(:,1:zlevels)`), whose out-of-date members are exchanged in one message per pair of tasks. An optional last integer argument is a label that identifies the call if an exchange deadlocks.
 
 Two rules keep the halos correct:
 
@@ -1280,7 +1280,7 @@ Two rules keep the halos correct:
 </pre>
 - *A routine that reads the halos of a variable* calls `update_bdry` first. The call returns at once if the halos are up to date, so it costs almost nothing and should never be left out.
 
-Only `comm_mpi_mod` sets the mark to `.true.`, after an exchange of all levels. An exchange of some levels leaves it unchanged, so inside a loop over levels exchange level by level, and after the loop call `update_bdry (variable, NONE)` before reading the halos of other levels. A change of the grid also makes all halos out of date, without any mark. To let other work run during an exchange, call `update_bdry__start` and then `update_bdry__finish` with the same arguments; only one such exchange may be open at a time, and `variable` must not be modified in between. The complete rules, with those for the poles, the masks and the Runge-Kutta updates, are given under HALO RULES at the start of `src/comm_mpi.f90`.
+Only `comm_mpi_mod` sets the mark to `.true.`, after an exchange of all levels. An exchange sends only what is out of date: of an array of variables, those that were modified, and after an inverse wavelet transform, which exchanges the coarser levels as it rebuilds them, the finest level alone (`bdry_below`, HALO RULES 13). An exchange of some levels leaves the mark unchanged, so inside a loop over levels exchange level by level, and after the loop call `update_bdry (variable, NONE)` before reading the halos of other levels. A change of the grid also makes all halos out of date, without any mark. To let other work run during an exchange, call `update_bdry__start` and then `update_bdry__finish` with the same arguments; only one such exchange may be open at a time, and `variable` must not be modified in between. The complete rules, with those for the poles, the masks and the Runge-Kutta updates, are given under HALO RULES at the start of `src/comm_mpi.f90`.
 
 The halo has `BDRY_THICKNESS = 3` rows on each side of a patch, from row `-3` to row `3` (counted outwards from the patch). An exchange of model variables fills rows `-2` to `3` along the sides of a Domain, which are all the model reads: two nearest neighbours of the nodes evaluated on `(0,1)`. Row `-3` receives only masks and geometry; the model variables hold no valid value there and must not be read (HALO RULES 12 in `src/comm_mpi.f90`). A new routine should require no more than two nearest neighbour nodes/edges in each direction at the same level.
 

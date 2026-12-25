@@ -12,7 +12,8 @@ module wavelet_mod
 
   use arch_mod,       only : abort_run, glo_id, rank
   use comm_mod,       only : halo_edge_fed, halo_slot_fed, root_corner_e
-  use comm_mpi_mod,   only : halo_epoch, sum_int, update_bdry, update_bdry1, update_bdry__finish, update_bdry__start
+  use comm_mpi_mod,   only : halo_current, halo_epoch, keep_halo_below, sum_int, update_bdry, update_bdry1, update_bdry__finish, &
+       update_bdry__start
   use domain_mod,     only : chd_offs, get_offs_Domain, init_Field
   use domain_ops_mod, only : apply_interscale_d, apply_interscale_d2, apply_onescale_d, apply_onescale_to_patch, &
        apply_to_penta_d
@@ -696,6 +697,7 @@ contains
     type(Float_Field), dimension(:,:), target :: scaling, wavelet
 
     integer :: d, jmin, jmax, k, l, n_unfed, v
+    logical :: current(size(scaling,1),size(scaling,2))
 
     if (present(jmin_in)) then
        jmin = jmin_in
@@ -729,6 +731,7 @@ contains
     ! current (HALO RULES 1: a later reader exchanges them).
     call update_bdry1 (wavelet(scalars(1):scalars(2),:), max (jmin, level_start), jmax, 802)
     call update_bdry1 (scaling, jmin,                    jmax, 803)
+    current = halo_current (scaling) ! every level: on exit the halos of the levels below jmax are current again (HALO RULES 13)
 
     scaling%bdry_uptodate = .false.
     unfed_odd_parents = 0
@@ -800,6 +803,8 @@ call update_bdry__start (scaling(S_VELO,:),                 l+1)
        if (l < jmax-1) call update_bdry__start (scaling(S_VELO,:), l+1) ! for next outer velocity
     end do
 
+    call keep_halo_below (scaling, jmax, current)
+
     ! Diagnostic: unfed halo slots whose parent is itself unfed and odd (not set by anything). Printed at the first
     ! transform and whenever it is not zero. The count depends only on the grid (no mask is ever FROZEN) and on jmin
     ! and jmax, which every rank has alike: summed once per grid change and level range (HALO RULES 5)
@@ -824,6 +829,7 @@ call update_bdry__start (scaling(S_VELO,:),                 l+1)
     type(Float_Field), intent(inout), target :: scaling, wavelet
 
     integer :: d, jmin, jmax, l
+    logical :: current
 
     if (present(jmin_in)) then
        jmin = jmin_in
@@ -844,6 +850,7 @@ call update_bdry__start (scaling(S_VELO,:),                 l+1)
 
     call update_bdry1 (wavelet, max (jmin, level_start), jmax, 809)
     call update_bdry1 (scaling, jmin,                    jmax, 810)
+    current = halo_current (scaling) ! every level: on exit the halos of the levels below jmax are current again (HALO RULES 13)
 
     scaling%bdry_uptodate = .false.
     do l = jmin, jmax-1
@@ -867,6 +874,7 @@ call update_bdry__start (scaling(S_VELO,:),                 l+1)
        scaling%bdry_uptodate = .false.
        if (l < jmax-1) call update_bdry (scaling, l+1, 827) ! next level's Prolong_scalar reads these as halo parents
     end do
+    call keep_halo_below (scaling, jmax, current)
   end subroutine inverse_scalar_transform_0
   
 
@@ -878,6 +886,7 @@ call update_bdry__start (scaling(S_VELO,:),                 l+1)
     type(Float_Field), intent(inout), target :: scaling(:), wavelet(:)
 
     integer :: d, jmin, jmax, k, l
+    logical :: current(size(scaling))
 
     if (present(jmin_in)) then
        jmin = jmin_in
@@ -898,6 +907,7 @@ call update_bdry__start (scaling(S_VELO,:),                 l+1)
 
     call update_bdry1 (wavelet, max (jmin, level_start), jmax, 811)
     call update_bdry1 (scaling, jmin,                    jmax, 812)
+    current = halo_current (scaling) ! every level: on exit the halos of the levels below jmax are current again (HALO RULES 13)
 
     scaling%bdry_uptodate = .false.
     do l = jmin, jmax-1
@@ -925,6 +935,7 @@ call update_bdry__start (scaling(S_VELO,:),                 l+1)
        scaling%bdry_uptodate = .false.
        if (l < jmax-1) call update_bdry (scaling, l+1, 828) ! next level's Prolong_scalar reads these as halo parents
     end do
+    call keep_halo_below (scaling, jmax, current)
   end subroutine inverse_scalar_transform_1
   
   
@@ -935,6 +946,7 @@ call update_bdry__start (scaling(S_VELO,:),                 l+1)
     type(Float_Field), target :: scaling, wavelet
     
     integer :: d, jmin, jmax, l
+    logical :: current
 
     if (present(jmin_in)) then
        jmin = jmin_in
@@ -955,6 +967,7 @@ call update_bdry__start (scaling(S_VELO,:),                 l+1)
 
     call update_bdry1 (wavelet, max (jmin, level_start), jmax, 813)
     call update_bdry1 (scaling, jmin,                    jmax, 814)
+    current = halo_current (scaling) ! every level: on exit the halos of the levels below jmax are current again (HALO RULES 13)
 
     scaling%bdry_uptodate = .false.
     do l = jmin, jmax-1
@@ -984,6 +997,7 @@ call update_bdry__start (scaling(S_VELO,:),                 l+1)
 
        if (l < jmax-1) call update_bdry__start (scaling, l+1) ! for next outer velocity
     end do
+    call keep_halo_below (scaling, jmax, current)
   end subroutine inverse_velo_transform_0
   
   
@@ -995,6 +1009,7 @@ call update_bdry__start (scaling(S_VELO,:),                 l+1)
     type(Float_Field), intent(inout), target :: scaling(:), wavelet(:)
 
     integer :: d, jmin, jmax, k, l
+    logical :: current(size(scaling))
 
     if (present(jmin_in)) then
        jmin = jmin_in
@@ -1015,6 +1030,7 @@ call update_bdry__start (scaling(S_VELO,:),                 l+1)
 
     call update_bdry1 (wavelet, max (jmin, level_start), jmax, 817)
     call update_bdry1 (scaling, jmin,                    jmax, 818)
+    current = halo_current (scaling) ! every level: on exit the halos of the levels below jmax are current again (HALO RULES 13)
 
     scaling%bdry_uptodate = .false.
     do l = jmin, jmax-1
@@ -1048,6 +1064,7 @@ call update_bdry__start (scaling(S_VELO,:),                 l+1)
 
        if (l < jmax-1) call update_bdry__start (scaling, l+1) ! for next outer velocity
     end do
+    call keep_halo_below (scaling, jmax, current)
   end subroutine inverse_velo_transform_1
   
 

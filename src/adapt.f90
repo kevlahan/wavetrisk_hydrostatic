@@ -480,6 +480,7 @@ contains
     dst%bdry_tag      = src%bdry_tag
     dst%bdry_uptodate = src%bdry_uptodate
     dst%bdry_epoch    = src%bdry_epoch
+    dst%bdry_below    = src%bdry_below
     do d = 1, size (src%data)
        n = src%data(d)%length ! the storage beyond it is spare (dyn_arrays grown_size) and is never read
        dst%data(d)%length    = n

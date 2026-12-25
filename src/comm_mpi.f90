@@ -1,8 +1,8 @@
 ! HALO RULES
 !
 ! Each Float_Field has a flag, bdry_uptodate, and an epoch, bdry_epoch. Its halos are current (halo_current) when
-! the flag is set and the epoch equals halo_epoch: every halo slot that an exchange feeds holds its owner's value (but
-! for the spare row -3, rule 12).
+! the flag is set, the epoch equals halo_epoch and no level is excepted (bdry_below, rule 13): every halo slot that an
+! exchange feeds holds its owner's value (but for the spare row -3, rule 12).
 !
 ! 1. Readers. A routine that reads a field's halo calls update_bdry on it first. update_bdry returns at once
 !    when the halos are current, so the call is cheap and is never left out "because the caller has done it".
@@ -100,6 +100,14 @@
 !    in pack_spare and unpk_spare (create_pack_st), and masks and geometry are exchanged there; the plans of the
 !    Float_Fields (compile_boundary_groups, compile_local_copies) leave them out. So a fed slot of row -3 never holds its
 !    owner's value of a Float_Field, and must not be read.
+! 13. What is sent. An exchange sends only what is stale: of an array, the fields whose halos are not current, and of a
+!    field the levels that are not. An inverse wavelet transform exchanges each level below its finest one after the last
+!    write to it, so on exit only the finest level is stale. It says so with keep_halo_below (field, jmax, current), current
+!    being halo_current on entry (the levels it does not write must have been current): the flag is set and bdry_below = jmax.
+!    Such a field is not halo_current; the next exchange sends levels bdry_below .. level_end only and makes it current.
+!    After the last exchange of a level the transform may write only unfed slots there (zero_penta_corners). A writer
+!    needs nothing new: bdry_uptodate = .false. (rule 2) makes every level stale. The flags, bdry_below and the levels are
+!    alike on all ranks, so sender and receiver leave out the same fields and levels.
 
 module comm_mpi_mod
 
@@ -133,7 +141,7 @@ module comm_mpi_mod
   public :: gather_int, gather_vec, sum_int, sync_array, sync_max_real, sync_max_int, sync_min_int, sync_min_real, sum_real
   public :: XSUM_LIMBS, xsum_add, xsum_global, xsum_global_n
   public :: update_bdry, update_bdry1, update_bdry__finish, update_bdry__start
-  public :: Halo_Free_Runs, get_halo_free_runs, halo_epoch
+  public :: Halo_Free_Runs, get_halo_free_runs, halo_current, halo_epoch, keep_halo_below
   public :: write_level_mpi, write_load_conn
 
   integer                         :: nreq
@@ -235,7 +243,8 @@ module comm_mpi_mod
   end type Boundary_Plan
 
   type :: Boundary_Field
-     type(Float_Field), pointer :: field => null()
+     type(Float_Field),   pointer :: field => null()
+     type(Boundary_Plan), pointer :: plan  => null() ! the levels of this field that the exchange sends
   end type Boundary_Field
 
   type(Boundary_Plan), pointer :: boundary_plans => null()
@@ -269,12 +278,33 @@ contains
 
 
   elemental logical function halo_current (field)
-    ! True if every fed halo slot of the field holds its owner's value: no write since the last full exchange
-    ! (bdry_uptodate) and no change of the communication structure since then (bdry_epoch)
+    ! True if every fed halo slot of the field holds its owner's value
     type(Float_Field), intent(in) :: field
 
-    halo_current = field%bdry_uptodate .and. field%bdry_epoch == halo_epoch
+    halo_current = first_stale_level (field) > level_end
   end function halo_current
+
+  elemental integer function first_stale_level (field)
+    ! The lowest level whose halos an exchange must send: the lowest exchanged level if the field was written since its last
+    ! full exchange (bdry_uptodate) or the communication structure changed since then (bdry_epoch), else bdry_below
+    type(Float_Field), intent(in) :: field
+
+    first_stale_level = max (level_start-1, ROOT_LEVEL)
+    if (field%bdry_uptodate .and. field%bdry_epoch == halo_epoch) first_stale_level = max (first_stale_level, field%bdry_below)
+  end function first_stale_level
+
+  elemental subroutine keep_halo_below (field, l, current)
+    ! For an inverse wavelet transform (HALO RULES 13): if current, the halos of all levels below l hold their owners'
+    ! values, and those of levels l and finer are stale
+    type(Float_Field), intent(inout) :: field
+    integer,           intent(in)    :: l
+    logical,           intent(in)    :: current
+
+    if (.not. current) return
+    field%bdry_uptodate = .true.
+    field%bdry_epoch    = halo_epoch
+    field%bdry_below    = l
+  end subroutine keep_halo_below
 
   subroutine invalidate_boundary_plans
     type(Boundary_Plan), pointer :: old
@@ -666,62 +696,53 @@ contains
     copies = work(:used)
   end subroutine compile_local_copies
 
-  logical function same_rank_copy (local)
-    logical, intent(in), optional :: local
-
-    same_rank_copy = .false.
-    if (present(local)) same_rank_copy = local
-  end function same_rank_copy
-
-  subroutine copy_local_cached(fields, plan)
-    ! Copies the halo slots of the plan's levels between Domains on this rank, field by field, pair by pair in the plan's
-    ! order (the order of the uncached copy it replaces: the same writes, the last one standing where two meet)
+  subroutine copy_local_cached(fields)
+    ! Copies the halo slots of each field's plan between Domains on this rank, field by field, pair by pair in the plan's
+    ! order (where two writes meet, the last one stands)
     type(Boundary_Field), intent(in) :: fields(:)
-    type(Boundary_Plan), intent(in) :: plan
 
     integer :: f, g, i, id, kind, s, d
 
     do f = 1, size(fields)
        kind = fields(f)%field%pos
-       do g = 1, size(plan%local)
-          s = plan%local(g)%src
-          d = plan%local(g)%dest
-          do i = 1, plan%local(g)%to(kind)%length
-             id = plan%local(g)%to(kind)%elts(i)
-             fields(f)%field%data(d)%elts(abs(id)+1) = fields(f)%field%data(s)%elts(plan%local(g)%from(kind)%elts(i)+1)
+       associate (local => fields(f)%plan%local)
+       do g = 1, size(local)
+          s = local(g)%src
+          d = local(g)%dest
+          do i = 1, local(g)%to(kind)%length
+             id = local(g)%to(kind)%elts(i)
+             fields(f)%field%data(d)%elts(abs(id)+1) = fields(f)%field%data(s)%elts(local(g)%from(kind)%elts(i)+1)
              if (id < 0 .and. kind == AT_EDGE) &
                   fields(f)%field%data(d)%elts(abs(id)+1) = -fields(f)%field%data(d)%elts(abs(id)+1)
           end do
        end do
+       end associate
     end do
   end subroutine copy_local_cached
 
-  subroutine prepare_cached_boundary(fields, plan)
-    ! Packs the send buffer: for each outgoing group (Domain pair) in the plan's order, the group's slots of each field in
-    ! turn. The buffer is filled field by field (each field's slots of all groups while the field is in cache), at the
-    ! same places as group by group; the lengths and offsets are those of every rank (zero for a rank that is no peer).
+  subroutine prepare_cached_boundary(fields)
+    ! Sets the message lengths and offsets of every rank (zero for a rank that is no peer) and packs the send buffer. The
+    ! message to a rank holds the fields in turn, and for each field the slots of the outgoing groups (Domain pairs) of its
+    ! plan, in the plan's order
     type(Boundary_Field), intent(in) :: fields(:)
-    type(Boundary_Plan), intent(in) :: plan
 
-    integer :: counts(AT_NODE:AT_EDGE), kind, peer, group, f, n, i, m
-    integer :: before(AT_NODE:AT_EDGE,size(fields)), base(size(plan%outgoing)+1)
-
-    counts = 0
-    do f = 1, size(fields)
-       kind = fields(f)%field%pos
-       before(:,f) = counts ! fields of each kind before field f
-       counts(kind) = counts(kind)+1
-    end do
+    integer :: f, group, i, kind, m, peer
+    integer :: place(n_process) ! where the next slots for each rank go
 
     send_lengths = 0
     recv_lengths = 0
-    do i = 1, size(plan%send_peers)
-       peer = plan%send_peers(i)
-       send_lengths(peer) = counts(AT_NODE)*plan%outgoing_count(AT_NODE,peer) + counts(AT_EDGE)*plan%outgoing_count(AT_EDGE,peer)
-    end do
-    do i = 1, size(plan%recv_peers)
-       peer = plan%recv_peers(i)
-       recv_lengths(peer) = counts(AT_NODE)*plan%incoming_count(AT_NODE,peer) + counts(AT_EDGE)*plan%incoming_count(AT_EDGE,peer)
+    do f = 1, size(fields)
+       kind = fields(f)%field%pos
+       associate (plan => fields(f)%plan)
+         do i = 1, size(plan%send_peers)
+            peer = plan%send_peers(i)
+            send_lengths(peer) = send_lengths(peer) + plan%outgoing_count(kind,peer)
+         end do
+         do i = 1, size(plan%recv_peers)
+            peer = plan%recv_peers(i)
+            recv_lengths(peer) = recv_lengths(peer) + plan%incoming_count(kind,peer)
+         end do
+       end associate
     end do
     send_buf%length = 0
     recv_buf%length = 0
@@ -736,59 +757,48 @@ contains
     end if
     if (.not. allocated(send_buf%elts)) allocate(send_buf%elts(send_buf%length))
 
-    ! base(group): place before the group's block (its slots of all fields, field by field)
-    base(1) = 0
-    do group = 1, size(plan%outgoing)
-       base(group+1) = base(group) + sum(counts*plan%outgoing(group)%slots%length)
-    end do
+    place = send_offsets(1:n_process)
     do f = 1, size(fields)
        kind = fields(f)%field%pos
-       do group = 1, size(plan%outgoing)
-          m = plan%outgoing(group)%slots(kind)%length
-          if (m == 0) cycle
-          n = base(group) + sum(before(:,f)*plan%outgoing(group)%slots%length)
-          call gather_slots(fields(f)%field%data(plan%outgoing(group)%domain)%elts, plan%outgoing(group)%idx(kind)%elts, &
-                            send_buf%elts(n+1:n+m), m)
+       do group = 1, size(fields(f)%plan%outgoing)
+          associate(g => fields(f)%plan%outgoing(group))
+            m = g%slots(kind)%length
+            if (m == 0) cycle
+            call gather_slots(fields(f)%field%data(g%domain)%elts, g%idx(kind)%elts, &
+                              send_buf%elts(place(g%peer)+1:place(g%peer)+m), m)
+            place(g%peer) = place(g%peer) + m
+          end associate
        end do
     end do
-    if (base(size(plan%outgoing)+1) /= send_buf%length) error stop 'cached boundary send count mismatch'
+    if (any(place /= send_offsets(1:n_process) + send_lengths(1:n_process))) error stop 'cached boundary send count mismatch'
   end subroutine prepare_cached_boundary
 
-  subroutine install_cached_boundary(fields, plan)
+  subroutine install_cached_boundary(fields)
     ! Unpacks the receive buffer (laid out as prepare_cached_boundary lays out the send buffer), field by field: within a
     ! field the groups, and the slots of a group, are written in the plan's order, so a slot written twice keeps the last value
     type(Boundary_Field), intent(in) :: fields(:)
-    type(Boundary_Plan), intent(in) :: plan
 
-    integer :: counts(AT_NODE:AT_EDGE), group, f, kind, n, m
-    integer :: before(AT_NODE:AT_EDGE,size(fields)), base(size(plan%incoming)+1)
+    integer :: f, group, kind, m, n
+    integer :: place(n_process)
 
-    counts = 0
+    place = recv_offsets(1:n_process)
     do f = 1, size(fields)
        kind = fields(f)%field%pos
-       before(:,f) = counts
-       counts(kind) = counts(kind)+1
-    end do
-    base(1) = 0
-    do group = 1, size(plan%incoming)
-       base(group+1) = base(group) + sum(counts*plan%incoming(group)%slots%length)
-    end do
-    do f = 1, size(fields)
-       kind = fields(f)%field%pos
-       do group = 1, size(plan%incoming)
-          m = plan%incoming(group)%slots(kind)%length
-          if (m == 0) cycle
-          n = base(group) + sum(before(:,f)*plan%incoming(group)%slots%length)
-          associate(g => plan%incoming(group))
+       do group = 1, size(fields(f)%plan%incoming)
+          associate(g => fields(f)%plan%incoming(group))
+            m = g%slots(kind)%length
+            if (m == 0) cycle
+            n = place(g%peer)
             if (kind == AT_EDGE) then
                call scatter_slots_signed(fields(f)%field%data(g%domain)%elts, g%idx(kind)%elts, g%neg, recv_buf%elts(n+1:n+m), m)
             else
                call scatter_slots(fields(f)%field%data(g%domain)%elts, g%idx(kind)%elts, recv_buf%elts(n+1:n+m), m)
             end if
+            place(g%peer) = n + m
           end associate
        end do
     end do
-    if (base(size(plan%incoming)+1) /= recv_buf%length) error stop 'cached boundary receive count mismatch'
+    if (any(place /= recv_offsets(1:n_process) + recv_lengths(1:n_process))) error stop 'cached boundary receive count mismatch'
   end subroutine install_cached_boundary
 
   subroutine gather_slots(data, idx, buf, m)
@@ -828,10 +838,9 @@ contains
     end do
   end subroutine scatter_slots_signed
 
-  subroutine post_boundary_exchange(tag, plan)
+  subroutine post_boundary_exchange(tag)
     ! Size the receive buffer and post all receives, then all sends, in ascending rank order
     integer, intent(in) :: tag
-    type(Boundary_Plan), pointer, intent(in) :: plan
 
     if (.not. allocated(recv_buf%elts)) then
        allocate(recv_buf%elts(recv_buf%length))
@@ -841,17 +850,16 @@ contains
     end if
 
     nreq = 0
-    call post_boundary_requests(tag, plan%recv_peers, .true.)
-    call post_boundary_requests(tag, plan%send_peers, .false.)
+    call post_boundary_requests(tag, .true.)
+    call post_boundary_requests(tag, .false.)
   end subroutine post_boundary_exchange
 
-  subroutine post_boundary_requests(tag, peers, incoming)
-    integer, intent(in) :: tag, peers(:)
+  subroutine post_boundary_requests(tag, incoming)
+    integer, intent(in) :: tag
     logical, intent(in) :: incoming
-    integer :: i, peer, offset, length
+    integer :: peer, offset, length
 
-    do i = 1, size(peers)
-       peer = peers(i)
+    do peer = 1, n_process
        if (peer == rank+1) cycle
        if (incoming) then
           length = recv_lengths(peer)
@@ -1977,124 +1985,134 @@ contains
   subroutine update_bdry__start1_0( field, l_start, l_end)
     implicit none
 
-    type(Float_Field), intent(inout) :: field
-    integer,           intent(in)    :: l_start, l_end
-
-    integer :: tag
-    type(Boundary_Plan), pointer :: plan
-
-    if (halo_current (field)) return
-
-    tag = TAG_BDRY_S
-    field%bdry_tag = tag
-
-    plan => get_boundary_plan(l_start, l_end)
-    call prepare_boundary_0(field, plan)
-
-    call post_boundary_exchange(tag, plan)
-
-    call prepare_boundary_0(field, plan, local = .true.) ! Domains on this rank: the same levels as the plan
-  end subroutine update_bdry__start1_0
-
-
-  subroutine prepare_boundary_0(field, plan, local)
-    ! Packs the send buffer of the plan, or (local) makes the plan's same-rank copies
     type(Float_Field), intent(inout), target :: field
-    type(Boundary_Plan), intent(in) :: plan
-    logical, intent(in), optional :: local
+    integer,           intent(in)            :: l_start, l_end
+
     type(Boundary_Field) :: fields(1)
 
     fields(1)%field => field
-    if (same_rank_copy (local)) then
-       call copy_local_cached(fields, plan)
-    else
-       call prepare_cached_boundary(fields, plan)
-    end if
-  end subroutine prepare_boundary_0
+    call start_exchange (fields, l_start, l_end, TAG_BDRY_S)
+  end subroutine update_bdry__start1_0
+
 
   subroutine update_bdry__start1_1 (field, l_start, l_end)
     implicit none
 
-    type(Float_Field), intent(inout) :: field(:)
-    integer,           intent(in)    :: l_start, l_end
+    type(Float_Field), intent(inout), target :: field(:)
+    integer,           intent(in)            :: l_start, l_end
 
-    integer :: tag
-    type(Boundary_Plan), pointer :: plan
+    type(Boundary_Field) :: fields(size(field))
 
-    if (all (halo_current (field))) return
-
-    tag = TAG_BDRY_V
-    field%bdry_tag = tag
-
-    plan => get_boundary_plan(l_start, l_end)
-    call prepare_boundary_1(field, plan)
-
-    call post_boundary_exchange(tag, plan)
-
-    call prepare_boundary_1(field, plan, local = .true.) ! Domains on this rank: the same levels as the plan
+    call list_fields_1 (field, fields)
+    call start_exchange (fields, l_start, l_end, TAG_BDRY_V)
   end subroutine update_bdry__start1_1
 
 
-  subroutine prepare_boundary_1(field, plan, local)
-    type(Float_Field), intent(inout), target :: field(:)
-    type(Boundary_Plan), intent(in) :: plan
-    logical, intent(in), optional :: local
+  subroutine update_bdry__start1_2 (field, l_start, l_end)
+    implicit none
+
+    type(Float_Field), intent(inout), target :: field(:,:)
+    integer,           intent(in)            :: l_start, l_end
+
     type(Boundary_Field) :: fields(size(field))
+
+    call list_fields_2 (field, fields)
+    call start_exchange (fields, l_start, l_end, TAG_BDRY_A)
+  end subroutine update_bdry__start1_2
+
+
+  subroutine list_fields_1 (field, fields)
+    type(Float_Field),    intent(inout), target :: field(:)
+    type(Boundary_Field), intent(out)           :: fields(:)
     integer :: a
 
     do a = 1, size(field)
        fields(a)%field => field(a)
     end do
-    if (same_rank_copy (local)) then
-       call copy_local_cached(fields, plan)
-    else
-       call prepare_cached_boundary(fields, plan)
-    end if
-  end subroutine prepare_boundary_1
-
-  subroutine update_bdry__start1_2 (field, l_start, l_end)
-    implicit none
-
-    type(Float_Field), intent(inout) :: field(:,:)
-    integer,           intent(in)    :: l_start, l_end
-
-    integer :: tag
-    type(Boundary_Plan), pointer :: plan
-
-    if (all (halo_current (field))) return
-
-    tag = TAG_BDRY_A
-    field%bdry_tag = tag
-
-    plan => get_boundary_plan(l_start, l_end)
-    call prepare_boundary_2(field, plan)
-
-    call post_boundary_exchange(tag, plan)
-
-    call prepare_boundary_2(field, plan, local = .true.) ! Domains on this rank: the same levels as the plan
-  end subroutine update_bdry__start1_2
+  end subroutine list_fields_1
 
 
-  subroutine prepare_boundary_2(field, plan, local)
-    type(Float_Field), intent(inout), target :: field(:,:)
-    type(Boundary_Plan), intent(in) :: plan
-    logical, intent(in), optional :: local
-    type(Boundary_Field) :: fields(size(field))
-    integer :: a, b, index
+  subroutine list_fields_2 (field, fields)
+    type(Float_Field),    intent(inout), target :: field(:,:)
+    type(Boundary_Field), intent(out)           :: fields(:)
+    integer :: a, b
 
-    index = 0
     do b = 1, size(field,2)
        do a = 1, size(field,1)
-          index = index+1
-          fields(index)%field => field(a,b)
+          fields((b-1)*size(field,1)+a)%field => field(a,b)
        end do
     end do
-    if (same_rank_copy (local)) then
-       call copy_local_cached(fields, plan)
-    else
-       call prepare_cached_boundary(fields, plan)
-    end if
-  end subroutine prepare_boundary_2
+  end subroutine list_fields_2
+
+
+  subroutine select_stale (fields, l_start, l_end, n)
+    ! Keeps in fields(1:n), in order, the fields with a stale level in l_start .. l_end, each with the plan of its stale
+    ! levels (HALO RULES 13)
+    type(Boundary_Field), intent(inout) :: fields(:)
+    integer,              intent(in)    :: l_start, l_end
+    integer,              intent(out)   :: n
+    integer :: f, first
+
+    n = 0
+    do f = 1, size(fields)
+       first = max (l_start, first_stale_level (fields(f)%field))
+       if (first > l_end) cycle
+       n = n + 1
+       fields(n)%field => fields(f)%field
+       fields(n)%plan  => get_boundary_plan (first, l_end)
+    end do
+  end subroutine select_stale
+
+
+  subroutine start_exchange (fields, l_start, l_end, tag)
+    ! Sends the stale levels of l_start .. l_end of the fields, all in one message per pair of ranks, and copies them
+    ! between the Domains on this rank
+    type(Boundary_Field), intent(inout) :: fields(:)
+    integer,              intent(in)    :: l_start, l_end, tag
+    integer :: f, n
+
+    call select_stale (fields, l_start, l_end, n)
+    if (n == 0) return
+
+    do f = 1, n
+       fields(f)%field%bdry_tag = tag
+    end do
+    call prepare_cached_boundary (fields(1:n))
+    call post_boundary_exchange (tag)
+    call copy_local_cached (fields(1:n))
+  end subroutine start_exchange
+
+
+  subroutine finish_exchange (fields, l_start, l_end)
+    ! Receives what start_exchange sent for the same fields and levels
+    type(Boundary_Field), intent(inout) :: fields(:)
+    integer,              intent(in)    :: l_start, l_end
+    integer :: f, n
+
+    call select_stale (fields, l_start, l_end, n) ! as at the start: neither the fields nor their flags changed (HALO RULES 4)
+    if (n == 0) return
+
+    do f = 1, n
+       if (fields(f)%field%bdry_tag == -1) error stop "update_bdry__finish: finish without matching start"
+    end do
+
+    if (nreq > 0) call MPI_Waitall (nreq, req(1:nreq), MPI_STATUSES_IGNORE)
+    call install_cached_boundary (fields(1:n))
+
+    ! The halos are current if the range covered every stale level (as update_bdry with l = NONE does)
+    do f = 1, n
+       associate (field => fields(f)%field)
+         if (l_start <= first_stale_level (field) .and. l_end >= level_end) then
+            field%bdry_uptodate = .true.
+            field%bdry_epoch    = halo_epoch
+            field%bdry_below    = huge (1)
+         end if
+         field%bdry_tag = -1
+       end associate
+    end do
+    nreq = 0
+  end subroutine finish_exchange
+
 
   subroutine update_bdry__finish_0(field, l)
     implicit none
@@ -2143,138 +2161,42 @@ contains
   subroutine update_bdry__finish1_0 (field, l_start, l_end)
     implicit none
 
-    type(Float_Field), intent(inout) :: field
-    integer,           intent(in)    :: l_start, l_end
-
-
-    if (halo_current (field)) return
-
-    if (field%bdry_tag == -1) then
-       error stop "update_bdry__finish1_0: finish without start"
-    end if
-
-    if (nreq > 0) call MPI_Waitall (nreq, req(1:nreq), MPI_STATUSES_IGNORE)
-
-    call finish_cached_boundary_0(field, l_start, l_end)
-
-    ! A ranged exchange makes the halos current only if it covered every level, max (level_start-1, ROOT_LEVEL)..level_end
-    ! (as update_bdry with l = NONE): with a computational root level there is no level below level_start
-    if (l_start <= max (level_start-1, ROOT_LEVEL) .and. l_end >= level_end) then
-       field%bdry_uptodate = .true.
-       field%bdry_epoch    = halo_epoch
-    end if
-
-    field%bdry_tag = -1
-    nreq = 0
-  end subroutine update_bdry__finish1_0
-
-
-  subroutine finish_cached_boundary_0(field, l_start, l_end)
     type(Float_Field), intent(inout), target :: field
-    integer, intent(in) :: l_start, l_end
+    integer,           intent(in)            :: l_start, l_end
+
     type(Boundary_Field) :: fields(1)
-    type(Boundary_Plan), pointer :: plan
 
     fields(1)%field => field
-    plan => get_boundary_plan(l_start, l_end)
-    call install_cached_boundary(fields, plan)
-  end subroutine finish_cached_boundary_0
+    call finish_exchange (fields, l_start, l_end)
+  end subroutine update_bdry__finish1_0
 
 
   subroutine update_bdry__finish1_1 (field, l_start, l_end)
     ! Complete boundary communication for a rank-1 field array.
     implicit none
 
-    type(Float_Field), intent(inout) :: field(:)
-    integer,           intent(in)    :: l_start, l_end
-
-
-    if (all (halo_current (field))) return
-
-    if (.not. all(halo_current (field) .or. field%bdry_tag /= -1)) then
-       error stop &
-            "update_bdry__finish1_1: finish without matching start"
-    end if
-
-    if (nreq > 0) call MPI_Waitall (nreq, req(1:nreq), MPI_STATUSES_IGNORE)
-
-    call finish_cached_boundary_1(field, l_start, l_end)
-
-    ! A ranged exchange makes the halos current only if it covered every level, max (level_start-1, ROOT_LEVEL)..level_end
-    ! (as update_bdry with l = NONE): with a computational root level there is no level below level_start
-    if (l_start <= max (level_start-1, ROOT_LEVEL) .and. l_end >= level_end) then
-       field%bdry_uptodate = .true.
-       field%bdry_epoch    = halo_epoch
-    end if
-
-    field%bdry_tag = -1
-    nreq = 0
-  end subroutine update_bdry__finish1_1
-
-
-  subroutine finish_cached_boundary_1(field, l_start, l_end)
     type(Float_Field), intent(inout), target :: field(:)
-    integer, intent(in) :: l_start, l_end
-    type(Boundary_Field) :: fields(size(field))
-    type(Boundary_Plan), pointer :: plan
-    integer :: a
+    integer,           intent(in)            :: l_start, l_end
 
-    do a = 1, size(field)
-       fields(a)%field => field(a)
-    end do
-    plan => get_boundary_plan(l_start, l_end)
-    call install_cached_boundary(fields, plan)
-  end subroutine finish_cached_boundary_1
+    type(Boundary_Field) :: fields(size(field))
+
+    call list_fields_1 (field, fields)
+    call finish_exchange (fields, l_start, l_end)
+  end subroutine update_bdry__finish1_1
 
 
   subroutine update_bdry__finish1_2 (field, l_start, l_end)
     ! Complete boundary communication for a rank-2 field array.
     implicit none
 
-    type(Float_Field), intent(inout) :: field(:,:)
-    integer,           intent(in)    :: l_start, l_end
-
-
-    if (all (halo_current (field))) return
-
-    if (.not. all(halo_current (field) .or. field%bdry_tag /= -1)) then
-       error stop &
-            "update_bdry__finish1_2: finish without matching start"
-    end if
-
-    if (nreq > 0) call MPI_Waitall (nreq, req(1:nreq), MPI_STATUSES_IGNORE)
-
-    call finish_cached_boundary_2(field, l_start, l_end)
-
-    ! A ranged exchange makes the halos current only if it covered every level, max (level_start-1, ROOT_LEVEL)..level_end
-    ! (as update_bdry with l = NONE): with a computational root level there is no level below level_start
-    if (l_start <= max (level_start-1, ROOT_LEVEL) .and. l_end >= level_end) then
-       field%bdry_uptodate = .true.
-       field%bdry_epoch    = halo_epoch
-    end if
-
-    field%bdry_tag = -1
-    nreq = 0
-  end subroutine update_bdry__finish1_2
-
-
-  subroutine finish_cached_boundary_2(field, l_start, l_end)
     type(Float_Field), intent(inout), target :: field(:,:)
-    integer, intent(in) :: l_start, l_end
-    type(Boundary_Field) :: fields(size(field))
-    type(Boundary_Plan), pointer :: plan
-    integer :: a, b, index
+    integer,           intent(in)            :: l_start, l_end
 
-    index = 0
-    do b = 1, size(field,2)
-       do a = 1, size(field,1)
-          index = index+1
-          fields(index)%field => field(a,b)
-       end do
-    end do
-    plan => get_boundary_plan(l_start, l_end)
-    call install_cached_boundary(fields, plan)
-  end subroutine finish_cached_boundary_2
+    type(Boundary_Field) :: fields(size(field))
+
+    call list_fields_2 (field, fields)
+    call finish_exchange (fields, l_start, l_end)
+  end subroutine update_bdry__finish1_2
 
 
   subroutine comm_nodes3_mpi(get, set)
