@@ -31,7 +31,7 @@ module domain_mod
   public :: init_Domain, add_bdry_patch_Domain, add_patch_Domain, extend_Domain, set_neigh_Domain
   public :: idx, idx2, idx__fast, idx_hex, idx_hex_LORT, idx_hex_LORT2, idx_hex_UPLT, idx_hex_UPLT2, ed_idx, id_edge, tri_idx
   public :: nidx, is_penta, find_neigh_bdry_patch_domain, find_neigh_patch2_domain, find_neigh_patch_domain
-  public :: par_side, get_offs_Domain, get_offs_Domain5
+  public :: par_side, get_offs_Domain, get_offs_Domain5, store_offs_Domain
   public :: root_below_len, root_below_triarea
   public :: extend_fields
 
@@ -48,6 +48,11 @@ module domain_mod
   interface init_field
      procedure :: init_Float_Field, init_Int_Field, init_Logical_Field
   end interface init_field
+
+  type Patch_Offs ! what get_offs_Domain returns for a patch
+     integer :: offs(N_BDRY+1), dims(2,N_BDRY+1)
+     logical :: inner_bdry(4)
+  end type Patch_Offs
 
   ! Objects same on all zlevels
   type Domain
@@ -77,6 +82,8 @@ module domain_mod
      type(RF_Wgt_Array)                         :: R_F_wgt
      type(Patch_Array)                          :: patch
      type(Bdry_Patch_Array)                     :: bdry_patch
+     type(Patch_Offs), allocatable              :: patch_offs(:)         ! per patch, valid if offs_stored
+     logical                                    :: offs_stored = .false. ! see store_offs_Domain
 
      ! Communication
      type(Int_Array)                                          :: send_pa_all
@@ -302,6 +309,7 @@ contains
 
     p = self%patch%length
 
+    self%offs_stored = .false.
     call append (self%lev(level), p)
     call append (self%patch, Patch (self%node%length, level, 0, 0, 0, .false.))
 
@@ -321,6 +329,7 @@ contains
 
     p = self%bdry_patch%length
 
+    self%offs_stored = .false.
     call append (self%bdry_patch, Bdry_Patch (self%node%length, side, 0))
 
     call extend_Domain (self, BDRY_THICKNESS * PATCH_SIZE)
@@ -921,7 +930,32 @@ contains
   end subroutine get_offs_Domain5
 
   
+  subroutine store_offs_Domain (self)
+    ! Stores the index offsets of every patch, which get_offs_Domain then copies. They depend on the patches, the boundary
+    ! patches and the neighbours of the patches: every routine that adds a patch or a boundary patch, or changes a
+    ! neighbour (patch%neigh) or a side (bdry_patch%side), must set offs_stored to .false. first. From then on
+    ! get_offs_Domain computes the offsets at each call, until they are stored again (post_refine, once the patches are
+    ! connected).
+    implicit none
+    type(Domain), intent(inout) :: self
+
+    integer                       :: p
+    type(Patch_Offs), allocatable :: new(:)
+
+    if (self%offs_stored) return
+
+    allocate (new(self%patch%length))
+    do p = 1, self%patch%length
+       call get_offs_Domain (self, p-1, new(p)%offs, new(p)%dims, new(p)%inner_bdry)
+    end do
+    call move_alloc (new, self%patch_offs)
+    self%offs_stored = .true.
+  end subroutine store_offs_Domain
+
+
   pure subroutine get_offs_Domain(self, p, offs, dims, inner_bdry)
+    ! Index offsets and dimensions of patch p (from 0) and of its N_BDRY neighbours, as idx takes them; inner_bdry: the
+    ! neighbours on the four sides that lie in this Domain
     implicit none
 
     type(Domain), intent(in)            :: self
@@ -932,6 +966,13 @@ contains
 
     integer :: i, n
     integer :: bdry, side
+
+    if (self%offs_stored) then
+       offs = self%patch_offs(p+1)%offs
+       dims = self%patch_offs(p+1)%dims
+       if (present(inner_bdry)) inner_bdry = self%patch_offs(p+1)%inner_bdry
+       return
+    end if
 
     offs = -1
     dims = 0

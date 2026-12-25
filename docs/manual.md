@@ -1171,6 +1171,8 @@ Patch offset array <code>offs(N_BDRY+1)</code> contains the starting index in th
 
 Patch dimension array `dims(2, N_BDRY+1)` gives the dimensions of the current patch as `dims(2,0)` and neighbouring patches as `dims(2, NORTH)` etc.
 
+Subroutine `get_offs_Domain (dom, p, offs, dims)` returns both arrays for patch `p`. They are stored per patch once the patches are connected (`store_offs_Domain`, called by `post_refine`). A routine that adds a patch or a boundary patch, or changes a neighbour of a patch or the side of a boundary patch, must first set `dom%offs_stored = .false.`; `get_offs_Domain` then computes them at each call until they are stored again.
+
 Function `id = idx(i,j,offs,dims)` returns the element index for the hexagon node with coordinates '(i,j)' on the patch selected by 'offs' with dimensions 'dim'.
 
 The components of the grid elements are then found as:

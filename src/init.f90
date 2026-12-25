@@ -258,6 +258,7 @@ contains
        p = add_patch_Domain (grid(d), ROOT_LEVEL)
 
        grid(d)%patch%elts(p+1)%children = 0
+       grid(d)%offs_stored = .false.
        grid(d)%patch%elts(p+1)%neigh    = [ ( i_ , i_ = -1, -N_BDRY, -1 ) ]
     end do
 

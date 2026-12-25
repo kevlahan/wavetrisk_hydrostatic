@@ -263,6 +263,7 @@ contains
     extend_fields = .true.
 
     dom%patch%elts(p+1)%children = 0
+    dom%offs_stored = .false.
     dom%patch%elts(p+1)%neigh    = [ ( i_ , i_ = -1, -N_BDRY, -1 ) ]
 
     if (dom%node%length /= NSTORE) error stop "setup_scaffold: node storage of the root patch is not NSTORE"

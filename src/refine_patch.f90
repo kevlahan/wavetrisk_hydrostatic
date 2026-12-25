@@ -20,7 +20,7 @@ module refine_patch_mod
   use comm_mpi_mod,   only : comm_masks_mpi, comm_communication_mpi, comm_nodes9_mpi, comm_patch_conn_mpi, &
        merge_halo_marks, sum_int, sync_max_int
 
-  use domain_mod, only : add_patch_Domain, chd_offs, extend_fields, get_offs_Domain, grid, Domain, exner_fun, penal_node, &
+  use domain_mod, only : add_patch_Domain, chd_offs, extend_fields, get_offs_Domain, store_offs_Domain, grid, Domain, exner_fun, penal_node, &
        penal_edge, idx, &
        id_edge, is_penta, Kt, Kv, sso_param, tke, wav_tke, &
        topography, trend, wav_coeff, horiz_flux, Laplacian_scalar, Laplacian_vector, &
@@ -148,6 +148,7 @@ contains
           do p = MIN_LEVEL_PATCH+1, grid(d)%patch%length
              call connect_children (grid(d), p-1)
           end do
+          call store_offs_Domain (grid(d)) ! the patches of this pass are connected
        end do
 
        call comm_patch_conn_mpi
@@ -1042,6 +1043,7 @@ contains
              cycle
           else
              if (.not. n_chd == n_tmp) then
+                dom%offs_stored = .false.
                 dom%bdry_patch%elts(-n_tmp+1)%side = 0
                 dom%patch%elts(p_chd+1)%neigh(s) = n_chd
              end if
@@ -1130,6 +1132,7 @@ contains
     if (n_chd == 0) n_chd = - add_bdry_patch_Domain (dom, side)
 
     p_chd = dom%patch%elts(p_par+1)%children(c+1)
+    dom%offs_stored = .false.
     dom%patch%elts(p_chd+1)%neigh(s+1) = n_chd
   end subroutine attach_bdry
   
