@@ -49,7 +49,7 @@ module root_startup_mod
   use geom_mod,       only : mid_pt, project_on_sphere, sph2cart
   use init_mod,       only : assign_coord, ccentre, ccentre_penta, check_grid, coriolis, cpt_areas, cpt_triarea, lengths, &
        merged_triangle, midpt
-  use comm_mod,       only : create_comm, create_comm_pole, rot_direction, update_comm
+  use comm_mod,       only : create_comm, create_comm_pole, rot_direction, ROW_CODES, update_comm
   use comm_mpi_mod,   only : sum_int
   use coarse_grid_mod, only : dom_id_from_HR_id, zrotate
   use refine_patch_mod, only : area_post_comm, connect_children, get_areas, refine_patch1, refine_patch2, set_areas
@@ -244,8 +244,8 @@ contains
        do k = 1, 2
           call init (dom%pack(k,i_), 0)
           call init (dom%unpk(k,i_), 0)
-          call init (dom%pack_spare(k,i_), 0)
-          call init (dom%unpk_spare(k,i_), 0)
+          call init (dom%pack_rows(k,i_), 0)
+          call init (dom%unpk_rows(k,i_), 0)
        end do
     end do
     call init (dom%send_pa_all, 0)
@@ -440,7 +440,7 @@ contains
        do r = 1, dom%send_conn(src+1)%length, 4
           i  = dom%send_conn(src+1)%elts(r)
           j  = dom%send_conn(src+1)%elts(r+1)
-          pa = abs (dom%send_conn(src+1)%elts(r+2))
+          pa = dom%send_conn(src+1)%elts(r+2)/ROW_CODES
           e  = dom%send_conn(src+1)%elts(r+3)
           if (e /= NODE) cycle
           n = n + 1
@@ -832,7 +832,7 @@ contains
        do r = 1, dom%send_conn(src+1)%length, 4
           i  = dom%send_conn(src+1)%elts(r)
           j  = dom%send_conn(src+1)%elts(r+1)
-          pa = abs (dom%send_conn(src+1)%elts(r+2))
+          pa = dom%send_conn(src+1)%elts(r+2)/ROW_CODES
           e  = dom%send_conn(src+1)%elts(r+3)
           if (e /= NODE) cycle
           n = n + 1

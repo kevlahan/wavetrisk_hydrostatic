@@ -8,6 +8,8 @@
 #   WORK/bin/climate-J5_640     climate, PARAM=param_J5_640
 #   WORK/bin/drake-J6-poison    drake,   PARAM=param_J6, ZERO_POISON=true
 #   WORK/bin/climate-J5-poison  climate, PARAM=param_J5, ZERO_POISON=true
+#   WORK/bin/drake-J6-halo      drake,   PARAM=param_J6, HALO_POISON=true
+#   WORK/bin/climate-J5-halo    climate, PARAM=param_J5, HALO_POISON=true
 # All with the default optimized build (DEBUG=false). The grids (data/grids.tar.xz) are unpacked to WORK/grids unless
 # that directory exists. WORK/bin/BUILDINFO records the tree, the compiler and the executables' checksums.
 # The repository is never modified. Load the compiler and MPI modules first (manual, section 1).
@@ -22,19 +24,22 @@ if [ ! -d "$W/grids" ]; then
   tar xJf "$repo/data/grids.tar.xz" -C "$W" 2> "$W/grids-tar.err" || { cat "$W/grids-tar.err"; echo "BUILD FAILED: grids"; exit 5; }
 fi
 
-one() { # case param poison
-  local tag=$1-$2$([ $3 = true ] && echo -poison) d=$W/build-$1-$2$([ $3 = true ] && echo -poison)
+one() { # case param check (plain, poison: ZERO_POISON, halo: HALO_POISON)
+  local x=; [ $3 = plain ] || x=-$3
+  local tag=$1-$2$x d=$W/build-$1-$2$x opt=
+  case $3 in poison) opt=ZERO_POISON=true;; halo) opt=HALO_POISON=true;; esac
   cp -a "$W/tree" "$d"
-  ( cd "$d" && make -j$J TEST_CASE=$1 PARAM=param_$2 DEBUG=false ZERO_POISON=$3 > build.log 2>&1 ) || {
+  ( cd "$d" && make -j$J TEST_CASE=$1 PARAM=param_$2 DEBUG=false $opt > build.log 2>&1 ) || {
     echo "BUILD $tag FAILED (log $d/build.log):"; grep -m5 -B2 -A6 -i 'error' "$d/build.log"; return 1; }
-  local exe=$d/build/$1-param_$2-false$([ $3 = true ] && echo -poison)/$1
+  local exe=$d/build/$1-param_$2-false$x/$1
   grep -q -- '-ffp-contract=off' "$d/build.log" && ! grep -q -- '-O3' "$d/build.log" || {
     echo "BUILD $tag FLAGS: -ffp-contract=off missing or -O3 present"; return 1; }
   cp -p "$exe" "$W/bin/$tag"
   echo "BUILD $tag ok $(sha256sum "$W/bin/$tag" 2>/dev/null | cut -c1-12 || shasum -a 256 "$W/bin/$tag" | cut -c1-12)"
 }
 t0=$(date +%s)
-for c in "drake J6 false" "climate J5 false" "climate J5_640 false" "drake J6 true" "climate J5 true"; do
+for c in "drake J6 plain" "climate J5 plain" "climate J5_640 plain" "drake J6 poison" "climate J5 poison" \
+         "drake J6 halo" "climate J5 halo"; do
   one $c > "$W/build-$(echo $c | tr ' ' -).out" 2>&1 &
 done
 wait

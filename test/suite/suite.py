@@ -14,6 +14,8 @@ Groups (default: all but valgrind):
   layout     climate param_J5 == param_J5_640 (thresholds and dof at every step; fresh J5J7 and dense J5J7)
   drake      J6J7, 60 layers, mode_split, TKE closure off and on: the same self-consistency tests
   poison     ZERO_POISON builds: no NaN reaches a computed node, results identical to the plain build
+  halo       HALO_POISON builds: the halo slots that an exchange leaves out hold NaN, 1e30 or -1e30: results identical to the
+             plain build; and, as a control, not identical when an exchange leaves out one row too many
   reference  stored results (test/suite/ref): bitwise on the machine and build that stored them, else within tolerances
   valgrind   Memcheck: climate J5J7 and drake, a few steps with a save and a restart (slow: not in the default set)
 
@@ -84,6 +86,21 @@ for r, dw, env in (('V', DW, {'WT_EXPORT': ''}), ('G', NOSAVE, {'WT_REGRID': '0'
 run('zH', 'climate-J5-poison', 'climate', 64, dict(HS, dt_write=NOSAVE, resume=1), src=('cH0', 1), group='poison', nsteps=60)
 run('zD', 'climate-J5-poison', 'climate', 64, dict(HS, tol=0, dt_write=0.012), group='poison', nsteps=30)
 run('zT', 'drake-J6-poison', 'drake', 64, dict(DR, dt_write=NOSAVE), {'WT_TKE': '1'}, group='poison', nsteps=24)
+# halo poison builds: same inputs as the plain runs, with saves, exports and a restart; every value, since NaN is lost in a
+# comparison and a large number in a maximum of the other sign. hH-X, hT-X: controls, too few rows sent on purpose
+for v, bad in (('n', 'nan'), ('p', '1e30'), ('m', '-1e30')):
+    B = {'WT_HALO_POISON': bad}
+    run(f'hH-{v}', 'climate-J5-halo', 'climate', 64, dict(HS, dt_write=CK, resume=1), dict(B, WT_EXPORT=''), src=('cH0', 1),
+        group='halo', nsteps=60)
+    run(f'hS-{v}', 'climate-J5-halo', 'climate', 64, dict(SI, dt_write=CK, resume=1), B, src=('cS0', 1), group='halo', nsteps=40)
+    run(f'hU-{v}', 'climate-J5-halo', 'climate', 32, dict(HS, max_level=5, dt_write=0.08), B, group='halo', nsteps=40)
+    run(f'hT-{v}', 'drake-J6-halo', 'drake', 64, dict(DR, dt_write=DW), dict(B, WT_TKE='1', WT_EXPORT=''), group='halo', nsteps=24)
+run('hT-R', 'drake-J6-halo', 'drake', 24, dict(DR, dt_write=DW), {'WT_TKE': '1', 'WT_HALO_POISON': '1e30'}, src=('hT-n', 'first'),
+    group='halo')
+run('hH-X', 'climate-J5-halo', 'climate', 64, dict(HS, dt_write=NOSAVE, resume=1),
+    {'WT_HALO_POISON': '1e30', 'WT_HALO_ROWS': '1 3'}, src=('cH0', 1), group='halo', nsteps=10)
+run('hT-X', 'drake-J6-halo', 'drake', 64, dict(DR, dt_write=NOSAVE),
+    {'WT_TKE': '1', 'WT_HALO_POISON': '1e30', 'WT_HALO_ROWS': '2 1'}, group='halo', nsteps=10)
 # valgrind Memcheck: a save, then a restart from it on fewer tasks
 run('vC', 'climate-J5', 'climate', 8, dict(HS, dt_write=0.0024, resume=1), src=('cH0', 1), group='valgrind', nsteps=4, vg=True)
 run('vC-R', 'climate-J5', 'climate', 4, dict(HS, dt_write=0.0024), src=('vC', 'first'), group='valgrind', nsteps=2, vg=True)
@@ -387,6 +404,15 @@ def poison(label, z, s):
     same(label, z, s)
 
 
+def halo_control(label, z, s):   # z sends too few halo rows on purpose: it must stop or differ from run s
+    ok_z, m = ok_run(z)
+    if 'HALO POISON' not in (rd(z) or ''): verdict(label, False, ['the run did not write the invalid values']); return
+    if not ok_z: verdict(label, True, [f'found: the run stopped ({m})']); return
+    a, b = thr(z), thr(s)
+    if a and all(x == y for x, y in zip(a, b)): verdict(label, False, ['too few rows were sent and the results are identical'])
+    else: verdict(label, True, ['found: the thresholds differ'])
+
+
 def layout(label, x, a):   # J5_640 run x vs J5 run a: thresholds identical, dof identical each step
     if not runs_ok(label, x, a): return
     ok = True; msg = []
@@ -552,13 +578,21 @@ TESTS = {
         ('poison climate HS J5J7 (day-1 state)', poison, ('zH', 'cH-B'), {}),
         ('poison climate dense J5J7', poison, ('zD', 'mD-A'), {}),
         ('poison drake TKE on', poison, ('zT', 'dT-B'), {})],
+    'halo': [x for v, bad in (('n', 'NaN'), ('p', '1e30'), ('m', '-1e30')) for x in (
+        (f'halo {bad} climate HS J5J7 (day-1 state), saves and exports', vtk_onoff, (f'hH-{v}', 'cH-V'), {}),
+        (f'halo {bad} climate Simple J5J7 (day-1 state), saves', same, (f'hS-{v}', 'cS-A'), dict(ck=True)),
+        (f'halo {bad} climate HS J5 uniform, saves', same, (f'hU-{v}', 'mJ5-A'), dict(ck=True)),
+        (f'halo {bad} drake TKE on, saves and exports', vtk_onoff, (f'hT-{v}', 'dT-V'), {}))] + [
+        ('halo 1e30 drake TKE on: restart on 24 tasks == uninterrupted run', restart, ('hT-R', 'dT-A'), {}),
+        ('halo control climate: one row too few is found', halo_control, ('hH-X', 'cH-B'), {}),
+        ('halo control drake: one row too few is found', halo_control, ('hT-X', 'dT-B'), {})],
     'reference': [(f'reference {t}', reference, (t,), {}) for t in REFERENCE_RUNS],
     'valgrind': [('valgrind climate HS J5J7, 8 tasks, save', valgrind, ('vC',), {}),
                  ('valgrind climate HS J5J7, restart on 4 tasks', valgrind, ('vC-R',), {}),
                  ('valgrind drake TKE on, 12 layers, 8 tasks, save', valgrind, ('vD',), {}),
                  ('valgrind drake TKE on, restart on 4 tasks', valgrind, ('vD-R',), {})],
 }
-DEFAULT = ['climate', 'minimal', 'layout', 'drake', 'poison', 'reference']
+DEFAULT = ['climate', 'minimal', 'layout', 'drake', 'poison', 'halo', 'reference']
 
 
 def needed(groups):   # runs the groups' tests read, and their sources

@@ -2,7 +2,7 @@
 !
 ! Each Float_Field has a flag, bdry_uptodate, and an epoch, bdry_epoch. Its halos are current (halo_current) when
 ! the flag is set, the epoch equals halo_epoch and no level is excepted (bdry_below, rule 13): every halo slot that an
-! exchange feeds holds its owner's value (but for the spare row -3, rule 12).
+! exchange feeds holds its owner's value (but for row -3, rule 12).
 !
 ! 1. Readers. A routine that reads a field's halo calls update_bdry on it first. update_bdry returns at once
 !    when the halos are current, so the call is cheap and is never left out "because the caller has done it".
@@ -95,11 +95,16 @@
 !    region that holds no storage yet is fed at a later call, once a neighbour holds it); when p appears,
 !    create_comm adds only the slots not fed already (skip_fed). Not covered: Domain corners (sides 5 to 8) and
 !    the poles, which have their own entries, and the pentagon slots of rule 6 (b).
-! 12. The spare row. Row -3 of the halo (the third row across a south or west side of a Domain) is read by no operator:
-!    a routine reads the variables of its two nearest neighbours only. Its slots are in the send and receive lists, marked
-!    in pack_spare and unpk_spare (create_pack_st), and masks and geometry are exchanged there; the plans of the
-!    Float_Fields (compile_boundary_groups, compile_local_copies) leave them out. So a fed slot of row -3 never holds its
-!    owner's value of a Float_Field, and must not be read.
+! 12. Halo rows. The halo has the rows -1 .. -3 across the south and west sides of a Domain, counted outwards, and +1 .. +3
+!    across the north and east sides; a corner slot lies in a row across each of its two sides. The send and receive lists
+!    hold every row, each slot with its row_code (comm_mod; pack_rows, unpk_rows), and masks and geometry are exchanged
+!    in all of them. The plans of the Float_Fields (compile_boundary_groups, compile_local_copies) hold the slots within
+!    Halo_Rows (minus, plus) only: at most rows -minus and +plus across both sides. The pole and pentagon entries have no
+!    row and are always sent.
+!    Row -3 is read by no operator (a routine reads the variables of its two nearest neighbours only) and is never sent
+!    for a Float_Field (ALL_ROWS), so a fed slot there does not hold its owner's value and must not be read.
+!    The halo poison build (make HALO_POISON=true) tests this: each exchange writes an invalid value at the fed slots of
+!    the levels it sends that it leaves out (poison_unsent), so a routine that reads one changes the results.
 ! 13. What is sent. An exchange sends only what is stale: of an array, the fields whose halos are not current, and of a
 !    field the levels that are not. An inverse wavelet transform exchanges each level below its finest one after the last
 !    write to it, so on exit only the finest level is stale, if the levels it does not write are current: it exchanges those
@@ -112,6 +117,7 @@
 
 module comm_mpi_mod
 
+  use, intrinsic :: ieee_arithmetic, only : ieee_value, ieee_quiet_nan
   use mpi_f08
 
   use kind_mod,   only : dp
@@ -234,12 +240,26 @@ module comm_mpi_mod
      integer :: src, dest
      type(Int_Array) :: from(AT_NODE:AT_EDGE), to(AT_NODE:AT_EDGE)
   end type Local_Copy
+
+  ! Rows of the halo (HALO RULES 12): rows -minus .. -1 across south and west sides, +1 .. +plus across north and east sides
+  type :: Halo_Rows
+     integer :: minus, plus
+  end type Halo_Rows
+  type(Halo_Rows), parameter :: ALL_ROWS = Halo_Rows (2, 3) ! every row that a Float_Field can have
+
+#ifdef HALO_POISON
+  logical, parameter :: HALO_POISON_BUILD = .true.
+#else
+  logical, parameter :: HALO_POISON_BUILD = .false.
+#endif
+
   type :: Boundary_Plan
      integer :: first_level, last_level
      type(Boundary_Group), allocatable :: outgoing(:), incoming(:)
      type(Local_Copy), allocatable :: local(:)
      integer, allocatable :: outgoing_count(:,:), incoming_count(:,:)
      integer, allocatable :: send_peers(:), recv_peers(:)
+     type(Boundary_Group), allocatable :: unsent(:) ! halo poison build: the fed slots at these levels that the plan leaves out
      type(Boundary_Plan), pointer :: next => null()
   end type Boundary_Plan
 
@@ -566,6 +586,7 @@ contains
     call compile_boundary_groups(first_level, last_level, .true., plan%outgoing, plan%outgoing_count, plan%send_peers)
     call compile_boundary_groups(first_level, last_level, .false., plan%incoming, plan%incoming_count, plan%recv_peers)
     call compile_local_copies(first_level, last_level, plan%local)
+    if (HALO_POISON_BUILD) call compile_unsent (first_level, last_level, plan%unsent)
     plan%next => boundary_plans
     boundary_plans => plan
   end function get_boundary_plan
@@ -601,11 +622,11 @@ contains
              end if
              do kind = AT_NODE, AT_EDGE
                 if (outgoing) then
-                   call filter_boundary_slots(grid(local)%pack(kind,remote), grid(local)%pack_spare(kind,remote), &
+                   call filter_boundary_slots(grid(local)%pack(kind,remote), grid(local)%pack_rows(kind,remote), &
                                               grid(local)%level, kind, &
                                               first_level, last_level, work(used+1)%slots(kind))
                 else
-                   call filter_boundary_slots(grid(local)%unpk(kind,remote), grid(local)%unpk_spare(kind,remote), &
+                   call filter_boundary_slots(grid(local)%unpk(kind,remote), grid(local)%unpk_rows(kind,remote), &
                                               grid(local)%level, kind, &
                                               first_level, last_level, work(used+1)%slots(kind))
                 end if
@@ -628,9 +649,9 @@ contains
     peers = pack(all_peers, any(counts > 0, dim=1))
   end subroutine compile_boundary_groups
 
-  subroutine filter_boundary_slots(raw, spare, levels, kind, first_level, last_level, filtered)
-    ! The entries of list raw at levels first_level..last_level, without the spare halo row (HALO RULES 12)
-    type(Int_Array), intent(in) :: raw, spare, levels
+  subroutine filter_boundary_slots(raw, codes, levels, kind, first_level, last_level, filtered)
+    ! The entries of list raw (row codes: codes) at levels first_level..last_level in the rows sent (HALO RULES 12)
+    type(Int_Array), intent(in) :: raw, codes, levels
     integer, intent(in) :: kind, first_level, last_level
     type(Int_Array), intent(out) :: filtered
     integer :: i, level, width
@@ -639,7 +660,7 @@ contains
     width = merge(EDGE, 1, kind == AT_EDGE)
     filtered%length = 0
     do i = 1, raw%length
-       if (spare%elts(i) == 1) cycle
+       if (.not. in_rows (codes%elts(i), sent_rows ())) cycle
        level = levels%elts(abs(raw%elts(i))/width+1)
        if (level < first_level .or. level > last_level) cycle
        filtered%length = filtered%length+1
@@ -651,7 +672,7 @@ contains
   subroutine compile_local_copies(first_level, last_level, copies)
     ! The same-rank copies of levels first_level..last_level: for each pair (src, dest) of Domains on this rank, in the
     ! order src then dest, the entries of src's pack list for dest whose destination slot (dest's unpk list for src) lies
-    ! at those levels, in list order, without the spare halo row (HALO RULES 12)
+    ! at those levels in the rows sent (HALO RULES 12), in list order
     integer, intent(in) :: first_level, last_level
     type(Local_Copy), allocatable, intent(out) :: copies(:)
 
@@ -671,11 +692,11 @@ contains
           do kind = AT_NODE, AT_EDGE
              width = merge(EDGE, 1, kind == AT_EDGE)
              associate(pk => grid(src)%pack(kind,dest_glo+1), up => grid(dest)%unpk(kind,src_glo+1), &
-                  spare => grid(dest)%unpk_spare(kind,src_glo+1))
+                  codes => grid(dest)%unpk_rows(kind,src_glo+1))
                allocate(from(pk%length), to(pk%length))
                n = 0
                do i = 1, pk%length
-                  if (spare%elts(i) == 1) cycle
+                  if (.not. in_rows (codes%elts(i), sent_rows ())) cycle
                   level = grid(dest)%level%elts(abs(up%elts(i))/width+1)
                   if (level < first_level .or. level > last_level) cycle
                   n = n+1
@@ -696,6 +717,87 @@ contains
     end do
     copies = work(:used)
   end subroutine compile_local_copies
+
+  pure logical function in_rows (code, rows)
+    ! True if a slot of row_code code lies within rows
+    integer,         intent(in) :: code
+    type(Halo_Rows), intent(in) :: rows
+
+    in_rows = mod (code, 4) <= rows%minus .and. code/4 <= rows%plus
+  end function in_rows
+
+  type(Halo_Rows) function sent_rows ()
+    ! The rows that an exchange sends. Halo poison build, WT_HALO_ROWS='m p': no more than Halo_Rows (m, p), a wrong depth on
+    ! purpose, to show that the test finds it
+    character(len=16) :: val
+    integer           :: st
+    type(Halo_Rows)   :: most
+
+    sent_rows = ALL_ROWS
+    if (.not. HALO_POISON_BUILD) return
+    call get_environment_variable ('WT_HALO_ROWS', val, status = st)
+    if (st /= 0) return
+    read (val,*) most%minus, most%plus
+    sent_rows = Halo_Rows (min (sent_rows%minus, most%minus), min (sent_rows%plus, most%plus))
+  end function sent_rows
+
+  subroutine compile_unsent (first_level, last_level, groups)
+    ! Halo poison build: the fed halo slots at levels first_level..last_level that lie outside the rows sent, for each pair of
+    ! Domains (any rank)
+    integer,                           intent(in)  :: first_level, last_level
+    type(Boundary_Group), allocatable, intent(out) :: groups(:)
+
+    integer :: i, k, kind, level, src
+
+    call ensure_domain_pairs
+    allocate (groups(domain_pairs%recv_loc%length))
+    do k = 1, size (groups)
+       groups(k)%domain = domain_pairs%recv_loc%elts(k)
+       src              = domain_pairs%recv_glo%elts(k)
+       do kind = AT_NODE, AT_EDGE
+          call init (groups(k)%idx(kind), 0)
+          associate (dom => grid(groups(k)%domain))
+            do i = 1, dom%unpk(kind,src)%length
+               if (in_rows (dom%unpk_rows(kind,src)%elts(i), sent_rows ())) cycle
+               level = dom%level%elts(abs (dom%unpk(kind,src)%elts(i))/merge (EDGE, 1, kind == AT_EDGE) + 1)
+               if (level < first_level .or. level > last_level) cycle
+               call append (groups(k)%idx(kind), abs (dom%unpk(kind,src)%elts(i)) + 1)
+            end do
+          end associate
+       end do
+    end do
+  end subroutine compile_unsent
+
+  subroutine poison_unsent (fields)
+    ! Halo poison build: write an invalid value (WT_HALO_POISON: nan, the default, or a number) at the fed halo slots of each
+    ! field that its plan leaves out. Called before the plan's slots are written: a slot with two entries keeps the one sent
+    type(Boundary_Field), intent(in) :: fields(:)
+
+    logical, save     :: told = .false.
+    character(len=16) :: val
+    integer           :: f, g, i, kind, st
+    real(dp)          :: bad
+
+    call get_environment_variable ('WT_HALO_POISON', val, status = st)
+    if (st /= 0 .or. val == 'nan') then
+       bad = ieee_value (1.0_dp, ieee_quiet_nan)
+    else
+       read (val,*) bad
+    end if
+    if (rank == 0 .and. .not. told) write (6,'(a,es10.2)') 'HALO POISON build: halo slots not sent are set to ', bad
+    told = .true.
+
+    do f = 1, size (fields)
+       kind = fields(f)%field%pos
+       do g = 1, size (fields(f)%plan%unsent)
+          associate (slots => fields(f)%plan%unsent(g))
+            do i = 1, slots%idx(kind)%length
+               fields(f)%field%data(slots%domain)%elts(slots%idx(kind)%elts(i)) = bad
+            end do
+          end associate
+       end do
+    end do
+  end subroutine poison_unsent
 
   subroutine copy_local_cached(fields)
     ! Copies the halo slots of each field's plan between Domains on this rank, field by field, pair by pair in the plan's
@@ -2078,6 +2180,7 @@ contains
     do f = 1, n
        fields(f)%field%bdry_tag = tag
     end do
+    if (HALO_POISON_BUILD) call poison_unsent (fields(1:n))
     call prepare_cached_boundary (fields(1:n))
     call post_boundary_exchange (tag)
     call copy_local_cached (fields(1:n))

@@ -17,7 +17,7 @@ module comm_mod
   private
   public :: comm_communication, comm_edges, comm_nodes, comm_nodes3, comm_nodes9, comm_patch_conn
   public :: create_comm, create_comm_pole, init_comm, update_comm
-  public :: coord_get, coord_set, get_coord, set_coord, get9, set9, unpack, unpack_comm_struct
+  public :: coord_get, coord_set, get_coord, set_coord, get9, set9, ROW_CODES, unpack, unpack_comm_struct
   public :: domain_load, rot_direction, sync_val
   public :: comm_masks
   public :: halo_edge_fed, halo_slot_fed, set_halo_fed
@@ -122,7 +122,11 @@ module comm_mod
   logical :: corner_root = .false., corner_record = .false.
   integer :: corner_d = 0
 
-  logical :: spare_row = .false. ! the slot being given a receive entry lies in halo row -3 (create_comm_strip_e, HALO RULES 12)
+  ! The halo rows of a slot (HALO RULES 12): row_code = m + 4*p, 0 <= m, p <= BDRY_THICKNESS = 3, for a slot in row -m across a
+  ! south or west side of its Domain and in row +p across a north or east side (0: not across such a side). A connection
+  ! request carries it with the patch: ROW_CODES*patch + row_code
+  integer, parameter :: ROW_CODES = 16
+  integer :: row_code = 0 ! of the slot being given a receive entry (create_comm_strip_e)
 
 
 contains
@@ -691,22 +695,31 @@ contains
     case default
        error stop "create_comm_strip_e: invalid side index"
     end select
-    spare_row = .false.
+    row_code = 0
 
   contains
 
     integer function slot_id (i, j)
       ! The slot at (i, j) of the patch frame (idx); with absent_strip -1 where that neighbour region has no storage.
-      ! Sets spare_row: the third row across a south or west side. Across, not along: the third slot beyond the end of a
-      ! strip (rotated sides) is in a nearer row of the next patch
+      ! Sets row_code. The rows are counted across the side s only: a slot beyond the end of a strip (rotated sides) is also
+      ! a slot of the next patch along the side, in the same row across it
       integer, intent(in) :: i, j
 
-      integer :: r
+      integer :: m, p_row, r
 
       slot_id = -1
 
-      spare_row = (j == -BDRY_THICKNESS .and. (s == SOUTH .or. s == SOUTHEAST .or. s == SOUTHWEST)) .or. &
-                  (i == -BDRY_THICKNESS .and. (s == WEST  .or. s == NORTHWEST .or. s == SOUTHWEST))
+      m = 0
+      p_row = 0
+      if (s /= SOUTH .and. s /= NORTH) then ! across a west or east side
+         m     = max (m,     -i)
+         p_row = max (p_row, i - LAST)
+      end if
+      if (s /= WEST .and. s /= EAST) then   ! across a south or north side
+         m     = max (m,     -j)
+         p_row = max (p_row, j - LAST)
+      end if
+      row_code = m + 4*p_row
 
       if (absent_strip) then
          if (i < 0) then
@@ -1201,8 +1214,8 @@ contains
 
   
   subroutine unpack_comm_struct (dom, src, i, j, pa, e)
-    ! Adds to the send list of dom for Domain src the slot (i, j) of patch p = abs (pa) (node, or edge e); pa < 0 if it
-    ! feeds the spare halo row of src (create_pack_st)
+    ! Adds to the send list of dom for Domain src the slot (i, j) of patch p (node, or edge e); pa = ROW_CODES*p + row_code of
+    ! the halo slot of src that it feeds (create_pack_st)
     implicit none
 
     type(Domain), intent(inout) :: dom
@@ -1214,8 +1227,8 @@ contains
 
     if (dom%pack(AT_NODE,src+1)%length == 0 .and. dom%pack(AT_EDGE,src+1)%length == 0) call add_partner (dom, src+1)
 
-    p = abs (pa)
-    call append (dom%pack_spare(merge (AT_NODE, AT_EDGE, e == NODE),src+1), merge (1, 0, pa < 0))
+    p = pa/ROW_CODES
+    call append (dom%pack_rows(merge (AT_NODE, AT_EDGE, e == NODE),src+1), mod (pa, ROW_CODES))
 
     ! The pole (HALO RULES, rule 7): the one halo slot that is ever sent. Its owner holds it at (PATCH_SIZE,0) or
     ! (0,PATCH_SIZE) of its corner patch, outside the range of idx__fast, so the slot is found with idx.
@@ -1612,7 +1625,7 @@ contains
   
   subroutine create_pack_st (dom, unpk_pos, src, i, j, pa, e, id)
     ! Adds slot id to the receive list for Domain src, and to the requests for src the record of the slot that feeds it:
-    ! (i, j) of patch pa (-pa if the slot is in the spare halo row), component e
+    ! (i, j) of patch pa, component e, with the halo rows of the slot (row_code)
     implicit none
 
     type(Domain), intent(inout) :: dom
@@ -1623,11 +1636,11 @@ contains
 
     call append(dom%send_conn(src+1), i)
     call append(dom%send_conn(src+1), j)
-    call append(dom%send_conn(src+1), merge (-pa, pa, spare_row))
+    call append(dom%send_conn(src+1), ROW_CODES*pa + row_code)
     call append(dom%send_conn(src+1), e)
 
     call append(dom%unpk(unpk_pos,src+1), id)
-    call append(dom%unpk_spare(unpk_pos,src+1), merge (1, 0, spare_row))
+    call append(dom%unpk_rows(unpk_pos,src+1), row_code)
 
     if (corner_record .and. unpk_pos == AT_EDGE) call append (root_corner_e(corner_d), id)
   end subroutine create_pack_st

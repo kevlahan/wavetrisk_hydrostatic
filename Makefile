@@ -14,12 +14,13 @@ PREFIX        ?= .
 SRC_DIR       ?= src
 BIN_DIR       ?= bin
 ZERO_POISON   ?= false
+HALO_POISON   ?= false
 
 # One build directory per configuration: switching the test case, the coarse grid or the build mode never mixes objects,
 # and each configuration keeps its own. Everything else that decides the generated code (compiler, flags, libraries)
 # is recorded in a stamp file there, and a change rebuilds that directory. So "make clean" is never needed.
 BUILD_ROOT    ?= build
-BUILD_DIR     ?= $(BUILD_ROOT)/$(TEST_CASE)-$(PARAM)-$(DEBUG)$(if $(filter true,$(ZERO_POISON)),-poison)
+BUILD_DIR     ?= $(BUILD_ROOT)/$(TEST_CASE)-$(PARAM)-$(DEBUG)$(if $(filter true,$(ZERO_POISON)),-poison)$(if $(filter true,$(HALO_POISON)),-halo)
 MODDIR        ?= $(BUILD_DIR)/mod
 STAMP         := $(BUILD_DIR)/.config
 
@@ -68,6 +69,12 @@ endif
 # NaN checks at the computed nodes at the end of each step. A check only: make ZERO_POISON=true
 ifeq ($(ZERO_POISON),true)
 CPPFLAGS += -DZERO_POISON
+endif
+
+# Halo poison build (src/comm_mpi.f90, HALO RULES 12): each exchange writes an invalid value at the halo slots that it leaves
+# out. A check only: make HALO_POISON=true
+ifeq ($(HALO_POISON),true)
+CPPFLAGS += -DHALO_POISON
 endif
 
 # =========================
