@@ -3,7 +3,7 @@ module mask_mod
   ! (required by adapt_mod and refine_patch_mod)
 
   use kind_mod,       only : dp
-  use comm_mpi_mod,   only : comm_masks_mpi, merge_halo_marks, sync_pole_masks, update_bdry1
+  use comm_mpi_mod,   only : comm_masks_mpi, merge_halo_marks, sync_pole_masks
   use dyn_arrays,     only : extend, init, Int_Array
   use domain_mod,     only : Domain, grid, wav_coeff, idx, id_edge
   use domain_ops_mod, only : apply_bdry, apply_interscale, apply_onescale, apply_onescale__int
@@ -59,7 +59,9 @@ contains
     implicit none
     integer :: l
 
-    call update_bdry1 (wav_coeff, level_start, level_end, 910)
+    ! The wavelets' halos are not exchanged. mask_tol_vars sets a mask from the wavelets of its own node and edges only, so
+    ! what it sets in the halo is not reliable; comm_masks_mpi replaces it by the owner's mask before anything reads it: at
+    ! level l+1 before the parent passes of level l, and at every level at the end
 
     ! Set active grid at finest scale
     call apply_onescale (mask_tol_vars, level_end, z_null, 0, 1)

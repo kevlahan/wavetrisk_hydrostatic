@@ -716,7 +716,8 @@ contains
        call abort_run
     end if
 
-    ! The wavelets' halos: the scalar wavelets only. Prolong_scalar reads the scalar wavelets around every even node.
+    ! The wavelets' halos: the scalar wavelets only, from level jmin+1 on (level l+1 is rebuilt from the values of level l and
+    ! the wavelets of level l+1). Prolong_scalar reads the scalar wavelets around every even node.
     ! The kernels read a velocity wavelet only at an edge they write, which lies in the patch itself except at the
     ! extra-row visits of Reconstruct_outer_velo, made only where an edge they write is unfed (extra_row_visits). Such
     ! a visit reads the wavelet of the second half of each parent edge and derives both halves from it:
@@ -729,7 +730,7 @@ contains
     !   left in the halo (in the ZERO-node poison build to NaN, which a reader would spread into the results).
     ! So no velocity wavelet from a fed halo slot is needed. The halos of the velocity wavelets stay marked as not
     ! current (HALO RULES 1: a later reader exchanges them).
-    call update_bdry1 (wavelet(scalars(1):scalars(2),:), max (jmin, level_start), jmax, 802)
+    call update_bdry1 (wavelet(scalars(1):scalars(2),:), max (jmin+1, level_start), jmax, 802)
     call update_bdry1 (scaling, jmin,                    jmax, 803)
     current = halo_current (scaling) ! every level: on exit the halos of the levels below jmax are current again (HALO RULES 13)
 
@@ -848,7 +849,7 @@ call update_bdry__start (scaling(S_VELO,:),                 l+1)
        call abort_run
     end if
 
-    call update_bdry1 (wavelet, max (jmin, level_start), jmax, 809)
+    call update_bdry1 (wavelet, max (jmin+1, level_start), jmax, 809)
     call update_bdry1 (scaling, jmin,                    jmax, 810)
     current = halo_current (scaling) ! every level: on exit the halos of the levels below jmax are current again (HALO RULES 13)
 
@@ -905,7 +906,7 @@ call update_bdry__start (scaling(S_VELO,:),                 l+1)
        call abort_run
     end if
 
-    call update_bdry1 (wavelet, max (jmin, level_start), jmax, 811)
+    call update_bdry1 (wavelet, max (jmin+1, level_start), jmax, 811)
     call update_bdry1 (scaling, jmin,                    jmax, 812)
     current = halo_current (scaling) ! every level: on exit the halos of the levels below jmax are current again (HALO RULES 13)
 
@@ -965,7 +966,7 @@ call update_bdry__start (scaling(S_VELO,:),                 l+1)
        call abort_run
     end if
 
-    call update_bdry1 (wavelet, max (jmin, level_start), jmax, 813)
+    call update_bdry1 (wavelet, max (jmin+1, level_start), jmax, 813)
     call update_bdry1 (scaling, jmin,                    jmax, 814)
     current = halo_current (scaling) ! every level: on exit the halos of the levels below jmax are current again (HALO RULES 13)
 
@@ -1028,7 +1029,7 @@ call update_bdry__start (scaling(S_VELO,:),                 l+1)
        call abort_run
     end if
 
-    call update_bdry1 (wavelet, max (jmin, level_start), jmax, 817)
+    call update_bdry1 (wavelet, max (jmin+1, level_start), jmax, 817)
     call update_bdry1 (scaling, jmin,                    jmax, 818)
     current = halo_current (scaling) ! every level: on exit the halos of the levels below jmax are current again (HALO RULES 13)
 
