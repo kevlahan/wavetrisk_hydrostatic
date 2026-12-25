@@ -8,7 +8,7 @@ module utils_mod
        ref_density, porosity, c_p, a_vert, b_vert, dx_avg, exp__flush
   
   use arch_mod,       only : abort_run, rank
-  use comm_mpi_mod,   only : sync_max_real, update_bdry1
+  use comm_mpi_mod,   only : Halo_Rows, sync_max_real, update_bdry1
   use domain_mod,     only : exner_fun, trend
   use domain_ops_mod, only : apply_onescale, apply_onescale_to_patch, fun3
   use geom_mod,       only : cart2sph, centroid, direction, inner
@@ -777,7 +777,7 @@ contains
     end if
 
     q%bdry_uptodate = .false.
-    call update_bdry1 (q, lmin, lmax, 909)
+    call update_bdry1 (q, lmin, lmax, 909, rows=Halo_Rows (2, 2))
   end subroutine zero_float_field
 
   
@@ -868,7 +868,7 @@ contains
     end if
 
     q1%bdry_uptodate = .false.
-    call update_bdry1 (q1, lmin, lmax, 910)
+    call update_bdry1 (q1, lmin, lmax, 910, rows=Halo_Rows (1, 1))
   end subroutine equals_float_field
 
   

@@ -1,11 +1,12 @@
 ! HALO RULES
 !
-! Each Float_Field has a flag, bdry_uptodate, and an epoch, bdry_epoch. Its halos are current (halo_current) when
-! the flag is set, the epoch equals halo_epoch and no level is excepted (bdry_below, rule 13): every halo slot that an
-! exchange feeds holds its owner's value (but for row -3, rule 12).
+! Each Float_Field has a flag, bdry_uptodate, an epoch, bdry_epoch, and, for each level, the halo rows that are current,
+! bdry_minus and bdry_plus (rule 13). They count only when the flag is set and the epoch equals halo_epoch. Then every fed halo
+! slot of a level within these rows holds its owner's value; a slot outside them must not be read (rule 12).
 !
-! 1. Readers. A routine that reads a field's halo calls update_bdry on it first. update_bdry returns at once
-!    when the halos are current, so the call is cheap and is never left out "because the caller has done it".
+! 1. Readers. A routine that reads a field's halo calls update_bdry on it first, and asks for the rows that it reads (rule
+!    14). update_bdry returns at once when these rows are current, so the call is cheap and is never left out "because the
+!    caller has done it".
 ! 2. Writers. A routine that changes a field's values sets bdry_uptodate = .false. when it has finished writing,
 !    whatever it wrote and at whatever level. Nothing else clears the flag: never clear it just to force an
 !    exchange. If an exchange is skipped wrongly, a writer is missing its mark; fix the writer.
@@ -102,18 +103,47 @@
 !    Halo_Rows (minus, plus) only: at most rows -minus and +plus across both sides. The pole and pentagon entries have no
 !    row and are always sent.
 !    Row -3 is read by no operator (a routine reads the variables of its two nearest neighbours only) and is never sent
-!    for a Float_Field (ALL_ROWS), so a fed slot there does not hold its owner's value and must not be read.
+!    for a Float_Field (ALL_ROWS). The other rows are sent if the call asks for them.
 !    The halo poison build (make HALO_POISON=true) tests this: each exchange writes an invalid value at the fed slots of
 !    the levels it sends that it leaves out (poison_unsent), so a routine that reads one changes the results.
-! 13. What is sent. An exchange sends only what is stale: of an array, the fields whose halos are not current, and of a
-!    field the levels that are not. An inverse wavelet transform exchanges each level below its finest one after the last
-!    write to it, so on exit only the finest level is stale, if the levels it does not write are current: it exchanges those
-!    on entry, and no other (wavelet_mod first_read_level). It says so with keep_halo_below (field, jmax, current): if
-!    current, the flag is set and bdry_below = jmax.
-!    Such a field is not halo_current; the next exchange sends levels bdry_below .. level_end only and makes it current.
+! 13. What is sent. An exchange sends only what is stale: of an array, the fields with a level where fewer rows are current than
+!    the call asks for (first_stale_level), and of such a field the levels from the lowest of these on. It then marks the rows
+!    sent as current (set_halo_marks). A reader of more rows than an earlier reader asked for therefore exchanges again, and
+!    is never given a row that was not sent.
+!    An inverse wavelet transform exchanges each level below its finest one after the last write to it, so on exit only the
+!    finest level is stale, if the levels it does not write are current: it exchanges those on entry, and no other
+!    (wavelet_mod first_read_level). It says so with keep_halo_below: if current, the flag is set and the rows of each level
+!    below the finest are marked. The next exchange then sends the finest level only.
 !    After the last exchange of a level the transform may write only unfed slots there (zero_penta_corners). A writer
-!    needs nothing new: bdry_uptodate = .false. (rule 2) makes every level stale. The flags, bdry_below and the levels are
-!    alike on all ranks, so sender and receiver leave out the same fields and levels.
+!    needs nothing new: bdry_uptodate = .false. (rule 2) makes every level stale. The marks and the levels are
+!    alike on all ranks, so sender and receiver leave out the same fields, levels and rows.
+! 14. Which rows to ask for. The rows are those that the routines after the call read, counted from the deepest index: a range
+!    (0,1) with neighbours i-1, i+1 reads rows -1 .. +2. They are given at the call (rows=Halo_Rows (minus, plus); for an array
+!    of rank 2 one for each value of the first index, the variable), not deduced from the label. Without rows an
+!    exchange sends ALL_ROWS, which is always right: use it for a field that is exchanged once (static fields, initial state).
+!    Because of the marks, a call that asks for fewer rows than a later reader needs costs an exchange, not a wrong result; a
+!    call that asks for fewer rows than its own readers need gives wrong results. After any change of a stencil or of a
+!    range run suite group halo. The calls made in a time step, and the readers that set their rows (s: scalars, u: velocity):
+!      967, 968-971 state before a trend       TREND_ROWS -2..+2  Qperp and both Laplacians of the (0,1) ranges (multi_level)
+!      904, 803     state before a transform   s -2..+1           compute_scalar_wavelets: even nodes at i-2, i+2
+!                                              u -1..+1           Interp_outer_velo, Interp_inner_velo
+!                   the same up to level_start -2..+2             the trend, which finds that level current
+!      802, 809-817 wavelets                   -2..+2             Prolong_scalar; +2 at its extra-row visits only
+!      in the inverse transform, level l+1:    s -2..+1           Reconstruct_scalar
+!                                              u -1..+1           Reconstruct_inner_velo
+!         last exchange of the level, 826 ...  TREND_ROWS         every reader after the transform, so that none exchanges again
+!      1001, 1003   split-step increments      -2..+1             Compute_scalar_wavelets_inc: even nodes at i-2, i+2
+!      1002, 1004   their wavelets             -2..+2             Restrict_scalar_inc
+!      968, 977, 971, 974 fluxes               -2..+1             restriction (cpt_or_restr_flux) and divergence over (0,1)
+!      968          rot(u)                     -1..+1             cal_rot_rot_vorticity
+!      dq, 980, 972, 975 divergences           ALL_ROWS -2..+3    flux restriction of the coarser level
+!      982          state, vertical diffusion  s -1..+2, u -1..+1 Kv over (-1,2); shear
+!      983, 984     tke; Kv                    -1..+2; -1..+1     Kv over (-1,2); both ends of an edge
+!      978          velocity, Simple physics   -1..+1             wind of a column; +1 at the poles
+!      900, 979     remap: mass; thresholds    0..+1              both ends of an edge; triangle averages
+!      829, 830, 910, 932-940 2D fields        -1..+1             two ends of an edge; divergence at the poles
+!    At the extra-row visits of the inverse transform (parent in row +1) Interp_outer_velo reads the parent velocity at row
+!    +2: TREND_ROWS and the rows up to level_start of FORWARD_VELO include it.
 
 module comm_mpi_mod
 
@@ -123,14 +153,14 @@ module comm_mpi_mod
   use kind_mod,   only : dp
   use shared_mod, only : ROOT_LEVEL
   use shared_mod, only : AT_NODE, AT_EDGE, Coord, EDGE, N_BDRY, N_GLO_DOMAIN, NONE, POLE, level_start, level_end, run_id, eps, &
-       n_domain
+       n_domain, N_VARIABLE, S_VELO
 
   use arch_mod,       only : abort_run, barrier, comm, MPI_IN, MPI_DP, MPI_SP, glo_id, loc_id, n_process, owner, rank
   use comm_mod,       only : init_comm
   use patch_mod,      only : PATCH_SIZE
   use shared_mod,     only : NORTHWEST, SOUTHEAST, ZERO, max_level, min_level
   use dyn_arrays,     only : Int_Array, Float_Array, append, extend, init
-  use domain_mod,     only : add_partner, Domain, Float_Field, get_offs_Domain, grid, idx
+  use domain_mod,     only : add_partner, Domain, Float_Field, MAX_HALO_LEVEL, get_offs_Domain, grid, idx
   use domain_ops_mod, only : apply_onescale, apply_onescale__int, apply_to_pole, sub8
 
   use comm_mod,       only : coord_get, coord_set, get9, set9, sync_val, rot_direction, domain_load, &
@@ -149,6 +179,7 @@ module comm_mpi_mod
   public :: XSUM_LIMBS, xsum_add, xsum_global, xsum_global_n
   public :: update_bdry, update_bdry1, update_bdry__finish, update_bdry__start
   public :: Halo_Free_Runs, get_halo_free_runs, halo_current, halo_epoch, keep_halo_below
+  public :: Halo_Rows, ALL_ROWS, FORWARD_SCALAR, FORWARD_VELO, TREND_ROWS, state_rows
   public :: write_level_mpi, write_load_conn
 
   integer                         :: nreq
@@ -241,11 +272,17 @@ module comm_mpi_mod
      type(Int_Array) :: from(AT_NODE:AT_EDGE), to(AT_NODE:AT_EDGE)
   end type Local_Copy
 
-  ! Rows of the halo (HALO RULES 12): rows -minus .. -1 across south and west sides, +1 .. +plus across north and east sides
+  ! Rows of the halo that an exchange sends (HALO RULES 12, 14): -minus .. -1 across south and west sides, +1 .. +plus across
+  ! north and east sides; at the levels up to level_start at least start_minus and start_plus
   type :: Halo_Rows
      integer :: minus, plus
+     integer :: start_minus = 0, start_plus = 0
   end type Halo_Rows
-  type(Halo_Rows), parameter :: ALL_ROWS = Halo_Rows (2, 3) ! every row that a Float_Field can have
+  type(Halo_Rows), parameter :: ALL_ROWS   = Halo_Rows (2, 3) ! every row that a Float_Field can have (the default)
+  type(Halo_Rows), parameter :: TREND_ROWS = Halo_Rows (2, 2) ! the state, for every reader of it between two updates
+  ! The state before the forward transform reads it. The inverse transform that follows sends TREND_ROWS of the levels that it
+  ! rebuilds, but not of level_start, which it does not write: that level gets them here
+  type(Halo_Rows), parameter :: FORWARD_SCALAR = Halo_Rows (2, 1, 2, 2), FORWARD_VELO = Halo_Rows (1, 1, 2, 2)
 
 #ifdef HALO_POISON
   logical, parameter :: HALO_POISON_BUILD = .true.
@@ -255,6 +292,8 @@ module comm_mpi_mod
 
   type :: Boundary_Plan
      integer :: first_level, last_level
+     integer :: start           ! level_start when the plan was made: the levels up to it have rows%start_minus, start_plus
+     type(Halo_Rows) :: rows
      type(Boundary_Group), allocatable :: outgoing(:), incoming(:)
      type(Local_Copy), allocatable :: local(:)
      integer, allocatable :: outgoing_count(:,:), incoming_count(:,:)
@@ -265,8 +304,14 @@ module comm_mpi_mod
 
   type :: Boundary_Field
      type(Float_Field),   pointer :: field => null()
-     type(Boundary_Plan), pointer :: plan  => null() ! the levels of this field that the exchange sends
+     type(Boundary_Plan), pointer :: plan  => null() ! the levels and rows of this field that the exchange sends
+     type(Halo_Rows)              :: rows = ALL_ROWS ! the rows that the call asks for
+     integer                      :: place = 0       ! of the field in the call's array
   end type Boundary_Field
+
+  ! The exchange between update_bdry__start and update_bdry__finish: the fields sent (their place and plan) and the call's size
+  type(Boundary_Field), allocatable :: open_exchange(:)
+  integer :: open_size = 0
 
   type(Boundary_Plan), pointer :: boundary_plans => null()
   type(Halo_Free_Runs), allocatable, target :: halo_free(:,:)
@@ -298,33 +343,98 @@ module comm_mpi_mod
 contains
 
 
-  elemental logical function halo_current (field)
-    ! True if every fed halo slot of the field holds its owner's value
+  elemental logical function halo_current (field, rows)
+    ! True if every fed halo slot of the field within rows holds its owner's value
     type(Float_Field), intent(in) :: field
+    type(Halo_Rows),   intent(in) :: rows
 
-    halo_current = first_stale_level (field) > level_end
+    halo_current = first_stale_level (field, rows, max (level_start-1, ROOT_LEVEL), level_end) > level_end
   end function halo_current
 
-  elemental integer function first_stale_level (field)
-    ! The lowest level whose halos an exchange must send: the lowest exchanged level if the field was written since its last
-    ! full exchange (bdry_uptodate) or the communication structure changed since then (bdry_epoch), else bdry_below
+  elemental integer function first_stale_level (field, rows, l_start, l_end)
+    ! The lowest level of l_start .. l_end where a halo slot within rows is not current, or l_end+1: l_start if the field was
+    ! written since its last full exchange (bdry_uptodate) or the communication structure changed since then (bdry_epoch),
+    ! else the first level whose current rows (bdry_minus, bdry_plus) are fewer
     type(Float_Field), intent(in) :: field
+    type(Halo_Rows),   intent(in) :: rows
+    integer,           intent(in) :: l_start, l_end
 
-    first_stale_level = max (level_start-1, ROOT_LEVEL)
-    if (field%bdry_uptodate .and. field%bdry_epoch == halo_epoch) first_stale_level = max (first_stale_level, field%bdry_below)
+    first_stale_level = l_start
+    if (.not. marks_valid (field)) return
+    do while (first_stale_level <= l_end)
+       if (field%bdry_minus(first_stale_level) < minus_at (rows, first_stale_level) .or. &
+           field%bdry_plus (first_stale_level) < plus_at  (rows, first_stale_level)) return
+       first_stale_level = first_stale_level + 1
+    end do
   end function first_stale_level
 
-  elemental subroutine keep_halo_below (field, l, current)
-    ! For an inverse wavelet transform (HALO RULES 13): if current, the halos of all levels below l hold their owners'
-    ! values, and those of levels l and finer are stale
+  elemental logical function marks_valid (field)
+    ! True if bdry_minus and bdry_plus tell the current rows of the field's halos; else no level is current
+    type(Float_Field), intent(in) :: field
+
+    marks_valid = field%bdry_uptodate .and. field%bdry_epoch == halo_epoch
+  end function marks_valid
+
+  elemental integer function minus_at (rows, l)
+    ! The rows -minus_at .. -1 of rows at level l
+    type(Halo_Rows), intent(in) :: rows
+    integer,         intent(in) :: l
+
+    minus_at = rows%minus
+    if (l <= level_start) minus_at = max (rows%minus, rows%start_minus)
+  end function minus_at
+
+  elemental integer function plus_at (rows, l)
+    ! The rows +1 .. +plus_at of rows at level l
+    type(Halo_Rows), intent(in) :: rows
+    integer,         intent(in) :: l
+
+    plus_at = rows%plus
+    if (l <= level_start) plus_at = max (rows%plus, rows%start_plus)
+  end function plus_at
+
+  function state_rows (scalar, velo) result (rows)
+    ! The rows of the state variables, for a field array whose first index is the variable: scalar for the scalars, velo for the
+    ! velocity
+    type(Halo_Rows), intent(in) :: scalar, velo
+    type(Halo_Rows)             :: rows(N_VARIABLE)
+
+    rows         = scalar
+    rows(S_VELO) = velo
+  end function state_rows
+
+  elemental subroutine set_halo_marks (field, rows, l_start, l_end)
+    ! The halo rows of the field within rows are current at levels l_start .. l_end
     type(Float_Field), intent(inout) :: field
-    integer,           intent(in)    :: l
+    type(Halo_Rows),   intent(in)    :: rows
+    integer,           intent(in)    :: l_start, l_end
+    integer :: l
+
+    if (.not. marks_valid (field)) then ! no level was current
+       field%bdry_minus    = -1
+       field%bdry_plus     = -1
+       field%bdry_uptodate = .true.
+       field%bdry_epoch    = halo_epoch
+    end if
+    do l = l_start, l_end
+       field%bdry_minus(l) = minus_at (rows, l)
+       field%bdry_plus (l) = plus_at  (rows, l)
+    end do
+  end subroutine set_halo_marks
+
+  elemental subroutine keep_halo_below (field, jmin, jmax, rows_in, rows_out, current)
+    ! For an inverse wavelet transform from level jmin to jmax (HALO RULES 13), whose exchanges sent rows_in of the levels up to
+    ! jmin and rows_out of each finer level below jmax: if current, those rows hold their owners' values, and levels jmax and
+    ! finer are stale
+    type(Float_Field), intent(inout) :: field
+    integer,           intent(in)    :: jmin, jmax
+    type(Halo_Rows),   intent(in)    :: rows_in, rows_out
     logical,           intent(in)    :: current
 
     if (.not. current) return
-    field%bdry_uptodate = .true.
-    field%bdry_epoch    = halo_epoch
-    field%bdry_below    = l
+    field%bdry_uptodate = .false.
+    call set_halo_marks (field, rows_in,  max (level_start-1, ROOT_LEVEL), min (jmin, jmax-1))
+    call set_halo_marks (field, rows_out, jmin+1, jmax-1)
   end subroutine keep_halo_below
 
   subroutine invalidate_boundary_plans
@@ -570,29 +680,42 @@ contains
     runs%ibeg = ibeg; runs%iend = iend; runs%lo = lo; runs%hi = hi
   end subroutine build_halo_free_runs
 
-  function get_boundary_plan(first_level, last_level) result(plan)
-    integer, intent(in) :: first_level, last_level
+  function get_boundary_plan(first_level, last_level, asked) result(plan)
+    ! The plan that sends rows asked of levels first_level .. last_level
+    integer,         intent(in)  :: first_level, last_level
+    type(Halo_Rows), intent(in)  :: asked
     type(Boundary_Plan), pointer :: plan
+
+    type(Halo_Rows) :: rows
+
+    ! The same slots are asked for in one way only: the start rows count only if some levels, not all, lie above level_start
+    rows = Halo_Rows (minus_at (asked, last_level),  plus_at (asked, last_level), &
+                      minus_at (asked, first_level), plus_at (asked, first_level))
 
     plan => boundary_plans
     do while (associated(plan))
-       if (plan%first_level == first_level .and. plan%last_level == last_level) return
+       if (plan%first_level == first_level .and. plan%last_level == last_level .and. plan%start == level_start .and. &
+           plan%rows%minus == rows%minus .and. plan%rows%start_minus == rows%start_minus .and. &
+           plan%rows%plus  == rows%plus  .and. plan%rows%start_plus  == rows%start_plus) return
        plan => plan%next
     end do
 
     allocate(plan)
     plan%first_level = first_level
     plan%last_level = last_level
-    call compile_boundary_groups(first_level, last_level, .true., plan%outgoing, plan%outgoing_count, plan%send_peers)
-    call compile_boundary_groups(first_level, last_level, .false., plan%incoming, plan%incoming_count, plan%recv_peers)
-    call compile_local_copies(first_level, last_level, plan%local)
-    if (HALO_POISON_BUILD) call compile_unsent (first_level, last_level, plan%unsent)
+    plan%start = level_start
+    plan%rows  = rows
+    call compile_boundary_groups(first_level, last_level, rows, .true., plan%outgoing, plan%outgoing_count, plan%send_peers)
+    call compile_boundary_groups(first_level, last_level, rows, .false., plan%incoming, plan%incoming_count, plan%recv_peers)
+    call compile_local_copies(first_level, last_level, rows, plan%local)
+    if (HALO_POISON_BUILD) call compile_unsent (first_level, last_level, rows, plan%unsent)
     plan%next => boundary_plans
     boundary_plans => plan
   end function get_boundary_plan
 
-  subroutine compile_boundary_groups(first_level, last_level, outgoing, groups, counts, peers)
+  subroutine compile_boundary_groups(first_level, last_level, rows, outgoing, groups, counts, peers)
     integer, intent(in) :: first_level, last_level
+    type(Halo_Rows), intent(in) :: rows
     logical, intent(in) :: outgoing
     type(Boundary_Group), allocatable, intent(out) :: groups(:)
     integer, allocatable, intent(out) :: counts(:,:), peers(:)
@@ -624,11 +747,11 @@ contains
                 if (outgoing) then
                    call filter_boundary_slots(grid(local)%pack(kind,remote), grid(local)%pack_rows(kind,remote), &
                                               grid(local)%level, kind, &
-                                              first_level, last_level, work(used+1)%slots(kind))
+                                              first_level, last_level, rows, work(used+1)%slots(kind))
                 else
                    call filter_boundary_slots(grid(local)%unpk(kind,remote), grid(local)%unpk_rows(kind,remote), &
                                               grid(local)%level, kind, &
-                                              first_level, last_level, work(used+1)%slots(kind))
+                                              first_level, last_level, rows, work(used+1)%slots(kind))
                 end if
              end do
              if (all(work(used+1)%slots%length == 0)) cycle
@@ -649,10 +772,11 @@ contains
     peers = pack(all_peers, any(counts > 0, dim=1))
   end subroutine compile_boundary_groups
 
-  subroutine filter_boundary_slots(raw, codes, levels, kind, first_level, last_level, filtered)
-    ! The entries of list raw (row codes: codes) at levels first_level..last_level in the rows sent (HALO RULES 12)
+  subroutine filter_boundary_slots(raw, codes, levels, kind, first_level, last_level, rows, filtered)
+    ! The entries of list raw (row codes: codes) at levels first_level..last_level within rows (HALO RULES 12)
     type(Int_Array), intent(in) :: raw, codes, levels
     integer, intent(in) :: kind, first_level, last_level
+    type(Halo_Rows), intent(in) :: rows
     type(Int_Array), intent(out) :: filtered
     integer :: i, level, width
     integer :: kept(raw%length)
@@ -660,20 +784,21 @@ contains
     width = merge(EDGE, 1, kind == AT_EDGE)
     filtered%length = 0
     do i = 1, raw%length
-       if (.not. in_rows (codes%elts(i), sent_rows ())) cycle
        level = levels%elts(abs(raw%elts(i))/width+1)
        if (level < first_level .or. level > last_level) cycle
+       if (.not. in_rows (codes%elts(i), rows, level)) cycle
        filtered%length = filtered%length+1
        kept(filtered%length) = raw%elts(i)
     end do
     filtered%elts = kept(:filtered%length)
   end subroutine filter_boundary_slots
 
-  subroutine compile_local_copies(first_level, last_level, copies)
+  subroutine compile_local_copies(first_level, last_level, rows, copies)
     ! The same-rank copies of levels first_level..last_level: for each pair (src, dest) of Domains on this rank, in the
     ! order src then dest, the entries of src's pack list for dest whose destination slot (dest's unpk list for src) lies
-    ! at those levels in the rows sent (HALO RULES 12), in list order
+    ! at those levels within rows (HALO RULES 12), in list order
     integer, intent(in) :: first_level, last_level
+    type(Halo_Rows), intent(in) :: rows
     type(Local_Copy), allocatable, intent(out) :: copies(:)
 
     type(Local_Copy), allocatable :: work(:)
@@ -696,9 +821,9 @@ contains
                allocate(from(pk%length), to(pk%length))
                n = 0
                do i = 1, pk%length
-                  if (.not. in_rows (codes%elts(i), sent_rows ())) cycle
                   level = grid(dest)%level%elts(abs(up%elts(i))/width+1)
                   if (level < first_level .or. level > last_level) cycle
+                  if (.not. in_rows (codes%elts(i), rows, level)) cycle
                   n = n+1
                   from(n) = pk%elts(i)
                   to(n)   = up%elts(i)
@@ -718,33 +843,37 @@ contains
     copies = work(:used)
   end subroutine compile_local_copies
 
-  pure logical function in_rows (code, rows)
-    ! True if a slot of row_code code lies within rows
-    integer,         intent(in) :: code
+  logical function in_rows (code, rows, l)
+    ! True if a slot of level l and row_code code lies within rows
+    integer,         intent(in) :: code, l
     type(Halo_Rows), intent(in) :: rows
 
-    in_rows = mod (code, 4) <= rows%minus .and. code/4 <= rows%plus
+    in_rows = mod (code, 4) <= minus_at (rows, l) .and. code/4 <= plus_at (rows, l)
+    if (HALO_POISON_BUILD) in_rows = in_rows .and. within_test_rows (code)
   end function in_rows
 
-  type(Halo_Rows) function sent_rows ()
-    ! The rows that an exchange sends. Halo poison build, WT_HALO_ROWS='m p': no more than Halo_Rows (m, p), a wrong depth on
-    ! purpose, to show that the test finds it
+  logical function within_test_rows (code)
+    ! Halo poison build with WT_HALO_ROWS='m p': true if a slot of row_code code lies in rows -m .. +p. An exchange then sends
+    ! fewer rows than the call asks for, a wrong depth on purpose, to show that the test finds it
+    integer, intent(in) :: code
+
+    integer, save     :: minus = -1, plus = 3
     character(len=16) :: val
     integer           :: st
-    type(Halo_Rows)   :: most
 
-    sent_rows = ALL_ROWS
-    if (.not. HALO_POISON_BUILD) return
-    call get_environment_variable ('WT_HALO_ROWS', val, status = st)
-    if (st /= 0) return
-    read (val,*) most%minus, most%plus
-    sent_rows = Halo_Rows (min (sent_rows%minus, most%minus), min (sent_rows%plus, most%plus))
-  end function sent_rows
+    if (minus < 0) then
+       minus = 3
+       call get_environment_variable ('WT_HALO_ROWS', val, status = st)
+       if (st == 0) read (val,*) minus, plus
+    end if
+    within_test_rows = mod (code, 4) <= minus .and. code/4 <= plus
+  end function within_test_rows
 
-  subroutine compile_unsent (first_level, last_level, groups)
-    ! Halo poison build: the fed halo slots at levels first_level..last_level that lie outside the rows sent, for each pair of
+  subroutine compile_unsent (first_level, last_level, rows, groups)
+    ! Halo poison build: the fed halo slots at levels first_level..last_level that lie outside rows, for each pair of
     ! Domains (any rank)
     integer,                           intent(in)  :: first_level, last_level
+    type(Halo_Rows),                   intent(in)  :: rows
     type(Boundary_Group), allocatable, intent(out) :: groups(:)
 
     integer :: i, k, kind, level, src
@@ -758,9 +887,9 @@ contains
           call init (groups(k)%idx(kind), 0)
           associate (dom => grid(groups(k)%domain))
             do i = 1, dom%unpk(kind,src)%length
-               if (in_rows (dom%unpk_rows(kind,src)%elts(i), sent_rows ())) cycle
                level = dom%level%elts(abs (dom%unpk(kind,src)%elts(i))/merge (EDGE, 1, kind == AT_EDGE) + 1)
                if (level < first_level .or. level > last_level) cycle
+               if (in_rows (dom%unpk_rows(kind,src)%elts(i), rows, level)) cycle
                call append (groups(k)%idx(kind), abs (dom%unpk(kind,src)%elts(i)) + 1)
             end do
           end associate
@@ -1918,19 +2047,20 @@ contains
   end subroutine deadlock_test
 
 
-  subroutine update_bdry1_0 (field, l_start, l_end, flag_in)
+  subroutine update_bdry1_0 (field, l_start, l_end, flag_in, rows)
     implicit none
 
     type(Float_Field), intent(inout) :: field
     integer,           intent(in)    :: l_start, l_end
     integer, optional, intent(in)    :: flag_in
+    type(Halo_Rows), optional, intent(in) :: rows
 
     integer :: flag
 
     flag = 9999
     if (present(flag_in)) flag = flag_in
 
-    call update_bdry__start1 (field, l_start, l_end)
+    call update_bdry__start1 (field, l_start, l_end, rows)
 
     if (deadlock) call deadlock_test (flag)
 
@@ -1938,19 +2068,20 @@ contains
   end subroutine update_bdry1_0
 
 
-  subroutine update_bdry1_1 (field, l_start, l_end, flag_in)
+  subroutine update_bdry1_1 (field, l_start, l_end, flag_in, rows)
     implicit none
 
     type(Float_Field), intent(inout) :: field(:)
     integer,           intent(in)    :: l_start, l_end
     integer, optional, intent(in)    :: flag_in
+    type(Halo_Rows), optional, intent(in) :: rows
 
     integer :: flag
 
     flag = 9999
     if (present(flag_in)) flag = flag_in
 
-    call update_bdry__start1 (field, l_start, l_end)
+    call update_bdry__start1 (field, l_start, l_end, rows)
 
     if (deadlock) call deadlock_test (flag)
 
@@ -1958,19 +2089,20 @@ contains
   end subroutine update_bdry1_1
 
 
-  subroutine update_bdry1_2 (field, l_start, l_end, flag_in)
+  subroutine update_bdry1_2 (field, l_start, l_end, flag_in, rows)
     implicit none
 
     type(Float_Field), intent(inout) :: field(:,:)
     integer,           intent(in)    :: l_start, l_end
     integer, optional, intent(in)    :: flag_in
+    type(Halo_Rows), optional, intent(in) :: rows(:)
 
     integer :: flag
 
     flag = 9999
     if (present(flag_in)) flag = flag_in
 
-    call update_bdry__start1 (field, l_start, l_end)
+    call update_bdry__start1 (field, l_start, l_end, rows)
 
     if (deadlock) call deadlock_test(flag)
 
@@ -1978,12 +2110,13 @@ contains
   end subroutine update_bdry1_2
 
 
-  subroutine update_bdry_0 (field, l, flag_in)
+  subroutine update_bdry_0 (field, l, flag_in, rows)
     implicit none
 
     type(Float_Field), intent(inout) :: field
     integer,           intent(in)    :: l
     integer, optional, intent(in)    :: flag_in
+    type(Halo_Rows), optional, intent(in) :: rows
 
     integer :: flag
 
@@ -1993,19 +2126,20 @@ contains
        flag = 9999
     end if
 
-    call update_bdry__start (field, l)
+    call update_bdry__start (field, l, rows)
     if (deadlock) call deadlock_test(flag)
     call update_bdry__finish( field, l)
   end subroutine update_bdry_0
 
 
-  subroutine update_bdry_1 (field, l, flag_in)
+  subroutine update_bdry_1 (field, l, flag_in, rows)
     ! Update a rank-1 field array.
     implicit none
 
     type(Float_Field), intent(inout) :: field(:)
     integer,           intent(in)    :: l
     integer, optional, intent(in)    :: flag_in
+    type(Halo_Rows), optional, intent(in) :: rows
 
     integer :: flag
 
@@ -2015,19 +2149,20 @@ contains
        flag = 9999
     end if
 
-    call update_bdry__start (field, l)
+    call update_bdry__start (field, l, rows)
     if (deadlock) call deadlock_test (flag)
     call update_bdry__finish (field, l)
   end subroutine update_bdry_1
 
 
-  subroutine update_bdry_2 (field, l, flag_in)
+  subroutine update_bdry_2 (field, l, flag_in, rows)
     ! Update a rank-2 field array.
     implicit none
 
     type(Float_Field), intent(inout) :: field(:,:)
     integer,           intent(in)    :: l
     integer, optional, intent(in)    :: flag_in
+    type(Halo_Rows), optional, intent(in) :: rows(:)
 
     integer :: flag
 
@@ -2037,112 +2172,131 @@ contains
        flag = 9999
     end if
 
-    call update_bdry__start (field, l)
+    call update_bdry__start (field, l, rows)
     if (deadlock) call deadlock_test(flag)
     call update_bdry__finish (field, l)
   end subroutine update_bdry_2
 
 
-  subroutine update_bdry__start_0(field, l)
+  subroutine update_bdry__start_0(field, l, rows)
     implicit none
 
     type(Float_Field), intent(inout) :: field
     integer,           intent(in)    :: l
+    type(Halo_Rows), optional, intent(in) :: rows
 
     if (l == NONE) then
-       call update_bdry__start1(field, max (level_start-1, ROOT_LEVEL), level_end)
+       call update_bdry__start1(field, max (level_start-1, ROOT_LEVEL), level_end, rows)
     else
-       call update_bdry__start1(field, l, l)
+       call update_bdry__start1(field, l, l, rows)
     end if
   end subroutine update_bdry__start_0
 
 
-  subroutine update_bdry__start_1 (field, l)
+  subroutine update_bdry__start_1 (field, l, rows)
     implicit none
 
     type(Float_Field), intent(inout) :: field(:)
     integer,           intent(in)    :: l
+    type(Halo_Rows), optional, intent(in) :: rows
 
     if (l == NONE) then
-       call update_bdry__start1 (field, max (level_start-1, ROOT_LEVEL), level_end)
+       call update_bdry__start1 (field, max (level_start-1, ROOT_LEVEL), level_end, rows)
     else
-       call update_bdry__start1 (field, l, l)
+       call update_bdry__start1 (field, l, l, rows)
     end if
   end subroutine update_bdry__start_1
 
 
-  subroutine update_bdry__start_2 (field, l)
+  subroutine update_bdry__start_2 (field, l, rows)
     implicit none
 
     type(Float_Field), intent(inout) :: field(:,:)
     integer,           intent(in)    :: l
+    type(Halo_Rows), optional, intent(in) :: rows(:)
 
     if (l == NONE) then
-       call update_bdry__start1 (field, max (level_start-1, ROOT_LEVEL), level_end)
+       call update_bdry__start1 (field, max (level_start-1, ROOT_LEVEL), level_end, rows)
     else
-       call update_bdry__start1 (field, l, l)
+       call update_bdry__start1 (field, l, l, rows)
     end if
   end subroutine update_bdry__start_2
 
 
-  subroutine update_bdry__start1_0( field, l_start, l_end)
+  subroutine update_bdry__start1_0( field, l_start, l_end, rows)
     implicit none
 
     type(Float_Field), intent(inout), target :: field
     integer,           intent(in)            :: l_start, l_end
+    type(Halo_Rows), optional, intent(in) :: rows
 
     type(Boundary_Field) :: fields(1)
 
     fields(1)%field => field
+    fields(1)%place = 1
+    if (present (rows)) fields(1)%rows = rows
     call start_exchange (fields, l_start, l_end, TAG_BDRY_S)
   end subroutine update_bdry__start1_0
 
 
-  subroutine update_bdry__start1_1 (field, l_start, l_end)
+  subroutine update_bdry__start1_1 (field, l_start, l_end, rows)
     implicit none
 
     type(Float_Field), intent(inout), target :: field(:)
     integer,           intent(in)            :: l_start, l_end
+    type(Halo_Rows), optional, intent(in) :: rows
 
     type(Boundary_Field) :: fields(size(field))
 
-    call list_fields_1 (field, fields)
+    call list_fields_1 (field, fields, rows)
     call start_exchange (fields, l_start, l_end, TAG_BDRY_V)
   end subroutine update_bdry__start1_1
 
 
-  subroutine update_bdry__start1_2 (field, l_start, l_end)
+  subroutine update_bdry__start1_2 (field, l_start, l_end, rows)
     implicit none
 
     type(Float_Field), intent(inout), target :: field(:,:)
     integer,           intent(in)            :: l_start, l_end
+    type(Halo_Rows), optional, intent(in) :: rows(:)
 
     type(Boundary_Field) :: fields(size(field))
 
-    call list_fields_2 (field, fields)
+    call list_fields_2 (field, fields, rows)
     call start_exchange (fields, l_start, l_end, TAG_BDRY_A)
   end subroutine update_bdry__start1_2
 
 
-  subroutine list_fields_1 (field, fields)
-    type(Float_Field),    intent(inout), target :: field(:)
-    type(Boundary_Field), intent(out)           :: fields(:)
+  subroutine list_fields_1 (field, fields, rows)
+    type(Float_Field),         intent(inout), target :: field(:)
+    type(Boundary_Field),      intent(out)           :: fields(:)
+    type(Halo_Rows), optional, intent(in)            :: rows
     integer :: a
 
     do a = 1, size(field)
        fields(a)%field => field(a)
+       fields(a)%place = a
+       if (present (rows)) fields(a)%rows = rows
     end do
   end subroutine list_fields_1
 
 
-  subroutine list_fields_2 (field, fields)
-    type(Float_Field),    intent(inout), target :: field(:,:)
-    type(Boundary_Field), intent(out)           :: fields(:)
-    integer :: a, b
+  subroutine list_fields_2 (field, fields, rows)
+    ! rows: one for each value of the first index (the variable), or one for all
+    type(Float_Field),         intent(inout), target :: field(:,:)
+    type(Boundary_Field),      intent(out)           :: fields(:)
+    type(Halo_Rows), optional, intent(in)            :: rows(:)
+    integer :: a, b, i
 
+    if (present (rows)) then
+       if (size (rows) /= 1 .and. size (rows) /= size (field,1)) error stop "update_bdry: rows does not fit the field array"
+    end if
     do b = 1, size(field,2)
        do a = 1, size(field,1)
-          fields((b-1)*size(field,1)+a)%field => field(a,b)
+          i = (b-1)*size(field,1) + a
+          fields(i)%field => field(a,b)
+          fields(i)%place = i
+          if (present (rows)) fields(i)%rows = rows(min (a, size (rows)))
        end do
     end do
   end subroutine list_fields_2
@@ -2150,19 +2304,35 @@ contains
 
   subroutine select_stale (fields, l_start, l_end, n)
     ! Keeps in fields(1:n), in order, the fields with a stale level in l_start .. l_end, each with the plan of its stale
-    ! levels (HALO RULES 13)
+    ! levels and the rows asked for (HALO RULES 13). If some of those levels are current in other rows, the plan sends the
+    ! larger number of rows on each side, so that two readers of different rows do not make each other exchange again
     type(Boundary_Field), intent(inout) :: fields(:)
     integer,              intent(in)    :: l_start, l_end
     integer,              intent(out)   :: n
-    integer :: f, first
+    integer         :: f, first, l
+    type(Halo_Rows) :: rows
 
     n = 0
     do f = 1, size(fields)
-       first = max (l_start, first_stale_level (fields(f)%field))
-       if (first > l_end) cycle
+       associate (field => fields(f)%field)
+         rows  = fields(f)%rows
+         first = first_stale_level (field, rows, l_start, l_end)
+         if (first > l_end) cycle
+         if (marks_valid (field)) then
+            do l = first, l_end
+               if (l <= level_start) then
+                  rows%start_minus = max (rows%start_minus, field%bdry_minus(l))
+                  rows%start_plus  = max (rows%start_plus,  field%bdry_plus(l))
+               else
+                  rows%minus = max (rows%minus, field%bdry_minus(l))
+                  rows%plus  = max (rows%plus,  field%bdry_plus(l))
+               end if
+            end do
+         end if
+       end associate
        n = n + 1
-       fields(n)%field => fields(f)%field
-       fields(n)%plan  => get_boundary_plan (first, l_end)
+       if (n < f) fields(n) = fields(f)
+       fields(n)%plan => get_boundary_plan (first, l_end, rows)
     end do
   end subroutine select_stale
 
@@ -2174,7 +2344,9 @@ contains
     integer,              intent(in)    :: l_start, l_end, tag
     integer :: f, n
 
+    open_size = size (fields)
     call select_stale (fields, l_start, l_end, n)
+    open_exchange = fields(1:n)
     if (n == 0) return
 
     do f = 1, n
@@ -2193,24 +2365,24 @@ contains
     integer,              intent(in)    :: l_start, l_end
     integer :: f, n
 
-    call select_stale (fields, l_start, l_end, n) ! as at the start: neither the fields nor their flags changed (HALO RULES 4)
+    if (open_size /= size (fields)) error stop "update_bdry__finish: not the fields of the start"
+    n = size (open_exchange)
     if (n == 0) return
 
-    do f = 1, n
+    do f = 1, n ! open_exchange(f)%place >= f
+       fields(f)%field => fields(open_exchange(f)%place)%field
+       fields(f)%plan  => open_exchange(f)%plan
        if (fields(f)%field%bdry_tag == -1) error stop "update_bdry__finish: finish without matching start"
     end do
 
     if (nreq > 0) call MPI_Waitall (nreq, req(1:nreq), MPI_STATUSES_IGNORE)
     call install_cached_boundary (fields(1:n))
 
-    ! The halos are current if the range covered every stale level (as update_bdry with l = NONE does)
+    ! The rows sent are current now, unless the field was written and the range leaves out some levels (HALO RULES 3)
     do f = 1, n
-       associate (field => fields(f)%field)
-         if (l_start <= first_stale_level (field) .and. l_end >= level_end) then
-            field%bdry_uptodate = .true.
-            field%bdry_epoch    = halo_epoch
-            field%bdry_below    = huge (1)
-         end if
+       associate (field => fields(f)%field, plan => fields(f)%plan)
+         if (marks_valid (field) .or. (l_start <= max (level_start-1, ROOT_LEVEL) .and. l_end >= level_end)) &
+              call set_halo_marks (field, plan%rows, plan%first_level, plan%last_level)
          field%bdry_tag = -1
        end associate
     end do

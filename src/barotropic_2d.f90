@@ -6,7 +6,7 @@ module barotropic_2d_mod
   use shared_mod, only : AT_NODE, EDGE, N_BDRY, N_CHDRN, N_VARIABLE, NONE, POSIT, RESTRCT, S_MASS, S_TEMP, S_VELO, RT, DG, UP, &
        dt, grav_accel, level_start, level_end, ref_density, scalars, theta1, theta2, z_null, zlevels, zmax
 
-  use comm_mpi_mod,    only : update_bdry
+  use comm_mpi_mod,    only : Halo_Rows, update_bdry
   use computed_runs_mod, only : Slot_Runs, computed_runs, set_computed_runs
   use diagnostics_mod, only : cal_div
   use domain_ops_mod,  only : apply_interscale_to_patch3, compute_onescale_and_pole, compute_patch_and_pole
@@ -109,7 +109,7 @@ contains
 
     ! The loop below reads sol's free surface at the patch nodes and the poles (compute_patch_and_pole), whether or not
     ! q is sol
-    call update_bdry (sol(S_MASS,zlevels+1), NONE, 830)
+    call update_bdry (sol(S_MASS,zlevels+1), NONE, 830, rows=Halo_Rows (1, 1))
     do l = level_end, level_start, -1
        call total_height (q(S_MASS,1:zlevels), exner_fun(1), l) ! sum mass perturbations
        do d = 1, size(grid)
@@ -223,7 +223,7 @@ contains
     
     integer :: l
 
-    call update_bdry (sol(S_MASS,zlevels+1), NONE, 932)
+    call update_bdry (sol(S_MASS,zlevels+1), NONE, 932, rows=Halo_Rows (1, 1))
     
     ! Flux divergence of vertically integrated velocity u_star, stored in trend(S_MASS,zlevels+1)
     call flux_divergence (sol, trend(S_MASS,zlevels+1))
@@ -268,7 +268,7 @@ contains
     
     integer :: d, j
 
-    call update_bdry (q, l, 933)
+    call update_bdry (q, l, 933, rows=Halo_Rows (1, 1))
 
     val = q ! every computed node of level l is set below (complete_elliptic_lo); no other level or node of the result is read
 
@@ -283,7 +283,7 @@ contains
        nullify (h_flux, mass, scalar)
     end do
     horiz_flux(S_MASS)%bdry_uptodate = .false.
-    call update_bdry (horiz_flux(S_MASS), l, 934)
+    call update_bdry (horiz_flux(S_MASS), l, 934, rows=Halo_Rows (1, 1))
 
     ! Calculate divergence
     do d = 1, size(grid)
@@ -431,8 +431,8 @@ contains
 
     integer :: d, j, l
 
-    call update_bdry (q(S_MASS,1:zlevels), NONE, 936)
-    call update_bdry (q(S_VELO,1:zlevels), NONE, 937)
+    call update_bdry (q(S_MASS,1:zlevels), NONE, 936, rows=Halo_Rows (1, 1))
+    call update_bdry (q(S_VELO,1:zlevels), NONE, 937, rows=Halo_Rows (1, 1))
 
     do l = level_end, level_start, -1
        ! Calculate vertically integrated velocity flux
@@ -444,7 +444,7 @@ contains
           nullify (h_flux)
        end do
        horiz_flux(S_MASS)%bdry_uptodate = .false.
-       call update_bdry (horiz_flux(S_MASS), l, 938)
+       call update_bdry (horiz_flux(S_MASS), l, 938, rows=Halo_Rows (1, 1))
 
        ! Calculate divergence of vertically integrated velocity flux
        do d = 1, size(grid)
@@ -456,7 +456,7 @@ contains
           nullify (dscalar, h_flux)
        end do
        div_flux%bdry_uptodate = .false.
-       call update_bdry (div_flux, l, 939)
+       call update_bdry (div_flux, l, 939, rows=Halo_Rows (1, 1))
     end do
   end subroutine flux_divergence
   
@@ -570,7 +570,7 @@ contains
     
     integer :: d, j, l
 
-    call update_bdry (sol(S_MASS,zlevels+1), NONE, 940)
+    call update_bdry (sol(S_MASS,zlevels+1), NONE, 940, rows=Halo_Rows (1, 1))
 
     call equals_float_field (sol(S_TEMP,zlevels+1), sol(S_MASS,zlevels+1), AT_NODE)
 
@@ -585,7 +585,7 @@ contains
              nullify (scalar)
           end do
           sol(S_TEMP,zlevels+1)%bdry_uptodate = .false.    ! restriction changed eta
-          call update_bdry (sol(S_TEMP,zlevels+1), l, 829) ! step1 below reads eta in the halo at level l
+          call update_bdry (sol(S_TEMP,zlevels+1), l, 829, rows=Halo_Rows (1, 1)) ! step1 below reads eta in the halo at level l
        end if
        do d = 1, size(grid)
           h_flux => horiz_flux(S_TEMP)%data(d)%elts

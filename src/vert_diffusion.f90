@@ -31,7 +31,7 @@ module vert_diffusion_mod
        level_end, mode_split, ref_density, tke_closure, NONE, S_MASS, S_TEMP, S_VELO, zlevels, zmax, z_null
 
   use arch_mod,        only : rank
-  use comm_mpi_mod,    only : update_bdry
+  use comm_mpi_mod,    only : Halo_Rows, state_rows, update_bdry
   use diagnostics_mod, only : free_surface
   use domain_ops_mod,  only : compute_onescale, compute_onescale_to_patch, compute_owned_onescale_to_patch, computed_node
   use init_mod,        only : bottom_buoy_flux, bottom_friction, tau_mag, top_buoy_flux, wind_flux
@@ -140,7 +140,7 @@ contains
 
     ! The velocity columns use the layer thicknesses at both ends of each edge (dz_e), which are halo copies along
     ! Domain boundaries: make the halos current (the dynamics step leaves them stale)
-    call update_bdry (sol, NONE, 982)
+    call update_bdry (sol, NONE, 982, rows=state_rows (Halo_Rows (1, 2), Halo_Rows (1, 1)))
 
     ! Compute eddy diffusivity and eddy viscosity at nodes and layer interfaces at the computed nodes (mask >= TRSK,
     ! domain_ops_mod COMPUTED NODES). Kv and Kt are recomputed at every call from tke and the state (init_diffuse), so no
@@ -150,7 +150,7 @@ contains
     ! turbulent_diffusion also runs at the halo nodes of the (0,1) range and reads tke there: make its halos current
     ! (inverse_scalar_transform_1 leaves them stale)
     if (tke_closure) then
-       call update_bdry (tke, NONE, 983)
+       call update_bdry (tke, NONE, 983, rows=Halo_Rows (1, 2))
        ! The shear production of a column reads Kv at the far ends of its six edges (NEMO zdf_sh2): first Kv from the
        ! current tke. The TKE solve below runs over the (0,1) range, so the far ends lie in the (-1,2) range: Kv is
        ! computed there in place, from the tke and sol halos just made current, instead of an exchange (halo
@@ -185,7 +185,7 @@ contains
 
     ! The velocity of an edge diffuses with the mean of Kv at its two end nodes, and the far end may be a halo node:
     ! exchange the interfaces the velocity solve reads, so that every halo slot holds its owner's Kv
-    call update_bdry (Kv(1:zlevels-1), NONE, 984)
+    call update_bdry (Kv(1:zlevels-1), NONE, 984, rows=Halo_Rows (1, 1))
 
     ! Apply vertical diffusion to each vertical column
     do l = level_end, level_start, -1

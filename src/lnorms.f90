@@ -21,7 +21,7 @@ contains
     ! The other layers (soil zmin:0, the free surface zlevels+1) keep the initial value below (0, or 1e16 for "min").
     
     use shared_mod,     only : MATH_PI, radius, zlevels
-    use comm_mpi_mod,   only : sum_int, sum_real, sync_max_real, sync_min_real, update_bdry
+    use comm_mpi_mod,   only : Halo_Rows, sum_int, sum_real, sync_max_real, sync_min_real, update_bdry
     use shared_mod,     only : NONE
     use domain_ops_mod, only : apply, apply_bdry
     use integrate_mod,  only : integrate_tri, integrate_tri3
@@ -37,7 +37,7 @@ contains
     Area = 4.0_dp*MATH_PI*radius**2
 
     ! The integrands read halo nodes (neighbours of patch boundary nodes)
-    call update_bdry (sol(:,1:zlevels), NONE, 979)
+    call update_bdry (sol(:,1:zlevels), NONE, 979, rows=[Halo_Rows (0, 1)])
 
     ! Initialize norms.
     select case (order)

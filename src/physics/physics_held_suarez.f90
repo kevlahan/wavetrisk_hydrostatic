@@ -18,7 +18,7 @@ module physics_Held_Suarez_mod
   use shared_mod, only : DAY, EDGE, KELVIN, METRE, N_BDRY, N_VARIABLE, NONE, S_MASS, S_TEMP, S_VELO, &
        grav_accel, kappa, p_0, p_top, sso, zlevels, z_null
 
-  use comm_mpi_mod,    only : update_bdry
+  use comm_mpi_mod,    only : Halo_Rows, update_bdry
   use diagnostics_mod, only : integrate_pressure_up
   use domain_mod,      only : DOMAIN, Float_Field, grid, dmass, dtemp, dvelo, exner, exner_fun, mass, temp, velo, mean_m, mean_t, &
        sol, sol_mean, id_edge, idx
@@ -61,7 +61,7 @@ contains
 
     integer :: d, k, p
 
-    call update_bdry (q, NONE, 941)
+    call update_bdry (q, NONE, 941, rows=[Halo_Rows (0, 0)])
 
     ! Current surface pressure (as cal_surf_press, in the split step's columns only)
     do d = 1, size(grid)

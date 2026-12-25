@@ -19,7 +19,7 @@ module domain_mod
   implicit none
 
   private
-  public :: Domain, Float_Field, Int_Field, Logical_Field
+  public :: Domain, Float_Field, Int_Field, Logical_Field, MAX_HALO_LEVEL
   public :: init_field, sides_dims, chd_offs
   public :: grid, topography, topography_data, sso_param, exner_fun, horiz_flux, penal_node, penal_edge, Kv, Kt, tke
   public :: wav_tke, Laplacian_scalar, Laplacian_vector, sol, sol_mean, trend, wav_coeff
@@ -102,12 +102,16 @@ module domain_mod
      type(Float_Array) :: qe          ! potential vorticity at edges
   end type Domain
 
+  integer, parameter :: MAX_HALO_LEVEL = 31 ! bound on the grid levels of a Float_Field's halo marks
+
   type Float_Field
      integer                        :: pos
      integer                        :: bdry_tag = -1
      logical                        :: bdry_uptodate
      integer                        :: bdry_epoch = 0 ! halo_epoch (comm_mpi_mod) at the last full exchange
-     integer                        :: bdry_below = huge (1) ! only the levels below it are current (HALO RULES 13)
+     ! The halo rows that are current at each level, if the flag and epoch say so (HALO RULES 13): -minus .. -1 and +1 .. +plus;
+     ! -1: the level is not current
+     integer, dimension(0:MAX_HALO_LEVEL) :: bdry_minus = -1, bdry_plus = -1
      type(Float_Array), allocatable :: data(:)
   end type Float_Field
 

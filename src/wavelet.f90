@@ -12,7 +12,8 @@ module wavelet_mod
 
   use arch_mod,       only : abort_run, glo_id, rank
   use comm_mod,       only : halo_edge_fed, halo_slot_fed, root_corner_e
-  use comm_mpi_mod,   only : halo_current, halo_epoch, keep_halo_below, sum_int, update_bdry, update_bdry1, update_bdry__finish, &
+  use comm_mpi_mod,   only : FORWARD_SCALAR, FORWARD_VELO, halo_current, halo_epoch, Halo_Rows, keep_halo_below, state_rows, &
+       TREND_ROWS, sum_int, update_bdry, update_bdry1, update_bdry__finish, &
        update_bdry__start
   use domain_mod,     only : chd_offs, get_offs_Domain, init_Field
   use domain_ops_mod, only : apply_interscale_d, apply_interscale_d2, apply_onescale_d, apply_onescale_to_patch, &
@@ -285,7 +286,7 @@ contains
 
     ! Down to the root level at the lowest, as forward_wavelet_transform: no level exists below ROOT_LEVEL (level_start)
     do l = jmax-1, max (jmin-1, ROOT_LEVEL), -1
-       call update_bdry (scaling, l+1, 921)
+       call update_bdry (scaling, l+1, 921, rows=Halo_Rows (2, 1))
 
        ! Compute scalar wavelet coefficients
        do d = 1, size(grid)
@@ -294,7 +295,7 @@ contains
           call apply_interscale_d (Compute_scalar_wavelets, grid(d), l, z_null, 0, 0)
           nullify (scalar, wc_s)
        end do
-       call update_bdry (wavelet, l+1, 922)
+       call update_bdry (wavelet, l+1, 922, rows=Halo_Rows (2, 2))
 
        ! Restrict scalars (sub-sample and lift) from fine grid l+1 to coarse grid l
        do d = 1, size(grid)
@@ -340,7 +341,7 @@ contains
     
     ! Down to the root level at the lowest (see forward_scalar_transform_0)
     do l = jmax-1, max (jmin-1, ROOT_LEVEL), -1
-       call update_bdry (scaling, l+1, 923)
+       call update_bdry (scaling, l+1, 923, rows=Halo_Rows (2, 1))
 
        ! Compute scalar wavelet coefficients
        do k = 1, size(scaling)
@@ -351,7 +352,7 @@ contains
              nullify (scalar, wc_s)
           end do
        end do
-       call update_bdry (wavelet, l+1, 924)
+       call update_bdry (wavelet, l+1, 924, rows=Halo_Rows (2, 2))
 
        ! Restrict scalars (sub-sample and lift) from fine grid l+1 to coarse grid l
        do k = 1, size(scaling)
@@ -530,7 +531,7 @@ contains
 
     call zero_float (wavelet(scalars(1):scalars(2),:))
     do l = level_end-1, inc_level_lo (), -1
-       call update_bdry (inc(scalars(1):scalars(2),:), l+1, 1001)
+       call update_bdry (inc(scalars(1):scalars(2),:), l+1, 1001, rows=[Halo_Rows (2, 1)]) ! Interp_node reads i-2 .. i+2
        do k = 1, size (q,2)
           do d = 1, size (grid)
              do v = scalars(1), scalars(2)
@@ -541,7 +542,7 @@ contains
           end do
        end do
        wavelet(scalars(1):scalars(2),:)%bdry_uptodate = .false.
-       call update_bdry (wavelet(scalars(1):scalars(2),:), l+1, 1002)
+       call update_bdry (wavelet(scalars(1):scalars(2),:), l+1, 1002, rows=[Halo_Rows (2, 2)])
 
        do k = 1, size (q,2)
           do d = 1, size (grid)
@@ -603,7 +604,7 @@ contains
 
     call zero_float (wavelet)
     do l = level_end-1, inc_level_lo (), -1
-       call update_bdry (inc, l+1, 1003)
+       call update_bdry (inc, l+1, 1003, rows=Halo_Rows (2, 1))
        do k = 1, size (q)
           do d = 1, size (grid)
              scalar => inc(k)%data(d)%elts
@@ -612,7 +613,7 @@ contains
           end do
        end do
        wavelet%bdry_uptodate = .false.
-       call update_bdry (wavelet, l+1, 1004)
+       call update_bdry (wavelet, l+1, 1004, rows=Halo_Rows (2, 2))
        do k = 1, size (q)
           do d = 1, size (grid)
              sstate => q(k)%data(d)%elts
@@ -711,6 +712,7 @@ contains
 
     integer :: d, jmin, jmax, k, l, n_unfed, v
     logical :: current(size(scaling,1),size(scaling,2))
+    type(Halo_Rows) :: rows_in(N_VARIABLE)
 
     if (present(jmin_in)) then
        jmin = jmin_in
@@ -743,9 +745,13 @@ contains
     !   left in the halo (in the ZERO-node poison build to NaN, which a reader would spread into the results).
     ! So no velocity wavelet from a fed halo slot is needed. The halos of the velocity wavelets stay marked as not
     ! current (HALO RULES 1: a later reader exchanges them).
-    call update_bdry1 (wavelet(scalars(1):scalars(2),:), max (jmin+1, level_start), jmax, 802)
-    current = halo_current (scaling) .or. jmax == level_end
-    call update_bdry1 (scaling, first_read_level (jmin, jmax), jmin, 803)
+    call update_bdry1 (wavelet(scalars(1):scalars(2),:), max (jmin+1, level_start), jmax, 802, &
+         rows=[Halo_Rows (2, 2)])
+    rows_in = state_rows (FORWARD_SCALAR, FORWARD_VELO)
+    do v = 1, size (scaling,1)
+       current(v,:) = halo_current (scaling(v,:), rows_in(v)) .or. jmax == level_end
+    end do
+    call update_bdry1 (scaling, first_read_level (jmin, jmax), jmin, 803, rows=rows_in)
 
     scaling%bdry_uptodate = .false.
     unfed_odd_parents = 0
@@ -766,7 +772,7 @@ nullify (scalar, wc_s)
 
        if (l > jmin) call update_bdry__finish (scaling(S_VELO,:), l) ! for next outer velocity
 
-       call update_bdry__start (scaling(scalars(1):scalars(2),:), l+1)
+       call update_bdry__start (scaling(scalars(1):scalars(2),:), l+1, rows=[Halo_Rows (2, 1)]) ! for Reconstruct_scalar
 
        ! Prolong outer velocities at finer edges (interpolate and add wavelet coefficients)
        do k = 1, size(scaling,2)
@@ -782,7 +788,7 @@ nullify (scalar, wc_s)
        end do
 
        call update_bdry__finish (scaling(scalars(1):scalars(2),:), l+1)
-call update_bdry__start (scaling(S_VELO,:),                 l+1)
+       call update_bdry__start (scaling(S_VELO,:), l+1, rows=Halo_Rows (1, 1)) ! for Reconstruct_inner_velo
 
        ! Prolong scalars at finer nodes not existing at coarser grid (interpolate and add wavelet coefficients)
        do k = 1, size(scaling,2)
@@ -800,7 +806,7 @@ call update_bdry__start (scaling(S_VELO,:),                 l+1)
 
        ! The next level's Prolong_scalar reads level l+1 scalars in the halo (parents of its +1 row): exchange them now
        ! that Reconstruct_scalar has computed the odd nodes (after the velocity exchange above has finished: one at a time)
-       if (l < jmax-1) call update_bdry (scaling(scalars(1):scalars(2),:), l+1, 826)
+       if (l < jmax-1) call update_bdry (scaling(scalars(1):scalars(2),:), l+1, 826, rows=[TREND_ROWS])
 
        ! Prolong inner velocities at finer edges (interpolate and add wavelet coefficients)
        do k = 1, size(scaling,2)
@@ -814,10 +820,12 @@ call update_bdry__start (scaling(S_VELO,:),                 l+1)
 
        scaling%bdry_uptodate = .false. ! level l+1 was written above (marked before the split exchange opens)
 
-       if (l < jmax-1) call update_bdry__start (scaling(S_VELO,:), l+1) ! for next outer velocity
+       if (l < jmax-1) call update_bdry__start (scaling(S_VELO,:), l+1, rows=TREND_ROWS) ! for next outer velocity
     end do
 
-    call keep_halo_below (scaling, jmax, current)
+    do v = 1, size (scaling,1)
+       call keep_halo_below (scaling(v,:), jmin, jmax, rows_in(v), TREND_ROWS, current(v,:))
+    end do
 
     ! Diagnostic: unfed halo slots whose parent is itself unfed and odd (not set by anything). Printed at the first
     ! transform and whenever it is not zero. The count depends only on the grid (no mask is ever FROZEN) and on jmin
@@ -862,9 +870,9 @@ call update_bdry__start (scaling(S_VELO,:),                 l+1)
        call abort_run
     end if
 
-    call update_bdry1 (wavelet, max (jmin+1, level_start), jmax, 809)
-    current = halo_current (scaling) .or. jmax == level_end
-    call update_bdry1 (scaling, first_read_level (jmin, jmax), jmin, 810)
+    call update_bdry1 (wavelet, max (jmin+1, level_start), jmax, 809, rows=Halo_Rows (2, 2))
+    current = halo_current (scaling, FORWARD_SCALAR) .or. jmax == level_end
+    call update_bdry1 (scaling, first_read_level (jmin, jmax), jmin, 810, rows=FORWARD_SCALAR)
 
     scaling%bdry_uptodate = .false.
     do l = jmin, jmax-1
@@ -876,7 +884,7 @@ call update_bdry__start (scaling(S_VELO,:),                 l+1)
           call fill_unowned_even (grid(d), l, count_parents = .false.) ! Reconstruct_scalar reads them
           nullify (scalar, wc_s)
        end do
-       call update_bdry (scaling, l+1, 925)
+       call update_bdry (scaling, l+1, 925, rows=Halo_Rows (2, 1)) ! for Reconstruct_scalar
 
        ! Prolong scalars at finer nodes not existing at coarser grid (interpolate and add wavelet coefficients)
        do d = 1, size(grid)
@@ -886,9 +894,9 @@ call update_bdry__start (scaling(S_VELO,:),                 l+1)
           nullify (scalar, wc_s)
        end do
        scaling%bdry_uptodate = .false.
-       if (l < jmax-1) call update_bdry (scaling, l+1, 827) ! next level's Prolong_scalar reads these as halo parents
+       if (l < jmax-1) call update_bdry (scaling, l+1, 827, rows=TREND_ROWS) ! next level's Prolong_scalar reads these too
     end do
-    call keep_halo_below (scaling, jmax, current)
+    call keep_halo_below (scaling, jmin, jmax, FORWARD_SCALAR, TREND_ROWS, current)
   end subroutine inverse_scalar_transform_0
   
 
@@ -919,9 +927,9 @@ call update_bdry__start (scaling(S_VELO,:),                 l+1)
        call abort_run
     end if
 
-    call update_bdry1 (wavelet, max (jmin+1, level_start), jmax, 811)
-    current = halo_current (scaling) .or. jmax == level_end
-    call update_bdry1 (scaling, first_read_level (jmin, jmax), jmin, 812)
+    call update_bdry1 (wavelet, max (jmin+1, level_start), jmax, 811, rows=Halo_Rows (2, 2))
+    current = halo_current (scaling, FORWARD_SCALAR) .or. jmax == level_end
+    call update_bdry1 (scaling, first_read_level (jmin, jmax), jmin, 812, rows=FORWARD_SCALAR)
 
     scaling%bdry_uptodate = .false.
     do l = jmin, jmax-1
@@ -935,7 +943,7 @@ call update_bdry__start (scaling(S_VELO,:),                 l+1)
              nullify (scalar, wc_s)
           end do
        end do
-       call update_bdry (scaling, l+1, 926)
+       call update_bdry (scaling, l+1, 926, rows=Halo_Rows (2, 1)) ! for Reconstruct_scalar
 
        ! Prolong scalars at finer nodes not existing at coarser grid (interpolate and add wavelet coefficients)
        do k = 1, size(scaling)
@@ -947,9 +955,9 @@ call update_bdry__start (scaling(S_VELO,:),                 l+1)
           end do
        end do
        scaling%bdry_uptodate = .false.
-       if (l < jmax-1) call update_bdry (scaling, l+1, 828) ! next level's Prolong_scalar reads these as halo parents
+       if (l < jmax-1) call update_bdry (scaling, l+1, 828, rows=TREND_ROWS) ! next level's Prolong_scalar reads these too
     end do
-    call keep_halo_below (scaling, jmax, current)
+    call keep_halo_below (scaling, jmin, jmax, FORWARD_SCALAR, TREND_ROWS, current)
   end subroutine inverse_scalar_transform_1
   
   
@@ -979,9 +987,9 @@ call update_bdry__start (scaling(S_VELO,:),                 l+1)
        call abort_run
     end if
 
-    call update_bdry1 (wavelet, max (jmin+1, level_start), jmax, 813)
-    current = halo_current (scaling) .or. jmax == level_end
-    call update_bdry1 (scaling, first_read_level (jmin, jmax), jmin, 814)
+    call update_bdry1 (wavelet, max (jmin+1, level_start), jmax, 813, rows=Halo_Rows (2, 2))
+    current = halo_current (scaling, FORWARD_VELO) .or. jmax == level_end
+    call update_bdry1 (scaling, first_read_level (jmin, jmax), jmin, 814, rows=FORWARD_VELO)
 
     scaling%bdry_uptodate = .false.
     do l = jmin, jmax-1
@@ -997,7 +1005,7 @@ call update_bdry__start (scaling(S_VELO,:),                 l+1)
           nullify (velo, wc_u)
        end do
 
-       call update_bdry (scaling, l+1, 927)
+       call update_bdry (scaling, l+1, 927, rows=Halo_Rows (1, 1)) ! for Reconstruct_inner_velo
 
        ! Prolong inner velocities at finer edges (interpolate and add wavelet coefficients)
        do d = 1, size(grid)
@@ -1009,9 +1017,9 @@ call update_bdry__start (scaling(S_VELO,:),                 l+1)
 
        scaling%bdry_uptodate = .false. ! level l+1 was written above (marked before the split exchange opens)
 
-       if (l < jmax-1) call update_bdry__start (scaling, l+1) ! for next outer velocity
+       if (l < jmax-1) call update_bdry__start (scaling, l+1, rows=TREND_ROWS) ! for next outer velocity
     end do
-    call keep_halo_below (scaling, jmax, current)
+    call keep_halo_below (scaling, jmin, jmax, FORWARD_VELO, TREND_ROWS, current)
   end subroutine inverse_velo_transform_0
   
   
@@ -1042,9 +1050,9 @@ call update_bdry__start (scaling(S_VELO,:),                 l+1)
        call abort_run
     end if
 
-    call update_bdry1 (wavelet, max (jmin+1, level_start), jmax, 817)
-    current = halo_current (scaling) .or. jmax == level_end
-    call update_bdry1 (scaling, first_read_level (jmin, jmax), jmin, 818)
+    call update_bdry1 (wavelet, max (jmin+1, level_start), jmax, 817, rows=Halo_Rows (2, 2))
+    current = halo_current (scaling, FORWARD_VELO) .or. jmax == level_end
+    call update_bdry1 (scaling, first_read_level (jmin, jmax), jmin, 818, rows=FORWARD_VELO)
 
     scaling%bdry_uptodate = .false.
     do l = jmin, jmax-1
@@ -1062,7 +1070,7 @@ call update_bdry__start (scaling(S_VELO,:),                 l+1)
           end do
        end do
 
-       call update_bdry (scaling, l+1, 928)
+       call update_bdry (scaling, l+1, 928, rows=Halo_Rows (1, 1)) ! for Reconstruct_inner_velo
 
        ! Prolong inner velocities at finer edges (interpolate and add wavelet coefficients)
        do k = 1, size(scaling)
@@ -1076,9 +1084,9 @@ call update_bdry__start (scaling(S_VELO,:),                 l+1)
 
        scaling%bdry_uptodate = .false. ! level l+1 was written above (marked before the split exchange opens)
 
-       if (l < jmax-1) call update_bdry__start (scaling, l+1) ! for next outer velocity
+       if (l < jmax-1) call update_bdry__start (scaling, l+1, rows=TREND_ROWS) ! for next outer velocity
     end do
-    call keep_halo_below (scaling, jmax, current)
+    call keep_halo_below (scaling, jmin, jmax, FORWARD_VELO, TREND_ROWS, current)
   end subroutine inverse_velo_transform_1
   
 

@@ -7,7 +7,7 @@ module remap_mod
        a_vert, b_vert, compressible, grav_accel, p_top, ref_density, remap_type, sigma_z, tke_closure, z_null, zlevels
   
   use arch_mod,        only : abort_run, rank
-  use comm_mpi_mod,    only : update_bdry
+  use comm_mpi_mod,    only : Halo_Rows, update_bdry
   use diagnostics_mod, only : buoyancy
   use domain_mod,      only : Domain, Float_Field, sol, sol_mean, tke, topography, idx
   use domain_ops_mod,  only : apply_no_bdry2
@@ -103,7 +103,7 @@ contains
     end select
     
     ! Save old masses
-    call update_bdry (sol, NONE, 900)
+    call update_bdry (sol(S_MASS,:), NONE, 900, rows=Halo_Rows (0, 1)) ! the remap of an edge reads the masses at its two ends
     old_mass = sol(S_MASS,1:zlevels)
 
     ! Remap variables on all levels

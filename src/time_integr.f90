@@ -6,7 +6,7 @@ module time_integr_mod
   
   use adapt_mod,         only : split_step_end, split_step_start, WT_after_step
   use barotropic_2d_mod, only : barotropic_correction, eta_update, flux_divergence, scalar_star, u_star, u_update
-  use comm_mpi_mod,      only : update_bdry
+  use comm_mpi_mod,      only : TREND_ROWS, update_bdry
   use computed_runs_mod, only : Slot_Runs, computed_runs, set_computed_runs
   use dyn_arrays,        only : extend, init
   use domain_mod,        only : Float_Field, init_Field, grid, sol, trend, wav_coeff
@@ -507,7 +507,7 @@ contains
     
     call manage_q1_mem
 
-    call update_bdry (sol(:,1:zlevels+1), NONE, 968)
+    call update_bdry (sol(:,1:zlevels+1), NONE, 968, rows=[TREND_ROWS])
 
     ! Compute flux divergence of vertically integrated velocity at previous time step
     if (abs (theta2 - 1.0_dp) > eps(1.0_dp)) call flux_divergence (sol, trend(S_TEMP,zlevels+1))
@@ -535,7 +535,7 @@ contains
     
     call manage_q1_mem
 
-    call update_bdry (sol(:,1:zlevels+1), NONE, 969)
+    call update_bdry (sol(:,1:zlevels+1), NONE, 969, rows=[TREND_ROWS])
 
     ! Compute flux divergence of vertically integrated velocity at previous time step
     if (abs (theta2 - 1.0_dp) > eps(1.0_dp)) call flux_divergence (sol, trend(S_TEMP,zlevels+1))
@@ -562,7 +562,7 @@ contains
     
     call manage_q1_mem
 
-    call update_bdry (sol(:,1:zlevels+1), NONE, 970)
+    call update_bdry (sol(:,1:zlevels+1), NONE, 970, rows=[TREND_ROWS])
 
     ! Compute flux divergence of vertically integrated velocity at previous time step
     if (abs (theta2 - 1.0_dp) > eps(1.0_dp)) call flux_divergence (sol, trend(S_TEMP,zlevels+1))
@@ -582,7 +582,7 @@ contains
     real(dp), intent(in) :: h
     logical, optional, intent(in) :: inverse
 
-    call update_bdry (sol(:,1:zlevels+1), NONE, 971)
+    call update_bdry (sol(:,1:zlevels+1), NONE, 971, rows=[TREND_ROWS])
 
     ! Compute flux divergence of vertically integrated velocity at previous time step
     if (abs (theta2 - 1.0_dp) > eps(1.0_dp)) call flux_divergence (sol, trend(S_TEMP,zlevels+1))

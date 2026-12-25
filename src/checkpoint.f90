@@ -15,7 +15,7 @@ module checkpoint_mod
   
   use arch_mod,         only : barrier, comm, glo_id, n_process, owner, rank, cp_load, cp_nbytes
   use comm_mod,         only : domain_load
-  use comm_mpi_mod,     only : update_bdry
+  use comm_mpi_mod,     only : Halo_Rows, update_bdry
   use domain_mod,       only : Domain, Float_Field, grid, idx, is_penta, sol, tke, scalar, wav_coeff, wav_tke, wc_s
   use domain_ops_mod,   only : apply_interscale_d, apply_to_pole_d 
   use init_mod,         only : dump, load
@@ -147,10 +147,10 @@ contains
 
     call update_bdry ( &
          wav_coeff(scalars(1):scalars(2),zmin:zmax), &
-         NONE, 964)
+         NONE, 964, rows=[Halo_Rows (2, 2)])
 
     if (vert_diffuse) then
-       call update_bdry (wav_tke, NONE, 965)
+       call update_bdry (wav_tke, NONE, 965, rows=Halo_Rows (2, 2))
     end if
 
 

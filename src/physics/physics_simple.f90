@@ -20,7 +20,7 @@ module physics_simple_mod
   use domain_mod,         only : Domain, Float_Field, exner, exner_fun, mass, temp, mean_m, mean_t, grid, sol, sol_mean, &
        topography, id_edge, idx
   use domain_ops_mod,     only : apply_no_bdry2
-  use comm_mpi_mod,       only : update_bdry
+  use comm_mpi_mod,       only : Halo_Rows, update_bdry
   use geom_mod,           only : cart2sph
   use init_physics_mod,   only : physics_firstcall_flag
   use single_column_mod,  only : change_latitude_longitude, physics_call_single_col
@@ -57,7 +57,7 @@ contains
 
     ! Compute Simple Physics split step on the columns split_col flags (a split step: split_step_end keeps only their
     ! increments). The wind speed of a column reads neighbouring edges, halos included
-    call update_bdry (sol(S_VELO,1:zlevels), NONE, 978)
+    call update_bdry (sol(S_VELO,1:zlevels), NONE, 978, rows=Halo_Rows (1, 1))
     velo_new = sol(S_VELO,1:zlevels)
     call apply_no_bdry2 (physics_call, z_null)
     ! The new velocities, at the computed edges (mask >= TRSK, domain_ops_mod COMPUTED NODES); velo_new holds sol's values

@@ -6,7 +6,7 @@ module adapt_mod
        scalars, S_VELO, z_null
   
   use arch_mod,         only : rank
-  use comm_mpi_mod,     only : comm_masks_mpi, update_bdry
+  use comm_mpi_mod,     only : comm_masks_mpi, FORWARD_SCALAR, FORWARD_VELO, state_rows, update_bdry
   use domain_ops_mod,   only : apply_interscale_d, apply_onescale_d, apply_to_penta_d
   use init_mod,         only : noarg_sub, set_thresholds, update
   use dyn_arrays,       only : Int_Array
@@ -295,7 +295,7 @@ contains
        l_start = level_start
     end if
 
-    call update_bdry (scaling, NONE, 904)
+    call update_bdry (scaling, NONE, 904, rows=state_rows (FORWARD_SCALAR, FORWARD_VELO))
     if (root_details) call prepare_root_corner_velo (scaling(S_VELO,:))
 
     ! One layer at a time, so that a layer's wavelets stay in the cache throughout. Layers are independent of each other.
@@ -480,7 +480,8 @@ contains
     dst%bdry_tag      = src%bdry_tag
     dst%bdry_uptodate = src%bdry_uptodate
     dst%bdry_epoch    = src%bdry_epoch
-    dst%bdry_below    = src%bdry_below
+    dst%bdry_minus    = src%bdry_minus
+    dst%bdry_plus     = src%bdry_plus
     do d = 1, size (src%data)
        n = src%data(d)%length ! the storage beyond it is spare (dyn_arrays grown_size) and is never read
        dst%data(d)%length    = n
@@ -535,7 +536,7 @@ contains
        l_start = l_start0
     end if
 
-    call update_bdry (scaling, NONE, 905)
+    call update_bdry (scaling, NONE, 905, rows=FORWARD_SCALAR)
 
     do l = l_start, level_end-1
        do d = 1, size(grid)
@@ -568,7 +569,7 @@ contains
        l_start = l_start0
     end if
 
-    call update_bdry (scaling, NONE, 906)
+    call update_bdry (scaling, NONE, 906, rows=FORWARD_SCALAR)
 
     do k = 1, size (scaling) ! one layer at a time (WT_after_step)
        call zero_float (wavelet(k))
@@ -618,7 +619,7 @@ contains
        end if
     end if
 
-    call update_bdry (scaling, NONE, 907)
+    call update_bdry (scaling, NONE, 907, rows=FORWARD_VELO)
 
     do k = 1, size(scaling)
        do l = l_start, level_end-1

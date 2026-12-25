@@ -17,7 +17,7 @@ module io_vtk_mod
 
   use adapt_mod,          only : WT_after_scalar
   use arch_mod,           only : barrier, n_process, rank
-  use comm_mpi_mod,       only : gather_int, gather_vec, sum_int, update_bdry
+  use comm_mpi_mod,       only : ALL_ROWS, gather_int, gather_vec, Halo_Rows, sum_int, TREND_ROWS, update_bdry
   use domain_ops_mod,     only : apply_bdry,  apply_d, apply_no_bdry_to_patch, apply_onescale_to_patch, apply_to_penta_d, &
        compute_onescale_to_patch
   use diagnostics_mod,    only : cal_div, cal_surf_press, cal_vort, integrate_pressure_up, post_vort
@@ -122,7 +122,7 @@ contains
     call zero_float (vel_vert)
 
 
-    call update_bdry (sol, NONE, 911)
+    call update_bdry (sol, NONE, 911, rows=[TREND_ROWS])
 
 
     call pre_levelout
@@ -1214,7 +1214,7 @@ contains
     ! p_k is the pressure given by the masses above: it equals A_k + B_k p_s only just after a vertical remap
     implicit none
 
-    call update_bdry (sol, NONE, 912)
+    call update_bdry (sol, NONE, 912, rows=[TREND_ROWS])
 
     ! trend(S_MASS,k) = + div(mu u) of each layer, through the transform of the masses (vertical_velocity). vel_vert holds
     ! the wavelets
@@ -1224,7 +1224,7 @@ contains
     call apply_bdry (cal_omega, z_null, 0, 1)
 
     vel_vert%bdry_uptodate = .false.
-    call update_bdry (vel_vert, NONE)
+    call update_bdry (vel_vert, NONE, rows=Halo_Rows (0, 1))
   end subroutine omega_velocity
 
 
@@ -1251,7 +1251,7 @@ contains
              nullify (h_flux)
           end do
           horiz_flux(S_TEMP)%bdry_uptodate = .false.
-          call update_bdry (horiz_flux(S_TEMP), l, 913)
+          call update_bdry (horiz_flux(S_TEMP), l, 913, rows=Halo_Rows (2, 1))
 
           do d = 1, size(grid)
              dscalar => trend(S_MASS,k)%data(d)%elts
@@ -1263,7 +1263,7 @@ contains
           end do
 
           trend(S_MASS,k)%bdry_uptodate = .false.
-          call update_bdry (trend(S_MASS,k), l, 923)
+          call update_bdry (trend(S_MASS,k), l, 923, rows=ALL_ROWS)
        end do
     end do
   end subroutine layer_mass_divergence
@@ -1357,7 +1357,7 @@ contains
     ! free-surface tendency
     implicit none
 
-    call update_bdry (sol, NONE, 912)
+    call update_bdry (sol, NONE, 912, rows=[TREND_ROWS])
 
     ! trend(S_MASS,k) = + div(mu u) of each layer, through the transform that the masses take each step: it rebuilds a fine
     ! node's mass from the coarse node, so where the coarse fluxes are not all restricted (the adjacent zone of a refined
@@ -1368,7 +1368,7 @@ contains
     call apply_bdry (cal_w, z_null, 0, 1)
 
     vel_vert%bdry_uptodate = .false.
-    call update_bdry (vel_vert, NONE, 917)
+    call update_bdry (vel_vert, NONE, 917, rows=Halo_Rows (0, 1))
   end subroutine vertical_velocity
 
 

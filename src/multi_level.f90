@@ -9,7 +9,7 @@ module multi_level_mod
        S_MASS, S_TEMP, S_VELO, S_DIVU, S_ROTU, &
        Laplace_divu, Laplace_rotu, Laplace_sclr, AT_EDGE, AT_NODE, scalars, eps, radius
 
-  use comm_mpi_mod,    only : update_bdry, update_bdry__start, update_bdry__finish
+  use comm_mpi_mod,    only : ALL_ROWS, Halo_Rows, TREND_ROWS, update_bdry, update_bdry__start, update_bdry__finish
   use diagnostics_mod, only : cal_div, cal_surf_press, integrate_pressure_up, post_vort
   use domain_ops_mod,  only : apply_interscale_to_patch, apply_interscale_to_patch3, apply_to_penta_d, apply_interscale_d, &
        compute_onescale_to_patch, compute_owned_onescale_to_patch, kept_owner, apply_onescale_to_patch, &
@@ -78,7 +78,7 @@ contains
     
     type(Float_Field), intent(inout), target :: q(1:N_VARIABLE,1:zlevels), dq(1:N_VARIABLE,1:zlevels)
 
-    call update_bdry (q, NONE, 967)
+    call update_bdry (q, NONE, 967, rows=[TREND_ROWS])
 
     ! The trends are computed at the computed nodes and edges only (domain_ops_mod, COMPUTED NODES): no zero is written
     ! elsewhere, and nothing reads the trend there (the Runge-Kutta updates of time_integr_mod skip those slots)
@@ -127,7 +127,7 @@ contains
           call cal_scalar_trend (q, dq, k, l)
           call swap_context (k)
        end do
-       if (l > level_start) call update_bdry__start (dq(scalars(1):scalars(2),:), l)
+       if (l > level_start) call update_bdry__start (dq(scalars(1):scalars(2),:), l, rows=[ALL_ROWS])
        do k = 1, zlevels
           call swap_context (k)
           call velocity_trend_source (q, dq, k, l)
@@ -209,6 +209,7 @@ contains
     ! one exchange round
     integer, intent(in) :: l
     type(Float_Field), allocatable :: pub(:,:)
+    type(Halo_Rows),   allocatable :: rows(:)
     integer :: k, v, n, nflux
 
     nflux = scalars(2) - scalars(1) + 1
@@ -226,7 +227,10 @@ contains
     end do
     pub%bdry_uptodate = .false.
 
-    call update_bdry (pub, l, 968)
+    allocate (rows(n))
+    rows          = Halo_Rows (1, 1) ! rot(u)
+    rows(1:nflux) = Halo_Rows (2, 1) ! the fluxes
+    call update_bdry (pub, l, 968, rows=rows)
 
     do k = 1, zlevels
        do v = scalars(1), scalars(2)
@@ -480,7 +484,7 @@ contains
              end do
           end do
           layer_flux(S_MASS,:)%bdry_uptodate = .false.
-          call update_bdry (layer_flux(S_MASS,:), l, 977)
+          call update_bdry (layer_flux(S_MASS,:), l, 977, rows=Halo_Rows (2, 1))
           do k = 1, zlevels
              do d = 1, size(grid)
                 dscalar => layer_divu(k)%data(d)%elts
@@ -495,7 +499,7 @@ contains
           ! restriction of the next coarser level reads this level's divergence at a +-2 child stencil, i.e. in
           ! Domain halos: exchange so every halo holds the owner's value whatever the Domain layout
           layer_divu%bdry_uptodate = .false.
-          call update_bdry (layer_divu, l, 980)
+          call update_bdry (layer_divu, l, 980, rows=ALL_ROWS)
        end do
     end if
 
@@ -524,7 +528,7 @@ contains
              end do
           end do
           layer_flux%bdry_uptodate = .false.
-          call update_bdry (layer_flux, l, 971)
+          call update_bdry (layer_flux, l, 971, rows=[Halo_Rows (2, 1)])
           do k = 1, zlevels
              do d = 1, size(grid)
                 do v = scalars(1), scalars(2)
@@ -538,7 +542,7 @@ contains
              end do
           end do
           layer_lap%bdry_uptodate = .false.
-          call update_bdry (layer_lap, l, 972)
+          call update_bdry (layer_lap, l, 972, rows=[ALL_ROWS])
        end do
     end if
 
@@ -563,7 +567,7 @@ contains
              end do
           end do
           layer_flux(S_MASS,:)%bdry_uptodate = .false.
-          call update_bdry (layer_flux(S_MASS,:), l, 974)
+          call update_bdry (layer_flux(S_MASS,:), l, 974, rows=Halo_Rows (2, 1))
           do k = 1, zlevels
              do d = 1, size(grid)
                 dscalar => layer_lapdivu(k)%data(d)%elts
@@ -575,7 +579,7 @@ contains
              end do
           end do
           layer_lapdivu%bdry_uptodate = .false.
-          call update_bdry (layer_lapdivu, l, 975)
+          call update_bdry (layer_lapdivu, l, 975, rows=ALL_ROWS)
        end do
     end if
   end subroutine laplacian_prepass
