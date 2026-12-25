@@ -41,8 +41,11 @@ module multi_level_mod
   type(Float_Field), allocatable, target :: layer_flux(:,:), layer_lap(:,:), layer_lapdivu(:), layer_divu(:)
   type(Float_Field), allocatable, target :: layer_rotu(:), layer_bern(:), layer_ke(:), layer_vort(:), layer_qe(:)
 
+  ! Restriction plan: the indices and the geometric factors of the flux restriction at each parent edge it sets
   type :: restriction_edge
-     integer :: stencil(20), center, mz, pz, mp, pp, pm, mm, mm2, pm2, pp2, mp2
+     integer  :: stencil(20), mz, pz, mm2, pm2, pp2, mp2
+     real(dp) :: area(2), ol_area(4) ! factors of the fine fluxes and of div_fine in part_coarse_flux
+     real(dp) :: ol_flux(5)          ! factors of the differences of div_fine in coarse_flux
   end type
 
   type :: restriction_point
@@ -864,20 +867,22 @@ contains
     
     type(Domain), intent(inout) :: dom
     integer,      intent(in)    :: l
-    real(dp),     intent(in)    :: div_fine(:)
+    real(dp),     intent(in), contiguous :: div_fine(:)
     real(dp),     intent(in)    :: div_sign
 
     type(restriction_plan) :: one_pass
+    real(dp), pointer, contiguous :: flux(:) ! h_flux: a pointer not known to be contiguous would be copied at the call
 
+    flux => h_flux
     if (allocated(rhs_plan)) then
        associate(plan => rhs_plan(dom%id+1,l))
          if (.not.allocated(plan%point)) call build_restriction_plan(dom, l, plan)
-         call apply_restriction_plan(dom, plan, div_fine, div_sign)
+         call apply_restriction_plan(dom, plan, flux, div_fine, div_sign)
        end associate
     else
        ! Standalone callers have no enclosing fixed-grid lifetime.
        call build_restriction_plan(dom, l, one_pass)
-       call apply_restriction_plan(dom, one_pass, div_fine, div_sign)
+       call apply_restriction_plan(dom, one_pass, flux, div_fine, div_sign)
     end if
   end subroutine cpt_or_restr_flux
 
@@ -940,119 +945,143 @@ contains
        j = j_chd + merge(0, 1, e == RT)
        ! Interpolation always uses RT and UP, including for a DG-only write.
        if (active(e) .or. e /= DG) call get_indices(dom, i, j, e, offs_chd, dims_chd, point%edge(e)%stencil)
-       if (active(e)) call coarse_indices(i, j, e, offs_chd, dims_chd, point%edge(e))
+       if (active(e)) call coarse_factors(dom, i, j, e, offs_chd, dims_chd, point%edge(e))
     end do
   end subroutine restriction_indices
 
-  subroutine coarse_indices(i, j, e, offs, dims, edge)
+  subroutine coarse_factors(dom, i, j, e, offs, dims, edge)
+    ! Indices and geometric factors of part_coarse_flux and coarse_flux, from the overlap areas of the fine cells
+    type(Domain), intent(in) :: dom
     integer, intent(in) :: i, j, e, offs(N_BDRY+1), dims(2,N_BDRY+1)
     type(restriction_edge), intent(inout) :: edge
+    integer  :: id, id_mp, id_pp, id_pm, id_mm
+    real(dp) :: area(2), ol_area(4)
 
-    edge%mz = idx2 (i, j, nghb_pt(:,hex_s_offs(e+1) + 1 + 1), offs, dims)
-    edge%pz = idx2 (i, j, nghb_pt(:,hex_s_offs(e+1) + 4 + 1), offs, dims)
-    edge%mp = idx2 (i, j, nghb_pt(:,hex_s_offs(e+1) + 0 + 1), offs, dims)
-    edge%pp = idx2 (i, j, nghb_pt(:,hex_s_offs(e+1) + 5 + 1), offs, dims)
-    edge%pm = idx2 (i, j, nghb_pt(:,hex_s_offs(e+1) + 3 + 1), offs, dims)
-    edge%mm = idx2 (i, j, nghb_pt(:,hex_s_offs(e+1) + 2 + 1), offs, dims)
+    id    = idx (i, j, offs, dims)
+    id_mp = edge%stencil(MP+1)
+    id_pp = edge%stencil(PP+1)
+    id_pm = edge%stencil(PM+1)
+    id_mm = edge%stencil(MM+1)
 
+    edge%mz  = idx2 (i, j, nghb_pt(:,hex_s_offs(e+1) + 1 + 1), offs, dims)
+    edge%pz  = idx2 (i, j, nghb_pt(:,hex_s_offs(e+1) + 4 + 1), offs, dims)
     edge%mm2 = idx2 (i, j, bfly_no2(:,1,e+1), offs, dims)
     edge%pm2 = idx2 (i, j, bfly_no2(:,2,e+1), offs, dims)
     edge%pp2 = idx2 (i, j, bfly_no2(:,3,e+1), offs, dims)
     edge%mp2 = idx2 (i, j, bfly_no2(:,4,e+1), offs, dims)
 
-    edge%center = idx (i, j, offs, dims)
+    associate (ol => dom%overl_areas%elts, hex => dom%areas%elts)
+      area         = ol(id+1)%a(1:2)
+      ol_area(1:2) = ol(id+1)%split
+      ol_area(3:4) = ol(id+1)%a(3:4) - ol_area(1:2)
 
-  end subroutine coarse_indices
+      area(1) = area(1) + ol_area(1) + ol_area(4)
+      area(2) = area(2) + ol_area(2) + ol_area(3)
+      edge%area = area / sum(area)
 
-  subroutine apply_restriction_plan(dom, plan, div_fine, div_sign)
+      edge%ol_area(1) = ol(id_pp+1)%split(1)
+      edge%ol_area(2) = ol(id_mm+1)%split(2)
+      edge%ol_area(3) = ol(id_mp+1)%a(3) - ol(id_mp+1)%split(1)
+      edge%ol_area(4) = ol(id_pm+1)%a(4) - ol(id_pm+1)%split(2)
+
+      edge%ol_flux(1) = ol(id+1)%a(1)*ol(id+1)%a(2)*hex(id+1)%hex_inv &
+           + ol(id_mp+1)%a(2)*ol(id_mp+1)%a(3)*hex(id_mp+1)%hex_inv &
+           + ol(id_pp+1)%a(1)*ol(id_pp+1)%a(3)*hex(id_pp+1)%hex_inv &
+           + ol(id_pm+1)%a(1)*ol(id_pm+1)%a(4)*hex(id_pm+1)%hex_inv &
+           + ol(id_mm+1)%a(2)*ol(id_mm+1)%a(4)*hex(id_mm+1)%hex_inv
+      edge%ol_flux(2) = ol(id_pp+1)%a(3)*ol(id_pp+1)%a(4)*hex(id_pp+1)%hex_inv * 0.5_dp
+      edge%ol_flux(3) = ol(id_pm+1)%a(3)*ol(id_pm+1)%a(4)*hex(id_pm+1)%hex_inv * 0.5_dp
+      edge%ol_flux(4) = ol(id_mp+1)%a(3)*ol(id_mp+1)%a(4)*hex(id_mp+1)%hex_inv * 0.5_dp
+      edge%ol_flux(5) = ol(id_mm+1)%a(3)*ol(id_mm+1)%a(4)*hex(id_mm+1)%hex_inv * 0.5_dp
+    end associate
+  end subroutine coarse_factors
+
+  subroutine apply_restriction_plan(dom, plan, flux, div_fine, div_sign)
+    ! Sets flux (h_flux) at the parent edges of the plan. The order of the operations decides the last bits of the result.
     type(Domain), intent(in) :: dom
     type(restriction_plan), intent(in) :: plan
-    real(dp), intent(in) :: div_fine(:), div_sign ! as cpt_or_restr_flux
+    real(dp), intent(inout), contiguous :: flux(:)
+    real(dp), intent(in), contiguous :: div_fine(:) ! as cpt_or_restr_flux
+    real(dp), intent(in) :: div_sign
     integer :: n, e
     real(dp) :: sm_flux(4), p_flux, c_flux
 
     do n = 1, size(plan%point)
        associate(point => plan%point(n))
-         sm_flux = interp_flux(dom, point)
+         sm_flux = interp_flux(dom, point, flux)
          do e = RT, UP
             if (.not.point%active(e)) cycle
-            p_flux = part_coarse_flux(dom, point%edge(e), div_fine, div_sign)
-            c_flux = coarse_flux(dom, point%edge(e), div_fine, div_sign)
-            h_flux(point%parent+e) = p_flux + c_flux + sm_flux(e+1) + sm_flux(e+2)
+            p_flux = part_coarse_flux(point%edge(e), flux, div_fine, div_sign)
+            c_flux = coarse_flux(point%edge(e), div_fine, div_sign)
+            flux(point%parent+e) = p_flux + c_flux + sm_flux(e+1) + sm_flux(e+2)
          end do
        end associate
     end do
   end subroutine apply_restriction_plan
 
-  function interp_flux(dom, point) result(val)
+  pure function interp_flux(dom, point, flux) result(val)
     type(Domain), intent(in) :: dom
     type(restriction_point), intent(in) :: point
+    real(dp), intent(in), contiguous :: flux(:)
     real(dp) :: val(4)
 
-    val(1) = - sum (h_flux(point%edge(RT)%stencil([WPM,UZM,VMM]+1)+1) * dom%R_F_wgt%elts(point%south2east+1)%enc) &
-         - sum ((h_flux(point%edge(RT)%stencil([VPM,WMMM,UMZ]+1)+1) - h_flux(point%edge(RT)%stencil([UPZ,VPMM,WMM]+1)+1)) * &
-         dom%R_F_wgt%elts(point%southeast+1)%enc) ! UPLT S
+    associate (s => point%edge(RT)%stencil, wgt => dom%R_F_wgt%elts)
+      val(1) = - wgt_sum (wgt(point%south2east+1)%enc, flux(s(WPM+1)+1), flux(s(UZM+1)+1), flux(s(VMM+1)+1)) &
+           - wgt_sum (wgt(point%southeast+1)%enc, flux(s(VPM+1)+1) - flux(s(UPZ+1)+1), &
+           flux(s(WMMM+1)+1) - flux(s(VPMM+1)+1), flux(s(UMZ+1)+1) - flux(s(WMM+1)+1)) ! UPLT S
 
-    val(2) = sum (h_flux(point%edge(RT)%stencil([WMP,UZP,VPP]+1)+1)* dom%R_F_wgt%elts(point%center+1)%enc) &
-         + sum ((h_flux(point%edge(RT)%stencil([VMP,WPPP,UPZ]+1)+1) - h_flux(point%edge(RT)%stencil([UMZ,VMPP,WPP]+1)+1))* &
-         dom%R_F_wgt%elts(point%north+1)%enc) ! LORT
+      val(2) = wgt_sum (wgt(point%center+1)%enc, flux(s(WMP+1)+1), flux(s(UZP+1)+1), flux(s(VPP+1)+1)) &
+           + wgt_sum (wgt(point%north+1)%enc, flux(s(VMP+1)+1) - flux(s(UMZ+1)+1), &
+           flux(s(WPPP+1)+1) - flux(s(VMPP+1)+1), flux(s(UPZ+1)+1) - flux(s(WPP+1)+1)) ! LORT
+    end associate
 
+    associate (s => point%edge(UP)%stencil, wgt => dom%R_F_wgt%elts)
+      val(3) = - wgt_sum (wgt(point%east+1)%enc, flux(s(UZM+1)+1), flux(s(VMM+1)+1), flux(s(WPM+1)+1)) &
+           - wgt_sum (wgt(point%northeast+1)%enc, flux(s(WMMM+1)+1) - flux(s(VPMM+1)+1), &
+           flux(s(UMZ+1)+1) - flux(s(WMM+1)+1), flux(s(VPM+1)+1) - flux(s(UPZ+1)+1)) ! UPLT
 
-    val(3) = - sum (h_flux(point%edge(UP)%stencil([UZM,VMM,WPM]+1)+1) * dom%R_F_wgt%elts(point%east+1)%enc) &
-         - sum ((h_flux(point%edge(UP)%stencil([WMMM,UMZ,VPM]+1)+1) - h_flux(point%edge(UP)%stencil([VPMM,WMM,UPZ]+1)+1))* &
-         dom%R_F_wgt%elts(point%northeast+1)%enc) ! UPLT
-
-    val(4) = sum (h_flux(point%edge(UP)%stencil([UZP,VPP,WMP]+1)+1) * dom%R_F_wgt%elts(point%west2+1)%enc) &
-         + sum ((h_flux(point%edge(UP)%stencil([WPPP,UPZ,VMP]+1)+1) - h_flux(point%edge(UP)%stencil([VMPP,WPP,UMZ]+1)+1))* &
-         dom%R_F_wgt%elts(point%north_west2+1)%enc) ! LORT W
+      val(4) = wgt_sum (wgt(point%west2+1)%enc, flux(s(UZP+1)+1), flux(s(VPP+1)+1), flux(s(WMP+1)+1)) &
+           + wgt_sum (wgt(point%north_west2+1)%enc, flux(s(WPPP+1)+1) - flux(s(VMPP+1)+1), &
+           flux(s(UPZ+1)+1) - flux(s(WPP+1)+1), flux(s(VMP+1)+1) - flux(s(UMZ+1)+1)) ! LORT W
+    end associate
   end function interp_flux
 
-  function part_coarse_flux(dom, edge, div_fine, div_sign) result(val)
-    type(Domain), intent(in) :: dom
+  pure real(dp) function wgt_sum(wgt, f1, f2, f3)
+    real(dp), intent(in) :: wgt(3), f1, f2, f3
+
+    wgt_sum = f1*wgt(1) + f2*wgt(2) + f3*wgt(3)
+  end function wgt_sum
+
+  pure function part_coarse_flux(edge, flux, div_fine, div_sign) result(val)
     type(restriction_edge), intent(in) :: edge
-    real(dp), intent(in) :: div_fine(:), div_sign ! as cpt_or_restr_flux
-    real(dp) :: val, area(2), ol_area(4)
+    real(dp), intent(in), contiguous :: flux(:), div_fine(:) ! as cpt_or_restr_flux
+    real(dp), intent(in) :: div_sign
+    real(dp) :: val, ol_area(4)
 
-    area         = dom%overl_areas%elts(edge%center+1)%a(1:2)
-    ol_area(1:2) = dom%overl_areas%elts(edge%center+1)%split
-    ol_area(3:4) = dom%overl_areas%elts(edge%center+1)%a(3:4) - ol_area(1:2)
+    ol_area = - div_sign * edge%ol_area ! C needs - div F
 
-    area(1) = area(1) + ol_area(1) + ol_area(4)
-    area(2) = area(2) + ol_area(2) + ol_area(3)
-    area = area / sum(area)
-
-    ol_area(1) = dom%overl_areas%elts(edge%stencil(PP+1)+1)%split(1)
-    ol_area(2) = dom%overl_areas%elts(edge%stencil(MM+1)+1)%split(2)
-    ol_area(3) = dom%overl_areas%elts(edge%stencil(MP+1)+1)%a(3) - dom%overl_areas%elts(edge%stencil(MP+1)+1)%split(1)
-    ol_area(4) = dom%overl_areas%elts(edge%stencil(PM+1)+1)%a(4) - dom%overl_areas%elts(edge%stencil(PM+1)+1)%split(2)
-    ol_area = - div_sign * ol_area ! C needs - div F
-
-    val = sum (h_flux(edge%stencil([UPZ,UMZ]+1)+1)*area) - sum (h_flux(edge%stencil([VMM,WMP]+1)+1))*area(2) &
-         - sum (h_flux(edge%stencil([WPM,VPP]+1)+1))*area(1) &
-         + ol_area(3) * div_fine(edge%stencil(MP+1)+1) - ol_area(4) * div_fine(edge%stencil(PM+1)+1)  &
-         - ol_area(1) * div_fine(edge%stencil(PP+1)+1) + ol_area(2) * div_fine(edge%stencil(MM+1)+1)
+    ! 0 + ...: a zero sum has the sign +, which makes every zero of the restricted flux + 0
+    associate (s => edge%stencil, area => edge%area)
+      val = (0.0_dp + flux(s(UPZ+1)+1)*area(1) + flux(s(UMZ+1)+1)*area(2)) &
+           - (flux(s(VMM+1)+1) + flux(s(WMP+1)+1))*area(2) - (flux(s(WPM+1)+1) + flux(s(VPP+1)+1))*area(1) &
+           + ol_area(3) * div_fine(s(MP+1)+1) - ol_area(4) * div_fine(s(PM+1)+1) &
+           - ol_area(1) * div_fine(s(PP+1)+1) + ol_area(2) * div_fine(s(MM+1)+1)
+    end associate
   end function part_coarse_flux
 
-  function coarse_flux(dom, edge, div_fine, div_sign) result(val)
-    type(Domain), intent(in) :: dom
+  pure function coarse_flux(edge, div_fine, div_sign) result(val)
     type(restriction_edge), intent(in) :: edge
-    real(dp), intent(in) :: div_fine(:), div_sign ! as cpt_or_restr_flux
-    real(dp) :: val
+    real(dp), intent(in), contiguous :: div_fine(:) ! as cpt_or_restr_flux
+    real(dp), intent(in) :: div_sign
+    real(dp) :: val, div_mz, div_pz
 
-    val = (dom%overl_areas%elts(edge%center+1)%a(1)*dom%overl_areas%elts(edge%center+1)%a(2)*dom%areas%elts(edge%center+1)%hex_inv &
-         + dom%overl_areas%elts(edge%mp+1)%a(2)*dom%overl_areas%elts(edge%mp+1)%a(3)*dom%areas%elts(edge%mp+1)%hex_inv &
-         + dom%overl_areas%elts(edge%pp+1)%a(1)*dom%overl_areas%elts(edge%pp+1)%a(3)*dom%areas%elts(edge%pp+1)%hex_inv &
-         + dom%overl_areas%elts(edge%pm+1)%a(1)*dom%overl_areas%elts(edge%pm+1)%a(4)*dom%areas%elts(edge%pm+1)%hex_inv &
-         + dom%overl_areas%elts(edge%mm+1)%a(2)*dom%overl_areas%elts(edge%mm+1)%a(4)*dom%areas%elts(edge%mm+1)%hex_inv) &
-         * (div_fine(edge%pz+1) - div_fine(edge%mz+1)) + &
-         dom%overl_areas%elts(edge%pp+1)%a(3)*dom%overl_areas%elts(edge%pp+1)%a(4)*dom%areas%elts(edge%pp+1)%hex_inv &
-         * 0.5_dp * (div_fine(edge%pp2+1) - div_fine(edge%mz+1)) + &
-         dom%overl_areas%elts(edge%pm+1)%a(3)*dom%overl_areas%elts(edge%pm+1)%a(4)*dom%areas%elts(edge%pm+1)%hex_inv &
-         * 0.5_dp * (div_fine(edge%pm2+1) - div_fine(edge%mz+1)) + &
-         dom%overl_areas%elts(edge%mp+1)%a(3)*dom%overl_areas%elts(edge%mp+1)%a(4)*dom%areas%elts(edge%mp+1)%hex_inv &
-         * 0.5_dp * (div_fine(edge%pz+1) - div_fine(edge%mp2+1)) + &
-         dom%overl_areas%elts(edge%mm+1)%a(3)*dom%overl_areas%elts(edge%mm+1)%a(4)*dom%areas%elts(edge%mm+1)%hex_inv &
-         * 0.5_dp * (div_fine(edge%pz+1) - div_fine(edge%mm2+1))
+    div_mz = div_fine(edge%mz+1)
+    div_pz = div_fine(edge%pz+1)
+    val = edge%ol_flux(1) * (div_pz - div_mz) &
+         + edge%ol_flux(2) * (div_fine(edge%pp2+1) - div_mz) &
+         + edge%ol_flux(3) * (div_fine(edge%pm2+1) - div_mz) &
+         + edge%ol_flux(4) * (div_pz - div_fine(edge%mp2+1)) &
+         + edge%ol_flux(5) * (div_pz - div_fine(edge%mm2+1))
     val = - div_sign * val ! C needs - div F
   end function coarse_flux
 

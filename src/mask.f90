@@ -31,7 +31,7 @@ module mask_mod
 
   ! The flux restriction of the edges of a parent node reads the scalar trends (divergences) of these N_SUPP child
   ! nodes, as offsets from the child base (i_chd, j_chd): for each child edge, RT at (1,0), DG at (1,1), UP at (0,1),
-  ! its node and the nodes mz, pz, mp, pp, pm, mm, mm2, pm2, pp2, mp2 of multi_level_mod coarse_indices. It also reads
+  ! its node and the nodes mz, pz, mp, pp, pm, mm, mm2, pm2, pp2, mp2 of multi_level_mod coarse_factors. It also reads
   ! the fluxes of the edges of its stencils (get_indices), whose endpoints all lie within hex distance 2 of the child
   ! base. A node whose divergence is read needs the operators within hex distance RING_NODE of it (mask_support_ring).
   ! Hex distance: the number of grid steps (E, NE, N and their opposites) between two nodes, max (|di|, |dj|, |di-dj|).
