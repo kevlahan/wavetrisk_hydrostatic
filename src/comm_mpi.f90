@@ -114,6 +114,8 @@
 !    finest level is stale, if the levels it does not write are current: it exchanges those on entry, and no other
 !    (wavelet_mod first_read_level). It says so with keep_halo_below: if current, the flag is set and the rows of each level
 !    below the finest are marked. The next exchange then sends the finest level only.
+!    A transform that has no finer level to rebuild (jmin = jmax: a uniform grid) writes nothing and leaves the marks as
+!    they are: the state exchange before it (904) then serves the next trend too.
 !    After the last exchange of a level the transform may write only unfed slots there (zero_penta_corners). A writer
 !    needs nothing new: bdry_uptodate = .false. (rule 2) makes every level stale. The marks and the levels are
 !    alike on all ranks, so sender and receiver leave out the same fields, levels and rows.
@@ -431,7 +433,7 @@ contains
     type(Halo_Rows),   intent(in)    :: rows_in, rows_out
     logical,           intent(in)    :: current
 
-    if (.not. current) return
+    if (jmin == jmax .or. .not. current) return ! jmin = jmax: no level was rebuilt, the marks stay as they are
     field%bdry_uptodate = .false.
     call set_halo_marks (field, rows_in,  max (level_start-1, ROOT_LEVEL), min (jmin, jmax-1))
     call set_halo_marks (field, rows_out, jmin+1, jmax-1)

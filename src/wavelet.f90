@@ -753,7 +753,7 @@ contains
     end do
     call update_bdry1 (scaling, first_read_level (jmin, jmax), jmin, 803, rows=rows_in)
 
-    scaling%bdry_uptodate = .false.
+    if (jmin < jmax) scaling%bdry_uptodate = .false. ! else no level is written
     unfed_odd_parents = 0
     do l = jmin, jmax-1
        ! Prolong scalars to finer nodes existing at coarser grid (undo lifting)
@@ -874,7 +874,7 @@ nullify (scalar, wc_s)
     current = halo_current (scaling, FORWARD_SCALAR) .or. jmax == level_end
     call update_bdry1 (scaling, first_read_level (jmin, jmax), jmin, 810, rows=FORWARD_SCALAR)
 
-    scaling%bdry_uptodate = .false.
+    if (jmin < jmax) scaling%bdry_uptodate = .false. ! else no level is written
     do l = jmin, jmax-1
        ! Prolong scalar to finer nodes existing at coarser grid (undo lifting)
        do d = 1, size(grid)
@@ -931,7 +931,7 @@ nullify (scalar, wc_s)
     current = halo_current (scaling, FORWARD_SCALAR) .or. jmax == level_end
     call update_bdry1 (scaling, first_read_level (jmin, jmax), jmin, 812, rows=FORWARD_SCALAR)
 
-    scaling%bdry_uptodate = .false.
+    if (jmin < jmax) scaling%bdry_uptodate = .false. ! else no level is written
     do l = jmin, jmax-1
        ! Prolong scalar to finer nodes existing at coarser grid (undo lifting)
        do k = 1, size(scaling)
@@ -991,7 +991,7 @@ nullify (scalar, wc_s)
     current = halo_current (scaling, FORWARD_VELO) .or. jmax == level_end
     call update_bdry1 (scaling, first_read_level (jmin, jmax), jmin, 814, rows=FORWARD_VELO)
 
-    scaling%bdry_uptodate = .false.
+    if (jmin < jmax) scaling%bdry_uptodate = .false. ! else no level is written
     do l = jmin, jmax-1
        if (l > jmin) call update_bdry__finish (scaling, l) ! for next outer velocity
 
@@ -1054,7 +1054,7 @@ nullify (scalar, wc_s)
     current = halo_current (scaling, FORWARD_VELO) .or. jmax == level_end
     call update_bdry1 (scaling, first_read_level (jmin, jmax), jmin, 818, rows=FORWARD_VELO)
 
-    scaling%bdry_uptodate = .false.
+    if (jmin < jmax) scaling%bdry_uptodate = .false. ! else no level is written
     do l = jmin, jmax-1
        if (l > jmin) call update_bdry__finish (scaling, l) ! for next outer velocity
 
