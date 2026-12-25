@@ -327,7 +327,7 @@ def ok_run(t):
     if r is None: return False, f'{t} not run'
     if r.get('err'): return False, f'{t}: {r["err"]}'
     lg = rd(t) or ''
-    nan = len(re.findall(r'\bnan\b', lg, re.I))
+    nan = sum(len(re.findall(r'\bnan\b', l, re.I)) for l in lg.splitlines() if 'HALO POISON build' not in l)
     if r['rc'] != 0 or 'Fortran runtime error' in lg or nan or ' cpu = ' not in lg:
         tail = ' / '.join(x.strip() for x in lg.splitlines()[-3:])
         return False, f'{t} rc={r["rc"]} NaN={nan} rows={len(rows(t) or [])}: {tail[:200]}'
@@ -437,6 +437,13 @@ def vtk_onoff(label, v, a):
     nv = len(list((W / 'runs' / v).glob('*.vt[pu]'))); na = len(list((W / 'runs' / a).glob('*.vt[pu]')))
     if nv == 0 or na != 0:
         BAD.append(label + ' (export)'); print(f'{label} (export): FAIL | VTK files {nv} with export on, {na} with it off')
+
+
+def halo_vtk(label, v, a):   # both runs export: the export files too
+    same(label, v, a, ck=True)
+    f = [{p.name: p.read_bytes() for p in (W / 'runs' / t).glob('*.vt[pu]')} for t in (v, a)]
+    bad = sorted(n for n in f[0].keys() | f[1].keys() if f[0].get(n) != f[1].get(n))
+    verdict(label + ' (export)', bool(f[1]) and not bad, [f'{len(f[1])} VTK files identical' if f[1] and not bad else f'{len(bad)} of {len(f[1])} VTK files differ or are missing: {bad[:3]}'])
 
 
 # ---- reference results ----------------------------------------------------------------------------------------------
@@ -579,10 +586,10 @@ TESTS = {
         ('poison climate dense J5J7', poison, ('zD', 'mD-A'), {}),
         ('poison drake TKE on', poison, ('zT', 'dT-B'), {})],
     'halo': [x for v, bad in (('n', 'NaN'), ('p', '1e30'), ('m', '-1e30')) for x in (
-        (f'halo {bad} climate HS J5J7 (day-1 state), saves and exports', vtk_onoff, (f'hH-{v}', 'cH-V'), {}),
+        (f'halo {bad} climate HS J5J7 (day-1 state), saves and exports', halo_vtk, (f'hH-{v}', 'cH-V'), {}),
         (f'halo {bad} climate Simple J5J7 (day-1 state), saves', same, (f'hS-{v}', 'cS-A'), dict(ck=True)),
         (f'halo {bad} climate HS J5 uniform, saves', same, (f'hU-{v}', 'mJ5-A'), dict(ck=True)),
-        (f'halo {bad} drake TKE on, saves and exports', vtk_onoff, (f'hT-{v}', 'dT-V'), {}))] + [
+        (f'halo {bad} drake TKE on, saves and exports', halo_vtk, (f'hT-{v}', 'dT-V'), {}))] + [
         ('halo 1e30 drake TKE on: restart on 24 tasks == uninterrupted run', restart, ('hT-R', 'dT-A'), {}),
         ('halo control climate: one row too few is found', halo_control, ('hH-X', 'cH-B'), {}),
         ('halo control drake: one row too few is found', halo_control, ('hT-X', 'dT-B'), {})],
