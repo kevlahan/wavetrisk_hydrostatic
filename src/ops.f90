@@ -984,7 +984,7 @@ contains
     real(dp)                    :: val(EDGE)
     
     integer  :: id, idNW, idN, idNE, idW, idE, idSW, idS, idSE
-    real(dp) :: wgt1(5), wgt2(5)
+    real(dp), dimension(RT+1:UP+1,5) :: wgt1, wgt2 ! weights of the hexagon id and of the hexagon across each edge
 
     id   = idx (i, j, offs, dims)
 
@@ -997,73 +997,87 @@ contains
     idS  = idx (i,   j-1, offs, dims)
     idSE = idx (i+1, j-1, offs, dims)
 
-    wgt1 = get_weights(dom, id,  0)
-    wgt2 = get_weights(dom, idE, 3)
+    call get_weights (dom, id, idE, idNE, idN, wgt1, wgt2)
 
     val(RT+1) = &
-         h_mflux(EDGE*id+DG+1)   * interp (qe(EDGE*id+DG+1),   qe(EDGE*id+RT+1))*wgt1(1) + &
-         h_mflux(EDGE*id+UP+1)   * interp (qe(EDGE*id+UP+1),   qe(EDGE*id+RT+1))*wgt1(2) + &
-         h_mflux(EDGE*idW+RT+1)  * interp (qe(EDGE*idW+RT+1),  qe(EDGE*id+RT+1))*wgt1(3) + &
-         h_mflux(EDGE*idSW+DG+1) * interp (qe(EDGE*idSW+DG+1), qe(EDGE*id+RT+1))*wgt1(4) + &
-         h_mflux(EDGE*idS+UP+1)  * interp (qe(EDGE*idS+UP+1),  qe(EDGE*id+RT+1))*wgt1(5) + &
-         h_mflux(EDGE*idS+DG+1)  * interp (qe(EDGE*idS+DG+1),  qe(EDGE*id+RT+1))*wgt2(1) + &
-         h_mflux(EDGE*idSE+UP+1) * interp (qe(EDGE*idSE+UP+1), qe(EDGE*id+RT+1))*wgt2(2) + &
-         h_mflux(EDGE*idE+RT+1)  * interp (qe(EDGE*idE+RT+1),  qe(EDGE*id+RT+1))*wgt2(3) + &
-         h_mflux(EDGE*idE+DG+1)  * interp (qe(EDGE*idE+DG+1),  qe(EDGE*id+RT+1))*wgt2(4) + &
-         h_mflux(EDGE*idE+UP+1)  * interp (qe(EDGE*idE+UP+1),  qe(EDGE*id+RT+1))*wgt2(5)
-
-    wgt1 = get_weights(dom, id,   1)
-    wgt2 = get_weights(dom, idNE, 4)
+         h_mflux(EDGE*id+DG+1)   * interp (qe(EDGE*id+DG+1),   qe(EDGE*id+RT+1))*wgt1(RT+1,1) + &
+         h_mflux(EDGE*id+UP+1)   * interp (qe(EDGE*id+UP+1),   qe(EDGE*id+RT+1))*wgt1(RT+1,2) + &
+         h_mflux(EDGE*idW+RT+1)  * interp (qe(EDGE*idW+RT+1),  qe(EDGE*id+RT+1))*wgt1(RT+1,3) + &
+         h_mflux(EDGE*idSW+DG+1) * interp (qe(EDGE*idSW+DG+1), qe(EDGE*id+RT+1))*wgt1(RT+1,4) + &
+         h_mflux(EDGE*idS+UP+1)  * interp (qe(EDGE*idS+UP+1),  qe(EDGE*id+RT+1))*wgt1(RT+1,5) + &
+         h_mflux(EDGE*idS+DG+1)  * interp (qe(EDGE*idS+DG+1),  qe(EDGE*id+RT+1))*wgt2(RT+1,1) + &
+         h_mflux(EDGE*idSE+UP+1) * interp (qe(EDGE*idSE+UP+1), qe(EDGE*id+RT+1))*wgt2(RT+1,2) + &
+         h_mflux(EDGE*idE+RT+1)  * interp (qe(EDGE*idE+RT+1),  qe(EDGE*id+RT+1))*wgt2(RT+1,3) + &
+         h_mflux(EDGE*idE+DG+1)  * interp (qe(EDGE*idE+DG+1),  qe(EDGE*id+RT+1))*wgt2(RT+1,4) + &
+         h_mflux(EDGE*idE+UP+1)  * interp (qe(EDGE*idE+UP+1),  qe(EDGE*id+RT+1))*wgt2(RT+1,5)
 
     val(DG+1) = &
-         h_mflux(EDGE*id+UP+1)   * interp (qe(EDGE*id+UP+1),   qe(EDGE*id+DG+1))*wgt1(1) + &
-         h_mflux(EDGE*idW+RT+1)  * interp (qe(EDGE*idW+RT+1),  qe(EDGE*id+DG+1))*wgt1(2) + &
-         h_mflux(EDGE*idSW+DG+1) * interp (qe(EDGE*idSW+DG+1), qe(EDGE*id+DG+1))*wgt1(3) + &
-         h_mflux(EDGE*idS+UP+1)  * interp (qe(EDGE*idS+UP+1),  qe(EDGE*id+DG+1))*wgt1(4) + &
-         h_mflux(EDGE*id+RT+1)   * interp (qe(EDGE*id+RT+1),   qe(EDGE*id+DG+1))*wgt1(5) + &
-         h_mflux(EDGE*idE+UP+1)  * interp (qe(EDGE*idE+UP+1),  qe(EDGE*id+DG+1))*wgt2(1) + &
-         h_mflux(EDGE*idNE+RT+1) * interp (qe(EDGE*idNE+RT+1), qe(EDGE*id+DG+1))*wgt2(2) + &
-         h_mflux(EDGE*idNE+DG+1) * interp (qe(EDGE*idNE+DG+1), qe(EDGE*id+DG+1))*wgt2(3) + &
-         h_mflux(EDGE*idNE+UP+1) * interp (qe(EDGE*idNE+UP+1), qe(EDGE*id+DG+1))*wgt2(4) + &
-         h_mflux(EDGE*idN+RT+1)  * interp (qe(EDGE*idN+RT+1),  qe(EDGE*id+DG+1))*wgt2(5)
-
-    wgt1 = get_weights(dom, id,  2)
-    wgt2 = get_weights(dom, idN, 5)
+         h_mflux(EDGE*id+UP+1)   * interp (qe(EDGE*id+UP+1),   qe(EDGE*id+DG+1))*wgt1(DG+1,1) + &
+         h_mflux(EDGE*idW+RT+1)  * interp (qe(EDGE*idW+RT+1),  qe(EDGE*id+DG+1))*wgt1(DG+1,2) + &
+         h_mflux(EDGE*idSW+DG+1) * interp (qe(EDGE*idSW+DG+1), qe(EDGE*id+DG+1))*wgt1(DG+1,3) + &
+         h_mflux(EDGE*idS+UP+1)  * interp (qe(EDGE*idS+UP+1),  qe(EDGE*id+DG+1))*wgt1(DG+1,4) + &
+         h_mflux(EDGE*id+RT+1)   * interp (qe(EDGE*id+RT+1),   qe(EDGE*id+DG+1))*wgt1(DG+1,5) + &
+         h_mflux(EDGE*idE+UP+1)  * interp (qe(EDGE*idE+UP+1),  qe(EDGE*id+DG+1))*wgt2(DG+1,1) + &
+         h_mflux(EDGE*idNE+RT+1) * interp (qe(EDGE*idNE+RT+1), qe(EDGE*id+DG+1))*wgt2(DG+1,2) + &
+         h_mflux(EDGE*idNE+DG+1) * interp (qe(EDGE*idNE+DG+1), qe(EDGE*id+DG+1))*wgt2(DG+1,3) + &
+         h_mflux(EDGE*idNE+UP+1) * interp (qe(EDGE*idNE+UP+1), qe(EDGE*id+DG+1))*wgt2(DG+1,4) + &
+         h_mflux(EDGE*idN+RT+1)  * interp (qe(EDGE*idN+RT+1),  qe(EDGE*id+DG+1))*wgt2(DG+1,5)
 
     val(UP+1) = &
-         h_mflux(EDGE*idW+RT+1)  * interp (qe(EDGE*idW+RT+1),  qe(EDGE*id+UP+1))*wgt1(1) + &
-         h_mflux(EDGE*idSW+DG+1) * interp (qe(EDGE*idSW+DG+1), qe(EDGE*id+UP+1))*wgt1(2) + &
-         h_mflux(EDGE*idS+UP+1)  * interp (qe(EDGE*idS+UP+1),  qe(EDGE*id+UP+1))*wgt1(3) + &
-         h_mflux(EDGE*id+RT+1)   * interp (qe(EDGE*id+RT+1),   qe(EDGE*id+UP+1))*wgt1(4) + &
-         h_mflux(EDGE*id+DG+1)   * interp (qe(EDGE*id+DG+1),   qe(EDGE*id+UP+1))*wgt1(5) + &
-         h_mflux(EDGE*idN+RT+1)  * interp (qe(EDGE*idN+RT+1),  qe(EDGE*id+UP+1))*wgt2(1) + &
-         h_mflux(EDGE*idN+DG+1)  * interp (qe(EDGE*idN+DG+1),  qe(EDGE*id+UP+1))*wgt2(2) + &
-         h_mflux(EDGE*idN+UP+1)  * interp (qe(EDGE*idN+UP+1),  qe(EDGE*id+UP+1))*wgt2(3) + &
-         h_mflux(EDGE*idNW+RT+1) * interp (qe(EDGE*idNW+RT+1), qe(EDGE*id+UP+1))*wgt2(4) + &
-         h_mflux(EDGE*idW+DG+1)  * interp (qe(EDGE*idW+DG+1),  qe(EDGE*id+UP+1))*wgt2(5)
+         h_mflux(EDGE*idW+RT+1)  * interp (qe(EDGE*idW+RT+1),  qe(EDGE*id+UP+1))*wgt1(UP+1,1) + &
+         h_mflux(EDGE*idSW+DG+1) * interp (qe(EDGE*idSW+DG+1), qe(EDGE*id+UP+1))*wgt1(UP+1,2) + &
+         h_mflux(EDGE*idS+UP+1)  * interp (qe(EDGE*idS+UP+1),  qe(EDGE*id+UP+1))*wgt1(UP+1,3) + &
+         h_mflux(EDGE*id+RT+1)   * interp (qe(EDGE*id+RT+1),   qe(EDGE*id+UP+1))*wgt1(UP+1,4) + &
+         h_mflux(EDGE*id+DG+1)   * interp (qe(EDGE*id+DG+1),   qe(EDGE*id+UP+1))*wgt1(UP+1,5) + &
+         h_mflux(EDGE*idN+RT+1)  * interp (qe(EDGE*idN+RT+1),  qe(EDGE*id+UP+1))*wgt2(UP+1,1) + &
+         h_mflux(EDGE*idN+DG+1)  * interp (qe(EDGE*idN+DG+1),  qe(EDGE*id+UP+1))*wgt2(UP+1,2) + &
+         h_mflux(EDGE*idN+UP+1)  * interp (qe(EDGE*idN+UP+1),  qe(EDGE*id+UP+1))*wgt2(UP+1,3) + &
+         h_mflux(EDGE*idNW+RT+1) * interp (qe(EDGE*idNW+RT+1), qe(EDGE*id+UP+1))*wgt2(UP+1,4) + &
+         h_mflux(EDGE*idW+DG+1)  * interp (qe(EDGE*idW+DG+1),  qe(EDGE*id+UP+1))*wgt2(UP+1,5)
   end function Qperp
 
   
-  function get_weights (dom, id, offs) result(val)
-    ! Weights for Qperp computation [Aechtner thesis page 44]
+  subroutine get_weights (dom, id, idE, idNE, idN, wgt1, wgt2)
+    ! Weights for Qperp computation [Aechtner thesis page 44] of the edges RT, DG, UP of node id: at the k-th edge met when
+    ! turning around a hexagon from edge e, +-(1/2 - the part of the hexagon's area passed so far). wgt1(e,:) turns around
+    ! hexagon id, wgt2(e,:) around the hexagon across edge e. The parts are added in the order met, which decides the last bits.
     
     implicit none
     
-    type(Domain), intent(inout) :: dom
-    integer,      intent(in)    :: id, offs
-    real(dp)                    :: val(5)
+    type(Domain), intent(in)  :: dom
+    integer,      intent(in)  :: id, idE, idNE, idN
+    real(dp),     intent(out) :: wgt1(EDGE,5), wgt2(EDGE,5)
 
-    integer  :: i
-    real(dp) :: wgt(5)
+    real(dp) :: hex_inv, hex_inv2(EDGE), s(EDGE)
 
-    wgt(1) = dom%areas%elts(id+1)%part(1+offs)
-    do i = 2, 5
-       wgt(i) = wgt(i-1) + dom%areas%elts(id+1)%part(modulo(i+offs-1,6)+1)
-    end do
-    wgt = 0.5_dp - wgt*dom%areas%elts(id+1)%hex_inv
-    
-    val = [ wgt(1), -wgt(2), wgt(3), -wgt(4), wgt(5) ]
-  end function get_weights
+    associate (a => dom%areas%elts(id+1)%part)
+      hex_inv = dom%areas%elts(id+1)%hex_inv
+      s = [a(1), a(2), a(3)]
+      wgt1(:,1) =    0.5_dp - s*hex_inv
+      s = s + [a(2), a(3), a(4)]
+      wgt1(:,2) = - (0.5_dp - s*hex_inv)
+      s = s + [a(3), a(4), a(5)]
+      wgt1(:,3) =    0.5_dp - s*hex_inv
+      s = s + [a(4), a(5), a(6)]
+      wgt1(:,4) = - (0.5_dp - s*hex_inv)
+      s = s + [a(5), a(6), a(1)]
+      wgt1(:,5) =    0.5_dp - s*hex_inv
+    end associate
+
+    associate (aE => dom%areas%elts(idE+1)%part, aNE => dom%areas%elts(idNE+1)%part, aN => dom%areas%elts(idN+1)%part)
+      hex_inv2 = [dom%areas%elts(idE+1)%hex_inv, dom%areas%elts(idNE+1)%hex_inv, dom%areas%elts(idN+1)%hex_inv]
+      s = [aE(4), aNE(5), aN(6)]
+      wgt2(:,1) =    0.5_dp - s*hex_inv2
+      s = s + [aE(5), aNE(6), aN(1)]
+      wgt2(:,2) = - (0.5_dp - s*hex_inv2)
+      s = s + [aE(6), aNE(1), aN(2)]
+      wgt2(:,3) =    0.5_dp - s*hex_inv2
+      s = s + [aE(1), aNE(2), aN(3)]
+      wgt2(:,4) = - (0.5_dp - s*hex_inv2)
+      s = s + [aE(2), aNE(3), aN(4)]
+      wgt2(:,5) =    0.5_dp - s*hex_inv2
+    end associate
+  end subroutine get_weights
 
   
   subroutine comp_offs3 (dom, p, offs, dims)
