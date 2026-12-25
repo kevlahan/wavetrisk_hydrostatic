@@ -316,10 +316,6 @@ contains
          h_flux(EDGE*id+RT+1) = velo(EDGE*id+RT+1) * dom%pedlen%elts(EDGE*id+RT+1)
          h_flux(EDGE*id+DG+1) = velo(EDGE*id+DG+1) * dom%pedlen%elts(EDGE*id+DG+1)
          h_flux(EDGE*id+UP+1) = velo(EDGE*id+UP+1) * dom%pedlen%elts(EDGE*id+UP+1)
-      elseif (itype == 6) then ! flux of a node scalar (surface pressure) by u, edge value the mean (for u.grad(p_s) in OMEGA)
-         h_flux(EDGE*id+RT+1) = interp (scalar(id_i), scalar(idE_i))  * velo(EDGE*id+RT+1) * dom%pedlen%elts(EDGE*id+RT+1)
-         h_flux(EDGE*id+DG+1) = interp (scalar(id_i), scalar(idNE_i)) * velo(EDGE*id+DG+1) * dom%pedlen%elts(EDGE*id+DG+1)
-         h_flux(EDGE*id+UP+1) = interp (scalar(id_i), scalar(idN_i))  * velo(EDGE*id+UP+1) * dom%pedlen%elts(EDGE*id+UP+1)
       elseif (itype == 7) then ! mass flux (for vertical velocity)
          dz0 = mass(id+1) + mean_m(id+1)
 
@@ -578,10 +574,6 @@ contains
          h_flux(EDGE*idW+RT+1)  = velo(EDGE*idW+RT+1)  * dom%pedlen%elts(EDGE*idW+RT+1) 
          h_flux(EDGE*idSW+DG+1) = velo(EDGE*idSW+DG+1) * dom%pedlen%elts(EDGE*idSW+DG+1)
          h_flux(EDGE*idS+UP+1)  = velo(EDGE*idS+UP+1)  * dom%pedlen%elts(EDGE*idS+UP+1)
-      elseif (itype == 6) then ! flux of a node scalar (surface pressure) by u (for u.grad(p_s) in OMEGA)
-         h_flux(EDGE*idW+RT+1)  = interp (scalar(id_i), scalar(idW_i))  * velo(EDGE*idW+RT+1)  * dom%pedlen%elts(EDGE*idW+RT+1)
-         h_flux(EDGE*idSW+DG+1) = interp (scalar(id_i), scalar(idSW_i)) * velo(EDGE*idSW+DG+1) * dom%pedlen%elts(EDGE*idSW+DG+1)
-         h_flux(EDGE*idS+UP+1)  = interp (scalar(id_i), scalar(idS_i))  * velo(EDGE*idS+UP+1)  * dom%pedlen%elts(EDGE*idS+UP+1)
       elseif (itype == 7) then ! mass flux for vertical velocity
          dz0 = mass(id+1) + mean_m(id+1)
 

@@ -8,11 +8,11 @@ module io_vtk_mod
   use iso_c_binding, only : c_int, c_int8_t, c_intptr_t, c_long, c_loc, c_ptr
   use kind_mod,   only : dp, sp
   use shared_mod, only : ADJZONE, Coord, DAY, EDGE, N_BDRY, N_VARIABLE, NONE, TRIAG, zlevels, S_MASS, S_TEMP, S_VELO, &
-       LORT, UPLT, RT, DG, UP, b_vert, compressible, dx_avg, grav_accel, kappa, max_level, mode_split, &
+       LORT, UPLT, RT, DG, UP, compressible, dx_avg, grav_accel, kappa, max_level, mode_split, &
        p_0, radius, ref_density, iwrite, level_start, level_end, run_id, time, z_null, zmin, zlevels, lf
 
   use domain_mod, only : Domain, Float_Field, grid, exner_fun, exner, h_flux, horiz_flux, &
-       dscalar, mass, temp, mean_m, mean_t, scalar, velo, velo1, velo2, vort, &
+       dscalar, mass, temp, mean_m, mean_t, velo, velo1, velo2, vort, &
        penal_node, sol, sol_mean, topography, trend, idx
 
   use adapt_mod,          only : WT_after_scalar
@@ -1207,41 +1207,20 @@ contains
 
 
   subroutine omega_velocity
-    ! Computes vertical velocity in pressure coordinates D_t P = OMEGA [Pa/s] (compressible), stored in vel_vert
-    ! (OMEGA > 0 corresponds to negative vertical velocity, w < 0):
-    !    OMEGA_k = B_k u_k.grad(p_s) - g Sum_{j above k} div(mu_j u_j)   (layer value: mean of its two interfaces)
-    ! Divergences are computed on each level from its own fluxes, restricted from the finer level where it exists.
-    ! u.grad(p_s) is not a divergence: (p_head - p_tail) u_e is even under edge reversal. It is formed as
-    !    u.grad(p_s) = div(p_s,e u) - p_s div(u),   p_s,e = (p_s,i + p_s,j)/2 at edge e,
-    ! the same as (1/2A) Sum_6 (p_head - p_tail) u_e pedlen_e, from two divergences of odd fluxes
+    ! Computes vertical velocity in pressure coordinates OMEGA = D_t P [Pa/s] (compressible), stored in vel_vert
+    ! (OMEGA > 0 corresponds to negative vertical velocity, w < 0). The layers are material between remaps, so the pressure
+    ! p_k at the middle of layer k moves with d p_k/dt = - g Sum_{j above k} div(mu_j u_j) (mean of its two interfaces), and
+    !    OMEGA_k = d p_k/dt + u_k.grad(p_k)
+    ! p_k is the pressure given by the masses above: it equals A_k + B_k p_s only just after a vertical remap
     implicit none
-
-    integer :: k, l
 
     call update_bdry (sol, NONE, 912)
 
-    ! Compute surface pressure
-    call cal_surf_press (sol(1:N_VARIABLE,1:zlevels))
-
     ! trend(S_MASS,k) = + div(mu u) of each layer, through the transform of the masses (vertical_velocity). vel_vert holds
-    ! the wavelets until it takes div(p_s,e u)
+    ! the wavelets
     call layer_mass_divergence
     call WT_after_scalar (trend(S_MASS,1:zlevels), vel_vert)
 
-    ! One divergence at a time over all the levels: the restriction at level l reads the fluxes of level l+1, which are
-    ! kept in one work field (level_divergence)
-    do k = 1, zlevels
-       ! div(p_s,e u) in vel_vert(k)
-       do l = level_end, level_start, -1
-          call level_divergence (k, l, 6, vel_vert(k), 914)
-       end do
-       ! div(u) in trend(S_TEMP,k)
-       do l = level_end, level_start, -1
-          call level_divergence (k, l, 5, trend(S_TEMP,k), 916)
-       end do
-    end do
-
-    ! Compute OMEGA
     call apply_bdry (cal_omega, z_null, 0, 1)
 
     vel_vert%bdry_uptodate = .false.
@@ -1251,63 +1230,47 @@ contains
 
   subroutine layer_mass_divergence
     ! trend(S_MASS,k) = + div(mu u) of every layer k at every level, mu the total mass (sol + sol_mean): step1 itype 7, the
-    ! coarse values restricted from the finer level (cpt_or_restr_flux, an odd flux). Expects sol up to date in the halo
+    ! coarse values restricted from the finer level (cpt_or_restr_flux, an odd flux). The fluxes are in horiz_flux(S_TEMP),
+    ! and those of level l+1 are read at level l: one layer at a time over all the levels. Expects sol up to date in the halo
     implicit none
 
-    integer :: k, l
+    integer :: d, j, k, l
 
     do k = 1, zlevels
        do l = level_end, level_start, -1
-          call level_divergence (k, l, 7, trend(S_MASS,k), 913)
+          do d = 1, size(grid)
+             mass   =>      sol(S_MASS,k)%data(d)%elts
+             mean_m => sol_mean(S_MASS,k)%data(d)%elts
+             velo   =>      sol(S_VELO,k)%data(d)%elts
+             h_flux => horiz_flux(S_TEMP)%data(d)%elts
+             do j = 1, grid(d)%lev(l)%length
+                call step1 (dom=grid(d), p=grid(d)%lev(l)%elts(j), itype=7)
+             end do
+             nullify (mass, mean_m, velo)
+             if (l < level_end) call cpt_or_restr_flux (grid(d), l, trend(S_MASS,k)%data(d)%elts, PLUS_DIV)
+             nullify (h_flux)
+          end do
+          horiz_flux(S_TEMP)%bdry_uptodate = .false.
+          call update_bdry (horiz_flux(S_TEMP), l, 913)
+
+          do d = 1, size(grid)
+             dscalar => trend(S_MASS,k)%data(d)%elts
+             h_flux  => horiz_flux(S_TEMP)%data(d)%elts
+             do j = 1, grid(d)%lev(l)%length
+                call apply_onescale_to_patch (cal_div, grid(d), grid(d)%lev(l)%elts(j), z_null, 0, 1)
+             end do
+             nullify (dscalar, h_flux)
+          end do
+
+          trend(S_MASS,k)%bdry_uptodate = .false.
+          call update_bdry (trend(S_MASS,k), l, 923)
        end do
     end do
   end subroutine layer_mass_divergence
 
 
-  subroutine level_divergence (k, l, itype, div_out, tag)
-    ! + div of the step1 flux of type itype (5: u, 6: p_s,e u, 7: mu_e u) of layer k at level l, into div_out (a restriction
-    ! of the finer level's where that level exists), with the exchanges that the next level down needs. The fluxes are in
-    ! horiz_flux(S_TEMP), and those of level l+1 are read here: call it for one itype from level_end down to level_start
-    ! before another itype uses the field
-    implicit none
-
-    integer,           intent(in)            :: k, l, itype, tag
-    type(Float_Field), intent(inout), target :: div_out
-
-    integer :: d, j
-
-    do d = 1, size(grid)
-       mass   =>      sol(S_MASS,k)%data(d)%elts
-       mean_m => sol_mean(S_MASS,k)%data(d)%elts
-       velo   =>      sol(S_VELO,k)%data(d)%elts
-       scalar =>         grid(d)%surf_press%elts
-       h_flux => horiz_flux(S_TEMP)%data(d)%elts
-       do j = 1, grid(d)%lev(l)%length
-          call step1 (dom=grid(d), p=grid(d)%lev(l)%elts(j), itype=itype)
-       end do
-       nullify (mass, mean_m, scalar, velo)
-       if (l < level_end) call cpt_or_restr_flux (grid(d), l, div_out%data(d)%elts, PLUS_DIV)
-       nullify (h_flux)
-    end do
-    horiz_flux(S_TEMP)%bdry_uptodate = .false.
-    call update_bdry (horiz_flux(S_TEMP), l, tag)
-
-    do d = 1, size(grid)
-       dscalar => div_out%data(d)%elts
-       h_flux  => horiz_flux(S_TEMP)%data(d)%elts
-       do j = 1, grid(d)%lev(l)%length
-          call apply_onescale_to_patch (cal_div, grid(d), grid(d)%lev(l)%elts(j), z_null, 0, 1)
-       end do
-       nullify (dscalar, h_flux)
-    end do
-
-    div_out%bdry_uptodate = .false.
-    call update_bdry (div_out, l, tag+10)
-  end subroutine level_divergence
-
-
   subroutine cal_omega (dom, i, j, zlev, offs, dims)
-    ! OMEGA from the layer divergences (trend(S_MASS,k) = div(mu u), trend(S_TEMP,k) = div(u)) and vel_vert(k) = div(p_s,e u)
+    ! OMEGA = - g Sum_above div(mu u) + u.grad(p) (omega_velocity)
 
     implicit none
 
@@ -1316,30 +1279,67 @@ contains
     integer(4),   intent(in)    :: offs(N_BDRY+1)
     integer(4),   intent(in)    :: dims(2,N_BDRY+1)
 
-    integer(4) :: d, id_i, k
-    real(dp)   :: u_gradP(1:zlevels)
+    integer(4) :: d, id, idE, idNE, idN, idW, idSW, idS, k
     real(dp)   :: div_mass(0:zlevels)
+    real(dp)   :: p(1:zlevels), pE(1:zlevels), pNE(1:zlevels), pN(1:zlevels), pW(1:zlevels), pSW(1:zlevels), pS(1:zlevels)
 
     d    = dom%id + 1
-    id_i = idx (i, j, offs, dims) + 1
+    id   = idx (i,   j,   offs, dims)
+    idE  = idx (i+1, j,   offs, dims)
+    idNE = idx (i+1, j+1, offs, dims)
+    idN  = idx (i,   j+1, offs, dims)
+    idW  = idx (i-1, j,   offs, dims)
+    idSW = idx (i-1, j-1, offs, dims)
+    idS  = idx (i,   j-1, offs, dims)
 
-    ! Vertically integrate div(mass flux) from top to bottom
-    ! (results at interfaces)
+    ! Vertically integrate div(mass flux) from top to bottom (results at interfaces)
     div_mass(zlevels) = 0.0_dp ! zero flux at top interface
     do k = zlevels-1, 0, -1
-       div_mass(k) = div_mass(k+1) + trend(S_MASS,k+1)%data(d)%elts(id_i)
+       div_mass(k) = div_mass(k+1) + trend(S_MASS,k+1)%data(d)%elts(id+1)
     end do
 
-    ! B u.grad(p_s) at layers: u.grad(p_s) = div(p_s,e u) - p_s div(u)
+    p   = layer_pressures (id);  pE = layer_pressures (idE); pNE = layer_pressures (idNE); pN = layer_pressures (idN)
+    pW  = layer_pressures (idW); pSW = layer_pressures (idSW); pS = layer_pressures (idS)
+
     do k = 1, zlevels
-       u_gradP(k) = interp (b_vert(k-1), b_vert(k)) &
-            * (vel_vert(k)%data(d)%elts(id_i) - dom%surf_press%elts(id_i) * trend(S_TEMP,k)%data(d)%elts(id_i))
+       velo => sol(S_VELO,k)%data(d)%elts
+
+       ! u.grad(p) at the node: (1/2A) Sum_6 (p_head - p_tail) u_e pedlen_e over the hexagon's six edges (as u_grad_z of cal_w)
+       vel_vert(k)%data(d)%elts(id+1) = - grav_accel * interp (div_mass(k-1), div_mass(k)) + ( &
+              (pE(k)  - p(k))   * flux (EDGE*id  +RT+1) + (p(k) - pNE(k)) * flux (EDGE*id  +DG+1) &
+            + (pN(k)  - p(k))   * flux (EDGE*id  +UP+1) + (p(k) - pW(k))  * flux (EDGE*idW +RT+1) &
+            + (pSW(k) - p(k))   * flux (EDGE*idSW+DG+1) + (p(k) - pS(k))  * flux (EDGE*idS +UP+1)) &
+            * dom%areas%elts(id+1)%hex_inv / 2
+
+       nullify (velo)
     end do
 
-    ! Complete computation of OMEGA
-    do k = 1, zlevels
-       vel_vert(k)%data(d)%elts(id_i) = - grav_accel * interp (div_mass(k-1), div_mass(k)) + u_gradP(k) 
-    end do
+  contains
+
+    function layer_pressures (id_n) result(val)
+      ! Pressure at the middle of every layer at node id_n (counted from 0), less the constant P_top
+      implicit none
+
+      integer(4), intent(in) :: id_n
+      real(dp)               :: val(1:zlevels)
+
+      integer(4) :: l
+      real(dp)   :: dp_l, p_upper
+
+      p_upper = 0.0_dp
+      do l = zlevels, 1, -1
+         dp_l    = grav_accel * (sol_mean(S_MASS,l)%data(d)%elts(id_n+1) + sol(S_MASS,l)%data(d)%elts(id_n+1))
+         val(l)  = p_upper + dp_l / 2
+         p_upper = p_upper + dp_l
+      end do
+    end function layer_pressures
+
+    real(dp) function flux (id_e)
+      implicit none
+      integer(4), intent(in) :: id_e
+
+      flux = velo(id_e) * dom%pedlen%elts(id_e)
+    end function flux
   end subroutine cal_omega
 
 
