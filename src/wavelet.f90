@@ -690,6 +690,19 @@ contains
   end subroutine Restrict_velo_inc
 
 
+  integer function first_read_level (jmin, jmax)
+    ! An inverse transform from level jmin to jmax exchanges the halos of its input at levels first_read_level .. jmin. It reads
+    ! level jmin only: it computes each finer level and exchanges it before reading its halo. Up to level_end the coarser
+    ! levels are exchanged too, so that on exit every level below jmax is current (keep_halo_below, HALO RULES 13). A
+    ! transform that stops below level_end (the multigrid's) leaves such levels only if every level was current on entry
+    implicit none
+    integer, intent(in) :: jmin, jmax
+
+    first_read_level = jmin
+    if (jmax == level_end) first_read_level = min (jmin, max (level_start-1, ROOT_LEVEL))
+  end function first_read_level
+
+
   subroutine inverse_wavelet_transform (wavelet, scaling, jmin_in, jmax_in)
     ! Inverse wavelet transform
     implicit none
@@ -731,8 +744,8 @@ contains
     ! So no velocity wavelet from a fed halo slot is needed. The halos of the velocity wavelets stay marked as not
     ! current (HALO RULES 1: a later reader exchanges them).
     call update_bdry1 (wavelet(scalars(1):scalars(2),:), max (jmin+1, level_start), jmax, 802)
-    call update_bdry1 (scaling, jmin,                    jmax, 803)
-    current = halo_current (scaling) ! every level: on exit the halos of the levels below jmax are current again (HALO RULES 13)
+    current = halo_current (scaling) .or. jmax == level_end
+    call update_bdry1 (scaling, first_read_level (jmin, jmax), jmin, 803)
 
     scaling%bdry_uptodate = .false.
     unfed_odd_parents = 0
@@ -850,8 +863,8 @@ call update_bdry__start (scaling(S_VELO,:),                 l+1)
     end if
 
     call update_bdry1 (wavelet, max (jmin+1, level_start), jmax, 809)
-    call update_bdry1 (scaling, jmin,                    jmax, 810)
-    current = halo_current (scaling) ! every level: on exit the halos of the levels below jmax are current again (HALO RULES 13)
+    current = halo_current (scaling) .or. jmax == level_end
+    call update_bdry1 (scaling, first_read_level (jmin, jmax), jmin, 810)
 
     scaling%bdry_uptodate = .false.
     do l = jmin, jmax-1
@@ -907,8 +920,8 @@ call update_bdry__start (scaling(S_VELO,:),                 l+1)
     end if
 
     call update_bdry1 (wavelet, max (jmin+1, level_start), jmax, 811)
-    call update_bdry1 (scaling, jmin,                    jmax, 812)
-    current = halo_current (scaling) ! every level: on exit the halos of the levels below jmax are current again (HALO RULES 13)
+    current = halo_current (scaling) .or. jmax == level_end
+    call update_bdry1 (scaling, first_read_level (jmin, jmax), jmin, 812)
 
     scaling%bdry_uptodate = .false.
     do l = jmin, jmax-1
@@ -967,8 +980,8 @@ call update_bdry__start (scaling(S_VELO,:),                 l+1)
     end if
 
     call update_bdry1 (wavelet, max (jmin+1, level_start), jmax, 813)
-    call update_bdry1 (scaling, jmin,                    jmax, 814)
-    current = halo_current (scaling) ! every level: on exit the halos of the levels below jmax are current again (HALO RULES 13)
+    current = halo_current (scaling) .or. jmax == level_end
+    call update_bdry1 (scaling, first_read_level (jmin, jmax), jmin, 814)
 
     scaling%bdry_uptodate = .false.
     do l = jmin, jmax-1
@@ -1030,8 +1043,8 @@ call update_bdry__start (scaling(S_VELO,:),                 l+1)
     end if
 
     call update_bdry1 (wavelet, max (jmin+1, level_start), jmax, 817)
-    call update_bdry1 (scaling, jmin,                    jmax, 818)
-    current = halo_current (scaling) ! every level: on exit the halos of the levels below jmax are current again (HALO RULES 13)
+    current = halo_current (scaling) .or. jmax == level_end
+    call update_bdry1 (scaling, first_read_level (jmin, jmax), jmin, 818)
 
     scaling%bdry_uptodate = .false.
     do l = jmin, jmax-1

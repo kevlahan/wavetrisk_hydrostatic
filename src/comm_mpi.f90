@@ -102,8 +102,9 @@
 !    owner's value of a Float_Field, and must not be read.
 ! 13. What is sent. An exchange sends only what is stale: of an array, the fields whose halos are not current, and of a
 !    field the levels that are not. An inverse wavelet transform exchanges each level below its finest one after the last
-!    write to it, so on exit only the finest level is stale. It says so with keep_halo_below (field, jmax, current), current
-!    being halo_current on entry (the levels it does not write must have been current): the flag is set and bdry_below = jmax.
+!    write to it, so on exit only the finest level is stale, if the levels it does not write are current: it exchanges those
+!    on entry, and no other (wavelet_mod first_read_level). It says so with keep_halo_below (field, jmax, current): if
+!    current, the flag is set and bdry_below = jmax.
 !    Such a field is not halo_current; the next exchange sends levels bdry_below .. level_end only and makes it current.
 !    After the last exchange of a level the transform may write only unfed slots there (zero_penta_corners). A writer
 !    needs nothing new: bdry_uptodate = .false. (rule 2) makes every level stale. The flags, bdry_below and the levels are
