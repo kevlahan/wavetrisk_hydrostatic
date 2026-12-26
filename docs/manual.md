@@ -1,4 +1,4 @@
-# WAVETRISK 3.0
+# WAVETRISK 3.0.1
 ## Users manual and code description
 2026-12-23
 
@@ -35,6 +35,9 @@ There are two basic sub-models:
 * Dubos, T & Kevlahan, NK-R 2013 A conservative adaptive wavelet method for the shallow-water equations on staggered grids.  *Q J R Meteorol Soc* **139**, 1997-2020 [doi:10.1002/qj.2097](http:doi.org/10.1002/qj.2097).
 
 ### Version history
+##### WAVETRISK 3.0.1
+Less time per step than 3.0, with identical results: 3.5-6.7 % less at 160 tasks and 4.3-5.6 % less at 640 tasks on Trillium ([Section 1.3](#markdown-header-13-coarsest-grid)). The trend kernels no longer build small temporary arrays, the potential vorticity is computed once per triangle, and the inverse wavelet transform works by blocks of layers and variables.
+
 ##### WAVETRISK 3.0
 The main changes since 2.6 (the detailed record of the work is `docs/wavetrisk-2.6-notes.md`). Results of `drake` and `climate` differ from those of 2.6.
 
@@ -240,14 +243,14 @@ Since `DOMAIN_LEVEL = MIN_LEVEL - (PATCH_LEVEL+1)`, larger `MIN_LEVEL` or smalle
 | `param_J8_2560` | J8 | 2560 | 16 | `param_J8` (640 Domains) |
 | `param_J9_2560` | J9 | 2560 | 32 | `param_J9` (640 Domains) |
 
-For example, J4J7 runs on up to 160 tasks with `PARAM=param_J4_160`, where `param_J4` allows 40. For `drake` the standard layout is `param_J6` (640 Domains), recommended at every task count from 160 to 640; `param_J6_2560` is only for more than 640 tasks. More Domains per task do not balance the load better: at 320 tasks (drake, 60 layers, TKE closure on, day 7.5, Trillium, 22 December 2026) a step took 1008 ms with `param_J6` (2 Domains per task) and 1278–1322 ms with `param_J6_2560` (8 per task), with identical results. For `climate` (J5 coarsest grid) use `param_J5` up to 160 tasks and `param_J5_640` at 640 tasks. With several Domains per task `param_J5_640` is slower than `param_J5` at the same number of tasks, and at 320 tasks (2 Domains per task) it is only about 1.1 times faster than `param_J5` at 160; with one Domain per task it is fast. Per step (J5-J7, 30 layers, day 5, Trillium, 25 December 2026, identical results in every layout):
+For example, J4J7 runs on up to 160 tasks with `PARAM=param_J4_160`, where `param_J4` allows 40. For `drake` the standard layout is `param_J6` (640 Domains), recommended at every task count from 160 to 640; `param_J6_2560` is only for more than 640 tasks. More Domains per task do not balance the load better: at 320 tasks (drake, 60 layers, TKE closure on, day 7.5, Trillium, 22 December 2026) a step took 1008 ms with `param_J6` (2 Domains per task) and 1278–1322 ms with `param_J6_2560` (8 per task), with identical results. For `climate` (J5 coarsest grid) use `param_J5` up to 160 tasks and `param_J5_640` at 640 tasks. With several Domains per task `param_J5_640` is slower than `param_J5` at the same number of tasks, and at 320 tasks (2 Domains per task) it is only about 1.1 times faster than `param_J5` at 160; with one Domain per task it is fast. Per step (version 3.0, J5-J7, 30 layers, day 5, Trillium, 25 December 2026, identical results in every layout):
 
 | Physics, dof | `param_J5`, 160 tasks | `param_J5_640`, 160 tasks | `param_J5_640`, 320 tasks | `param_J5_640`, 640 tasks |
 |---|---|---|---|---|
 | Simple Physics, 543 k | 198 ms | 331 ms | 173 ms | 65 ms |
 | Held-Suarez, 315 k | 154 ms | 261 ms | 142 ms | 55 ms |
 
-Scaling on Trillium (192 cores per node, at most 160 tasks per node, 25 December 2026): ms per step, with the parallel efficiency relative to the smallest number of tasks of the row in parentheses.
+Scaling of version 3.0 on Trillium (192 cores per node, at most 160 tasks per node, 25 December 2026): ms per step, with the parallel efficiency relative to the smallest number of tasks of the row in parentheses.
 
 | Case | Layout | 40 tasks | 80 tasks | 160 tasks | 320 tasks | 640 tasks |
 |---|---|---|---|---|---|---|
@@ -259,6 +262,8 @@ Scaling on Trillium (192 cores per node, at most 160 tasks per node, 25 December
 | uniform J7, Held-Suarez | `param_J7` | - | - | 116 | 54 (1.08) | 26 (1.10) |
 
 For `drake` the busiest task has 1.8, 2.2 and 4.3 times the average load at 160, 320 and 640 tasks. The efficiencies above 1 of `param_J5_640` are relative to its slow run with 4 Domains per task; against `param_J5` at 160 tasks, its step at 640 tasks is 3.0 (Simple Physics) and 2.8 (Held-Suarez) times faster, an efficiency of 0.76 and 0.71.
+
+Version 3.0.1 gives identical results and takes less time per step: 3.5-6.7 % less at 160 tasks and 4.3-5.6 % less at 640 tasks (Trillium, 26 December 2026). The parallel efficiency at 640 tasks relative to 160 changes by at most 2 percentage points.
 
 A layout for another `param_Jn` is made the same way: copy it, add one to `DOMAIN_LEVEL` and set `ROOT_LEVEL = MIN_LEVEL`. The number of tasks may be any number up to the number of Domains, as for the other layouts; a restart may use a different number of tasks.
 

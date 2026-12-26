@@ -301,7 +301,7 @@ module shared_mod
   character(1), parameter :: lf  = char(10)                            
 
   ! Release printed at the start of every run log (arch_mod/init_arch_mod)
-  character(*), parameter :: WAVETRISK_VERSION = "WAVETRISK 3.0"
+  character(*), parameter :: WAVETRISK_VERSION = "WAVETRISK 3.0.1"
   
 
   ! !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
