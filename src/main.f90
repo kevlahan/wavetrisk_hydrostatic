@@ -29,7 +29,7 @@ module main_mod
   use geom_mod,           only : number_hex
   use init_mod,           only : z_coords
   use integrate_mod,      only : integrate_hex, integrate_tri
-  use checkpoint_mod,     only : dump_adapt_mpi, load_adapt_mpi, loaded_version, read_checkpoint_directory
+  use checkpoint_mod,     only : CP_VERSION, dump_adapt_mpi, load_adapt_mpi, loaded_version, read_checkpoint_directory
   use io_vtk_mod,         only : write_and_export
   use lin_solve_mod,      only : Full_Multigrid, Scheduled_Relaxation_Jacobi
   use lnorms_mod,         only : lnorm
@@ -395,7 +395,7 @@ contains
     ! values: the inverse transform starts there. A legacy checkpoint holds only their restriction onto the
     ! root, from which MIN_LEVEL is rebuilt as before; a computational root (MIN_LEVEL_PATCH = 1) holds MIN_LEVEL
     ! itself. A checkpoint is the state at the end of a step (time_step): nothing is pending
-    if (loaded_version == 6 .and. MIN_LEVEL_PATCH > 1) then
+    if (loaded_version == CP_VERSION .and. MIN_LEVEL_PATCH > 1) then
        call inverse_wavelet_transform (wav_coeff, sol, jmin_in=level_start)
        if (vert_diffuse) call inverse_scalar_transform (wav_tke, tke, jmin_in=level_start)
     else

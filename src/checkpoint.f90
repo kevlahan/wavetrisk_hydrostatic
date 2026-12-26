@@ -28,7 +28,7 @@ module checkpoint_mod
   implicit none 
 
   private
-  public :: dump_adapt_mpi, load_adapt_mpi, loaded_version, read_checkpoint_directory, mem_regrid
+  public :: CP_VERSION, dump_adapt_mpi, load_adapt_mpi, loaded_version, read_checkpoint_directory, mem_regrid
 
 
   ! Magic number identifying a WAVETRISK checkpoint file.
