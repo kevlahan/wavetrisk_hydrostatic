@@ -36,12 +36,12 @@ module checkpoint_mod
   integer(int64), parameter :: CP_MAGIC = &
        int(z'5741564554524953', int64)
 
-  ! Version number of the checkpoint file layout. This build writes checkpoints (version 6) and reads them and legacy
-  ! checkpoints (version 1) only; any other version is refused.
-  ! Legacy checkpoint, version 1 (WAVETRISK 2.6 and earlier): the domain record holds the clock (step, time, ticks,
+  ! Number of the checkpoint file layout, stored in the file header (not a WAVETRISK version). This build writes
+  ! checkpoints (layout 6) and reads them and legacy checkpoints (layout 1) only; any other number is refused.
+  ! Legacy checkpoint, layout 1 (WAVETRISK 2.6 and earlier): the domain record holds the clock (step, time, ticks,
   ! output counter), no vertical remap phase (WAVETRISK_LEGACY_IREMAP gives it, see validate_clocks) and no MIN_LEVEL
   ! values: the restart rebuilds MIN_LEVEL from the root, exact only to round-off.
-  ! Checkpoint, version 6: the domain record adds, after the clock, the remap phase, and, in a layout whose root is
+  ! Checkpoint, layout 6: the domain record adds, after the clock, the remap phase, and, in a layout whose root is
   ! below MIN_LEVEL (MIN_LEVEL_PATCH > 1), after the coarsest-scale solution the live MIN_LEVEL values (the Domain's
   ! MIN_LEVEL patches and its pole nodes at MIN_LEVEL), so a save and its restart change no value (a computational
   ! root, MIN_LEVEL_PATCH = 1, holds them already). A checkpoint is the state at the end of a step (time_step): nothing
@@ -1035,7 +1035,7 @@ contains
 
     end if
 
-    ! The live MIN_LEVEL values (version 6, a root below MIN_LEVEL): the Domain's MIN_LEVEL patches and its pole nodes at
+    ! The live MIN_LEVEL values (a root below MIN_LEVEL): the Domain's MIN_LEVEL patches and its pole nodes at
     ! MIN_LEVEL. The root holds only their restriction, from which P(R(x)) + w rebuilds x only to round-off; the restart
     ! starts the inverse transform at MIN_LEVEL instead
     if (MIN_LEVEL_PATCH > 1) then
@@ -1631,7 +1631,7 @@ contains
 
        end if
 
-       ! The live MIN_LEVEL values (version 6, a root below MIN_LEVEL), as dump_domain wrote them
+       ! The live MIN_LEVEL values (a root below MIN_LEVEL), as dump_domain wrote them
        if (loaded_version == CP_VERSION .and. MIN_LEVEL_PATCH > 1) then
           call apply_to_pole_d (read_scalar, grid(d), min_level, z_null, fid, .true.)
           do j = 1, grid(d)%lev(min_level)%length

@@ -391,8 +391,8 @@ contains
 
     ! Compute masks based on active wavelets in saved data
     call adapt (set_thresholds, .false.)  
-    ! A checkpoint (version 6) of a layout whose root is below MIN_LEVEL (MIN_LEVEL_PATCH > 1) holds the live MIN_LEVEL
-    ! values: the inverse transform starts there. A legacy checkpoint (version 1) holds only their restriction onto the
+    ! A checkpoint of a layout whose root is below MIN_LEVEL (MIN_LEVEL_PATCH > 1) holds the live MIN_LEVEL
+    ! values: the inverse transform starts there. A legacy checkpoint holds only their restriction onto the
     ! root, from which MIN_LEVEL is rebuilt as before; a computational root (MIN_LEVEL_PATCH = 1) holds MIN_LEVEL
     ! itself. A checkpoint is the state at the end of a step (time_step): nothing is pending
     if (loaded_version == 6 .and. MIN_LEVEL_PATCH > 1) then
