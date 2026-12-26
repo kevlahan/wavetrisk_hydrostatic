@@ -50,7 +50,7 @@ The main changes since 2.6 (the detailed record of the work is `docs/wavetrisk-2
 - Regrid: the grid is rebuilt in memory between saves when the stored patches have grown well beyond those the adapt needs, and Domains are distributed over the tasks by the size of their stored data ([Section 2.2](#markdown-header-22-checkpointing-and-restarting), [Section 1.1](#markdown-header-11-load-balancing)).
 - Also: dynamic thresholds have floors (`theta_floor` in `drake`, [Section 4.2](#markdown-header-42-drake); `u_floor` in `climate`, [Section 4.1](#markdown-header-41-climate)); `nsmth_Laplace` smooths each level of the NCAR topography files, and a run stops when the file does not match the grid (files made before June 2025 must be made again, [Section 5.2](#markdown-header-52-ncar-topography)).
 - Standard test suite (`test/suite`): short `drake` and `climate` runs on a few tasks that print PASS or FAIL for task-count independence, saves and restarts, VTK export, regrid, layouts, ZERO-node and halo poison builds, mass conservation, stored references (with tolerances for a new installation) and Valgrind Memcheck ([Section 4.6](#markdown-header-46-standard-test-suite)).
-- Speed: `climate` with Simple Physics (J5-J7, 30 layers) at 160 tasks runs about 4-5 times as many simulated days per hour as 2.5. With the same layout and task count a step takes 0.87-0.90 of the time of the December 2026 version of 2.6 for `drake` (60 layers, TKE closure) and 0.91-0.95 for `climate`.
+- Speed: `climate` with Simple Physics (J5-J7, 30 layers) at 160 tasks runs about 4-5 times as many simulated days per hour as 2.5. With the same layout and task count a step takes 0.68-0.70 of the time of the December 2026 version of 2.6 for `drake` (60 layers) and 0.69-0.73 for `climate`. Scaling to 640 tasks is in [Section 1.3](#markdown-header-13-coarsest-grid).
 
 <details>
 <summary>Earlier versions (2.6 to 0.1)</summary>
@@ -240,12 +240,25 @@ Since `DOMAIN_LEVEL = MIN_LEVEL - (PATCH_LEVEL+1)`, larger `MIN_LEVEL` or smalle
 | `param_J8_2560` | J8 | 2560 | 16 | `param_J8` (640 Domains) |
 | `param_J9_2560` | J9 | 2560 | 32 | `param_J9` (640 Domains) |
 
-For example, J4J7 runs on up to 160 tasks with `PARAM=param_J4_160`, where `param_J4` allows 40. For `drake` the standard layout is `param_J6` (640 Domains), recommended at every task count from 160 to 640; `param_J6_2560` is only for more than 640 tasks. More Domains per task do not balance the load better: at 320 tasks (drake, 60 layers, TKE closure on, day 7.5, Trillium, 22 December 2026) a step took 1008 ms with `param_J6` (2 Domains per task) and 1278–1322 ms with `param_J6_2560` (8 per task), with identical results. For `climate` (J5 coarsest grid) use `param_J5` up to 160 tasks and `param_J5_640` at 640 tasks. With several Domains per task `param_J5_640` is slower than `param_J5` at the same number of tasks, and at 320 tasks (2 Domains per task) it is only 1.2–1.3 times faster than `param_J5` at 160; with one Domain per task it is fast. Per step (J5-J7, 30 layers, day 5, Trillium, 23 December 2026, identical results in every layout):
+For example, J4J7 runs on up to 160 tasks with `PARAM=param_J4_160`, where `param_J4` allows 40. For `drake` the standard layout is `param_J6` (640 Domains), recommended at every task count from 160 to 640; `param_J6_2560` is only for more than 640 tasks. More Domains per task do not balance the load better: at 320 tasks (drake, 60 layers, TKE closure on, day 7.5, Trillium, 22 December 2026) a step took 1008 ms with `param_J6` (2 Domains per task) and 1278–1322 ms with `param_J6_2560` (8 per task), with identical results. For `climate` (J5 coarsest grid) use `param_J5` up to 160 tasks and `param_J5_640` at 640 tasks. With several Domains per task `param_J5_640` is slower than `param_J5` at the same number of tasks, and at 320 tasks (2 Domains per task) it is only about 1.1 times faster than `param_J5` at 160; with one Domain per task it is fast. Per step (J5-J7, 30 layers, day 5, Trillium, 25 December 2026, identical results in every layout):
 
 | Physics, dof | `param_J5`, 160 tasks | `param_J5_640`, 160 tasks | `param_J5_640`, 320 tasks | `param_J5_640`, 640 tasks |
 |---|---|---|---|---|
-| Simple Physics, 543 k | 262 ms | 437 ms | 227 ms | 83 ms |
-| Held-Suarez, 315 k | 211 ms | 357 ms | 186 ms | 73 ms |
+| Simple Physics, 543 k | 198 ms | 331 ms | 173 ms | 65 ms |
+| Held-Suarez, 315 k | 154 ms | 261 ms | 142 ms | 55 ms |
+
+Scaling on Trillium (192 cores per node, at most 160 tasks per node, 25 December 2026): ms per step, with the parallel efficiency relative to the smallest number of tasks of the row in parentheses.
+
+| Case | Layout | 40 tasks | 80 tasks | 160 tasks | 320 tasks | 640 tasks |
+|---|---|---|---|---|---|---|
+| `drake` J6-J8, 60 layers, TKE closure | `param_J6` | - | - | 1070 | 626 (0.85) | 385 (0.70) |
+| `climate` J5-J7, Simple Physics | `param_J5` | 625 | 358 (0.87) | 198 (0.79) | - | - |
+| `climate` J5-J7, Simple Physics | `param_J5_640` | - | - | 331 | 173 (0.95) | 65 (1.27) |
+| `climate` J5-J7, Held-Suarez | `param_J5` | 494 | 309 (0.80) | 154 (0.80) | - | - |
+| `climate` J5-J7, Held-Suarez | `param_J5_640` | - | - | 261 | 142 (0.92) | 55 (1.20) |
+| uniform J7, Held-Suarez | `param_J7` | - | - | 116 | 54 (1.08) | 26 (1.10) |
+
+For `drake` the busiest task has 1.8, 2.2 and 4.3 times the average load at 160, 320 and 640 tasks. The efficiencies above 1 of `param_J5_640` are relative to its slow run with 4 Domains per task; against `param_J5` at 160 tasks, its step at 640 tasks is 3.0 (Simple Physics) and 2.8 (Held-Suarez) times faster, an efficiency of 0.76 and 0.71.
 
 A layout for another `param_Jn` is made the same way: copy it, add one to `DOMAIN_LEVEL` and set `ROOT_LEVEL = MIN_LEVEL`. The number of tasks may be any number up to the number of Domains, as for the other layouts; a restart may use a different number of tasks.
 
