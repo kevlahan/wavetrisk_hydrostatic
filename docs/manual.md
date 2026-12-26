@@ -412,13 +412,10 @@ Example slurm script for an mpi job (save in a file, such as up_job.sh):
 #SBATCH --output=climate-%j.out                                                 
 module --force purge; module load spack/1.2 gcc/16.2.0 mvapich/4.1 openblas netcdf-fortran
 export OPENBLAS_NUM_THREADS=1
-export UCX_MAX_RNDV_RAILS=1
 srun ./climate test_case.in
 </code>
 </pre>
 Submit using `sbatch up_job.sh` (where `up_job.sh` is the name of the slurm script file)   
-
-`export UCX_MAX_RNDV_RAILS=1`: on nodes bb01-12 of bbserv this setting makes a step 3-9 % faster, by stopping large messages between tasks on the same node from passing through the network card. It has no effect on bb13. It has not been tested on other machines.
 
 <a id="markdown-header-3-post-processing"></a>
 ## 3. Post-processing
