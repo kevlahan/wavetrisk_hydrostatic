@@ -176,6 +176,7 @@ contains
     if (calladj) call ConvAdj (ngrid, nlayer, pTimestep, pPlay, pPint, zExner, pU, pV, pW, pTheta)
   end subroutine phyparam
 
+
   subroutine alloc (ngrid, nlayer) bind (c, name='phyparam_alloc')
     ! Allocate surface property arrays, surface temperature, soil column arrays and orbital parameters used by physics module
     use astronomy, only : iniorbit
@@ -192,6 +193,7 @@ contains
     call iniorbit
   end subroutine alloc
 
+
   subroutine precompute () bind (c, name='phyparam_precompute')
     ! Set land surface properties
     use soil_mod, only: land, pThermal_inertia, Z0, Emissiv, Albedo,  I_mer, I_ter, Cd_mer, Cd_ter,  &
@@ -204,6 +206,7 @@ contains
     Emissiv          = (1.0 - land) * Emi_mer + land * Emi_ter  ! emissivity
     Albedo           = (1.0 - land) * Alb_mer + land * Alb_ter  ! zlbedo
   end subroutine precompute
+
 
   subroutine coldstart (ngrid) bind (c, name='phyparam_coldstart')
     ! Create internal state to start a run without a restart file

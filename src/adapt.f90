@@ -120,7 +120,7 @@ contains
     call update 
   end subroutine adapt
 
-  
+
   subroutine compress_wavelets (wav)
     ! Sets wavelets associated with inactive grid points to zero
     
@@ -150,7 +150,7 @@ contains
     wav%bdry_uptodate = .false.
   end subroutine compress_wavelets
 
-  
+
   subroutine compress_wavelets_scalar_0 (wav)
     ! Sets scalar wavelets associated with inactive grid points to zero
     
@@ -172,7 +172,7 @@ contains
     wav%bdry_uptodate = .false.
   end subroutine compress_wavelets_scalar_0
 
-  
+
   subroutine compress_wavelets_scalar_1 (wav)
     ! Sets scalar wavelets associated with inactive grid points to zero
     
@@ -196,7 +196,7 @@ contains
     wav%bdry_uptodate = .false.
   end subroutine compress_wavelets_scalar_1
 
-  
+
   subroutine compress_wavelets_velo (wav)
     ! Sets wavelets associated with inactive grid points to zero
     
@@ -218,7 +218,7 @@ contains
     wav%bdry_uptodate = .false.
   end subroutine compress_wavelets_velo
 
-  
+
   subroutine compress_scalar (dom, i, j, zlev, offs, dims)
     
     implicit none
@@ -236,7 +236,7 @@ contains
     if (dom%mask_n%elts(id_i) < ADJZONE) wc_s(id_i) = 0.0_dp
   end subroutine compress_scalar
 
-  
+
   subroutine compress_vector (dom, i, j, zlev, offs, dims)
     
     implicit none
@@ -256,7 +256,7 @@ contains
     end do
   end subroutine compress_vector
 
-  
+
   subroutine WT_after_step (scaling, wavelet, l_start0, inverse)
     ! Compute wavelets and interpolate solution onto adaptive grid (including ZERO mask cells)
     ! inverse = .false.: the forward transform only. The dynamics' last call takes it, as main_mod's
@@ -354,7 +354,6 @@ contains
   end subroutine WT_after_step
 
 
-  
   subroutine split_step_start (q)
     ! Start a split step: every change of the solution outside the RK stages (Simple physics and its soil, ocean vertical
     ! diffusion and the TKE step, the vertical remap, a pointwise Euler forcing). Keeps q^n and sets the column flags
@@ -551,7 +550,7 @@ contains
     call inverse_scalar_transform (wavelet, scaling)
   end subroutine WT_after_scalar_0
 
-  
+
   subroutine WT_after_scalar_1 (scaling, wavelet, l_start0, inverse)
     ! Compute wavelets and interpolate solution onto adaptive grid (including ZERO mask cells)
     
@@ -590,7 +589,7 @@ contains
     call inverse_scalar_transform (wavelet, scaling)
   end subroutine WT_after_scalar_1
 
-  
+
   subroutine WT_after_velo (scaling, wavelet, l_start0)
     ! Compute wavelets and interpolate solution onto adaptive grid (including ZERO mask cells)
     
@@ -638,7 +637,7 @@ contains
     call inverse_velo_transform (wavelet, scaling)
   end subroutine WT_after_velo
 
-  
+
   subroutine fill_up_grid_and_IWT (l)
     ! Fills grid up to level l and does inverse wavelet transform of solution onto grid
     

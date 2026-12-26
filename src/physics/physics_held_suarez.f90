@@ -113,6 +113,7 @@ contains
     dq%bdry_uptodate = .false.
   end subroutine trend_physics_Held_Suarez
 
+
   subroutine column_mass_split (dom, i, j, zlev, offs, dims)
     ! Sum up the column mass (as diagnostics_mod's column_mass, compressible), in the split step's columns only; the first
     ! layer also sets the surface geopotential the upward integration starts from (as cal_surf_press's set_surf_geopot)
@@ -130,6 +131,7 @@ contains
     dom%surf_press%elts(id) = dom%surf_press%elts(id) + (mean_m(id) + mass(id))
   end subroutine column_mass_split
 
+
   subroutine pressure_up_split (dom, i, j, zlev, offs, dims)
     ! integrate_pressure_up in the split step's columns only
     implicit none
@@ -140,6 +142,7 @@ contains
 
     if (split_col (dom, i, j, offs, dims)) call integrate_pressure_up (dom, i, j, zlev, offs, dims)
   end subroutine pressure_up_split
+
 
   subroutine trend_scalars (dom, i, j, zlev, offs, dims)
     ! Trend for physics step (relaxation to equilibrium temperature)
@@ -166,6 +169,7 @@ contains
     dmass(id) = 0.0_dp
     dtemp(id) = - k_T * (rho_dz_dtheta - rho_dz * theta_equil)
   end subroutine trend_scalars
+
 
   subroutine trend_velo (dom, i, j, zlev, offs, dims)
     ! Velocity trend for physics step (Rayleigh friction)
@@ -194,6 +198,7 @@ contains
     dvelo(id_e) = - k_v * velo(id_e)
   end subroutine trend_velo
 
+
   subroutine trend_velo_sso (dom, i, j, zlev, offs, dims)
     ! Include SSO drag velocity trend. sso_drag gives the trend of every layer of the column at this node's edges,
     ! drag(k,:) that of layer k (blocking drag in the blocked layers, wave drag in layer 1): each is added to its own
@@ -219,6 +224,7 @@ contains
        sso_dq(S_VELO,k)%data(d)%elts(id_e) = sso_dq(S_VELO,k)%data(d)%elts(id_e) + drag(k,:)
     end do
   end subroutine trend_velo_sso
+
 
   subroutine cal_theta_eq (p, p_s, lat, theta_equil, k_T)
     ! Returns equilibrium potential temperature theta_equil and Newton cooling constant k_T

@@ -194,7 +194,7 @@ contains
     end do
     sol%bdry_uptodate = .false.
   end subroutine vertical_diffusion
-  
+
 
   subroutine turbulent_diffusion (dom, i, j, z_null, offs, dims)
     ! Backwards Euler step for TKE closure equation (or analytic)
@@ -346,7 +346,6 @@ contains
       end do
     end subroutine init_diffuse
 
-    
 
     function coeff (dz, Kv) result(val)
       ! Computes entries of vertical Laplacian matrix
@@ -464,7 +463,7 @@ contains
        end do
     end do
   end subroutine edge_shear
-  
+
 
   subroutine backwards_euler_temp (dom, i, j, z_null, offs, dims)
     ! Backwards Euler step for buoyancy
@@ -565,6 +564,7 @@ contains
       val = dt * Kt(kk)%data(d)%elts(id) / (dzl(kk) * dz(k))
     end function coeff
 
+
     function solar_flux () result(val)
       ! Net solar flux in layer 1 < k < zlevels from NEMO modified for buoyancy
       
@@ -575,7 +575,7 @@ contains
       val = (irradiance (eta-z(k)) - irradiance (eta-z(k-1))) * alpha_k / (ref_density * c_p)
     end function solar_flux
   end subroutine backwards_euler_temp
-  
+
 
   function irradiance (depth) result(val)
     ! Downward irradiance
@@ -587,7 +587,7 @@ contains
 
     val = Q_sr * (R_lw * exp (-depth/xi_lw) + (1.0_dp - R_lw) * exp (-depth/xi_sw))
   end function irradiance
-  
+
 
   subroutine backwards_euler_velo (dom, i, j, z_null, offs, dims)
     ! Backwards Euler step for velocity variable
@@ -671,6 +671,7 @@ contains
       val = dt * Kv_edge (kk) / (dzl(:,kk) * dz(:,k))
     end function coeff
 
+
     function Kv_edge (kk) result(val)
       ! Eddy viscosity at interface kk of the edges RT, DG, UP: mean of the values at the edge's two end nodes. Kv is
       ! computed at the computed nodes only (mask >= TRSK): where the far end is not one (an edge of a TRSK-only column
@@ -683,6 +684,7 @@ contains
       val(DG+1) = Kv_mean (kk, idNE)
       val(UP+1) = Kv_mean (kk, idN)
     end function Kv_edge
+
 
     real(dp) function Kv_mean (kk, id_far)
       ! Mean of Kv at interface kk of node id and its neighbour id_far, or Kv at id if id_far is not computed
@@ -697,7 +699,7 @@ contains
     end function Kv_mean
     
   end subroutine backwards_euler_velo
-  
+
 
   function N_sq (dom, i, j, offs, dims, dz) result(val)
     ! Brunt-Vaisala frequency squared N^2 = -g drho/dz / rho0 at the interfaces 0..zlevels of node (i,j) from the total
@@ -729,7 +731,7 @@ contains
     val(zlevels) = val(zlevels-1)
   end function N_sq
 
-  
+
   function Richardson (Nsq, dudzsq) result(val)
     ! Richardson number at interface  0 <= l <= zlevels
     
@@ -741,7 +743,7 @@ contains
    val= Nsq / (dudzsq + eps_s)
   end function Richardson
 
-  
+
   function Prandtl (Ri) result(val)
     ! Computes Prandtl number given Richardson number
     
@@ -764,7 +766,7 @@ contains
     end if
 !!$    val = max (0.1e0_dp, Ri_c / max (Ri_c, Ri)) ! CROCO
   end function Prandtl
-  
+
 
   subroutine l_scales (dz, Nsq, tau, tke, l_eps, l_k)
     ! Computes length scales l_eps and l_m at interfaces 0:zlevels for TKE closure for a single vertical column
@@ -804,7 +806,7 @@ contains
     l_k   = max (l_min, min  (l_up,  l_dwn))
   end subroutine l_scales
 
-  
+
   function Kt_tke (Kv, Ri) result(val)
     ! TKE closure eddy diffusivity
 
@@ -818,7 +820,7 @@ contains
     ! eddy viscosity, whose floor Kv_min is ten times larger
     val = min (Kt_max, max (max (Kv, Kt_min) / Prandtl (Ri), Kt_min))
   end function Kt_tke
-  
+
 
   function Kv_tke (e, l_k, Nsq) result(val)
     ! TKE closure eddy viscosity
@@ -831,7 +833,7 @@ contains
     val = min (Kv_max, max (C_k * l_k * sqrt(e), Kv_min))
   end function Kv_tke
 
-  
+
   function Kt_analytic (z, eta) result(val)
     ! Analytic eddy diffusivity
     
@@ -855,7 +857,7 @@ contains
     val = Kv_min + Kv_max * exp (-20 * (z - eta) / z_mixed)
   end function Kv_analytic
 
-  
+
   subroutine trend_vertical_diffusion (q, dq)
     ! Trend for eddy diffusivity and eddy viscosity for forward Euler time step
     
@@ -886,7 +888,7 @@ contains
     end do
     dq%bdry_uptodate = .false.
   end subroutine trend_vertical_diffusion
-  
+
 
   subroutine trend_scalars_vert_diffuse (dom, i, j, zlev, offs, dims)
     ! Vertical eddy diffusivity of buoyancy
@@ -946,8 +948,8 @@ contains
     end function scalar_flux
     
   end subroutine trend_scalars_vert_diffuse
-  
-  
+
+
   subroutine trend_velo_vert_diffuse (dom, i, j, zlev, offs, dims)
 
     implicit none

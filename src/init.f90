@@ -123,7 +123,8 @@ module init_mod
            end function Lu_diag
         end interface
       end subroutine solver
-      
+
+
       subroutine physics_fun (q, dq)
         use shared_mod, only : N_VARIABLE, zlevels, zmin, zmax
         use domain_mod, only : Float_Field
@@ -273,6 +274,7 @@ contains
     call init_coordinates
   end subroutine init_grid
 
+
   subroutine init_coordinates
     implicit none
     integer                     :: d, d_glo, i, ii, j, jj, k, loz
@@ -324,6 +326,7 @@ contains
       c_out%z =  c_in%x*sin(angle) + c_in%z*cos(angle)
     end subroutine yrotate
 
+
     recursive function get_J0_coord (i, j, l) result(c)
       implicit none
       integer, intent(in) :: i, j, l
@@ -340,7 +343,7 @@ contains
 
   end subroutine init_coordinates
 
-  
+
   subroutine init_geometry
     implicit none
     integer :: d, i
@@ -365,7 +368,7 @@ contains
     
   end subroutine init_geometry
 
-  
+
   subroutine precompute_geometry
     implicit none
     integer :: d, k, v
@@ -439,7 +442,7 @@ contains
     end if
   end subroutine precompute_geometry
 
-  
+
   subroutine init_connections
     implicit none
     logical, dimension(2) :: pole_assigned
@@ -571,7 +574,7 @@ contains
     end do
   end subroutine init_connections
 
-  
+
   subroutine set_penta (d_glo, side)
     implicit none
     integer, intent(in) :: d_glo, side
@@ -579,7 +582,7 @@ contains
     if (owner(d_glo+1) == rank) grid(loc_id(d_glo+1)+1)%penta(side) = .true.
   end subroutine set_penta
 
-  
+
   subroutine assign_coord (dom, p, ne, se, sw, nw)
     ! Assign coordinates on patches at all levels
     implicit none
@@ -639,7 +642,7 @@ contains
     end do
   end subroutine assign_coord
 
-  
+
   subroutine cpt_areas (dom, p, i, j, zlev, offs, dims)
     implicit none
 
@@ -690,7 +693,7 @@ contains
     dom%areas%elts(id+1) = area
   end subroutine cpt_areas
 
-  
+
   function sub_dom_id (i, j, s, rot) result(val)
     implicit none
     integer, intent(in) :: i, j, s, rot
@@ -706,7 +709,7 @@ contains
 
    val = ij(2) * N_SUB_DOM_PER_DIM + ij(1)
  end function sub_dom_id
- 
+
 
   subroutine ccentre (dom, p, i, j, zlev, offs, dims)
     implicit none
@@ -726,7 +729,7 @@ contains
     dom%ccentre%elts(TRIAG*id+LORT+1) = circumcentre (dom%node%elts(id+1), dom%node%elts(idNE+1), dom%node%elts(idE +1))
     dom%ccentre%elts(TRIAG*id+UPLT+1) = circumcentre (dom%node%elts(id+1), dom%node%elts(idN +1), dom%node%elts(idNE+1))
   end subroutine ccentre
-  
+
 
   subroutine ccentre_penta (dom, p)
     implicit none
@@ -799,8 +802,8 @@ contains
        dom%ccentre%elts(TRIAG*id+UPLT+1) = dom%ccentre%elts(TRIAG*id+LORT+1)
     end if
   end subroutine ccentre_penta
-  
-  
+
+
   subroutine midpt (dom, p, i, j, zlev, offs, dims)
     implicit none
 
@@ -854,7 +857,7 @@ contains
        if (i == PATCH_SIZE .and. is_penta (dom, p, IJPLUS - 1)) dom%midpt%elts(EDGE*id+DG+1) = dom%ccentre%elts(TRIAG*id+LORT+1)
     end if
   end subroutine midpt
-  
+
 
   subroutine lengths (dom, p, i, j, zlev, offs, dims)
     implicit none
@@ -913,7 +916,7 @@ contains
     if (i == PATCH_SIZE .and. j == PATCH_SIZE .and. is_penta (dom, p, IJPLUS-1)) &
        dom%len%elts(EDGE*id+DG+1) = dist (dom%node%elts(idE+1), dom%node%elts(idN+1))
   end subroutine lengths
-  
+
 
   subroutine cpt_triarea (dom, i, j, zlev, offs, dims)
     implicit none
@@ -936,7 +939,7 @@ contains
     dom%triarea%elts(TRIAG*id+UPLT+1) = &
          dom%areas%elts(id+1)%part(2) + dom%areas%elts(idNE+1)%part(4) + dom%areas%elts(idN +1)%part(6)
   end subroutine cpt_triarea
-  
+
 
   subroutine coriolis (dom, i, j, zlev, offs, dims)
     implicit none
@@ -960,7 +963,7 @@ contains
     dom%coriolis%elts(TRIAG*id+UPLT+1) = dom%ccentre%elts(TRIAG*id+UPLT+1)%z/radius * 2*omega * &
          (dom%areas%elts(id+1)%part(2) + dom%areas%elts(idNE+1)%part(4) + dom%areas%elts(idN+1)%part(6))
   end subroutine coriolis
-  
+
 
   subroutine merged_triangle (dom, p)
     ! Areas and Coriolis term of the merged triangle of each pentagon at a corner of patch p.
@@ -1044,7 +1047,7 @@ contains
 
     call set_neigh_Domain (grid(d+1), s, ngb_loz + sub_dom_id(i, j, s1 - 1, rot), rot)
   end subroutine set_dom_neigh
-  
+
 
   subroutine set_level (dom, p, i, j, zlev, offs, dims)
     implicit none
@@ -1060,7 +1063,7 @@ contains
     
     dom%level%elts(id+1) = dom%patch%elts(p+1)%level
   end subroutine set_level
-  
+
 
   subroutine check_grid (dom, p, i, j, zlev, offs, dims)
     
@@ -1092,7 +1095,7 @@ contains
          (/ id, idNE, idN /), &
          (/ EDGE*idN + RT, EDGE*id + UP, EDGE*id + DG /) )
   end subroutine check_grid
-  
+
 
   subroutine check_triag (dom, id, id_neigh, id_cnr, id_side)
     ! Fix coarse/fine hexagon edge intersections problems

@@ -108,7 +108,7 @@ contains
     dq%bdry_uptodate = .false.
   end subroutine trend_ml
 
-  
+
   subroutine layered_trend (q, dq)
     ! Trends on all scales, from fine to coarse, with every layer processed at each level. Each
     ! layer keeps its own scratch (swapped in around each use), so its arithmetic and its order
@@ -210,6 +210,7 @@ contains
          dvelo(EDGE*id_par+UP+1) = 0.5_dp * (dvelo(EDGE*id_chd+UP+1) + dvelo(EDGE*idN_chd+UP+1))
   end subroutine du_restr
 
+
   subroutine publish_all_layers (l)
     ! Scalar fluxes and, for the second-order vector Laplacian, rot(vorticity) of all layers in
     ! one exchange round
@@ -279,6 +280,7 @@ contains
     if (c == IJPLUS) h_flux(EDGE*idx (PATCH_SIZE, PATCH_SIZE, offs, dims)+DG+1) = 0.0_dp
   end subroutine zero_degenerate_flux
 
+
   subroutine free_layer_scratch
     ! Free the per-layer scratch of the batched RHS. Called at a restart so that the rebuilt grid
     ! gets fresh scratch: fields that keep their size would otherwise hold pre-restart values.
@@ -292,6 +294,7 @@ contains
     if (allocated (layer_vort))    deallocate (layer_vort)
     if (allocated (layer_qe))      deallocate (layer_qe)
   end subroutine free_layer_scratch
+
 
   subroutine fit_main_scratch
     integer :: d, k
@@ -314,6 +317,7 @@ contains
        call fit_scratch (layer_qe(k),   t_qe,   AT_NODE)
     end do
   end subroutine fit_main_scratch
+
 
   subroutine swap_context (k)
     ! Exchange the shared per-layer fields with layer k's storage; a second call restores them
@@ -380,6 +384,7 @@ contains
     horiz_flux%bdry_uptodate = .false.
   end subroutine basic_compute
 
+
   subroutine fit_scratch (f, template, pos)
     ! Give scratch field f per-Domain storage of the template's size and length. The number of
     ! Domains on this rank can change when a restart redistributes them.
@@ -409,6 +414,7 @@ contains
     end do
   end subroutine fit_scratch
 
+
   subroutine fit_layer_scratch
     integer :: d, k, v
     type(Float_Array), allocatable :: divu_template(:)
@@ -431,6 +437,7 @@ contains
     end do
   end subroutine fit_layer_scratch
 
+
   subroutine swap_array (a, b)
     type(Float_Array), intent(inout) :: a, b
     real(dp), allocatable :: t(:)
@@ -441,6 +448,7 @@ contains
     call move_alloc (t, b%elts)
     n = a%length; a%length = b%length; b%length = n
   end subroutine swap_array
+
 
   subroutine swap_layer (k)
     ! Install layer k's pre-pass results in the shared fields used by the trend evaluation.
@@ -460,6 +468,7 @@ contains
     Laplacian_scalar%bdry_uptodate = .false.
     Laplacian_vector(S_DIVU)%bdry_uptodate = .false.
   end subroutine swap_layer
+
 
   subroutine laplacian_prepass (q)
     ! Divergence of velocity (Laplace_divu /= 0), Laplacian of the scalars (Laplace_sclr == 2) and
@@ -590,7 +599,7 @@ contains
     end if
   end subroutine laplacian_prepass
 
-  
+
   subroutine cal_scalar_trend (q, dq, k, l)
     ! Evaluate scalar trends at level l (the fluxes were exchanged by publish_all_layers)
     
@@ -615,7 +624,7 @@ contains
     dq(S_MASS:S_TEMP,k)%bdry_uptodate = .false.
   end subroutine cal_scalar_trend
 
-  
+
   subroutine velocity_trend_source (q, dq, k, l)
     ! Evaluate source part of velocity trends at level l
     
@@ -659,7 +668,7 @@ contains
     nullify (u_source)
   end subroutine velocity_trend_source
 
-  
+
   subroutine velocity_trend_grad (q, dq, k)
     ! Evaluate complete velocity trend by adding gradient terms to previously calculated source terms on entire grid
     
@@ -688,9 +697,6 @@ contains
     dq(S_VELO,k)%bdry_uptodate = .false.
   end subroutine velocity_trend_grad
 
-  
-
-  
 
   subroutine cal_rot_vorticity (l)
     integer, intent(in) :: l
@@ -708,6 +714,7 @@ contains
     Laplacian_vector(S_ROTU)%bdry_uptodate = .false.
   end subroutine cal_rot_vorticity
 
+
   subroutine cal_rot_rot_vorticity (l)
     integer, intent(in) :: l
     integer :: d, j
@@ -724,8 +731,6 @@ contains
        nullify (velo, vort)
     end do
   end subroutine cal_rot_rot_vorticity
-
-  
 
 
   subroutine cal_Laplacian_rotu (dom, i, j, zlev, offs, dims)
@@ -783,7 +788,7 @@ contains
     end do
   end subroutine cpt_or_restr_scalar
 
-  
+
   subroutine scalar_cpt_restr (dom, p_chd, i_par, j_par, i_chd, j_chd, zlev, offs_par, dims_par, offs_chd, dims_chd)
     
     implicit none
@@ -802,7 +807,6 @@ contains
     if (dom%mask_n%elts(id_par+1) >= RESTRCT) scalar(id_par+1) = scalar(id_chd+1)
   end subroutine scalar_cpt_restr
 
-  
 
   subroutine once_velocity_sweep (dom, zlev, l)
     ! Velocity source on the patches of level l: computed where a child patch is missing, and
@@ -819,7 +823,6 @@ contains
   end subroutine once_velocity_sweep
 
 
-  
   subroutine u_source_cpt_restr (dom, i_par, j_par, i_chd, j_chd, zlev, offs_par, dims_par, offs_chd, dims_chd)
     
     implicit none
@@ -853,7 +856,7 @@ contains
          dvelo(EDGE*id_par+UP+1) = dvelo(EDGE*id_chd+UP+1) + dvelo(EDGE*idN_chd+UP+1)
   end subroutine u_source_cpt_restr
 
-  
+
   subroutine cpt_or_restr_flux (dom, l, div_fine, div_sign)
     ! Flux restriction R_F: sets h_flux at the edges of level l with mask >= RESTRCT from level l+1, so that the divergence
     ! at level l is the scalar restriction R_p of the divergence at level l+1: div (R_F F) = R_p (div F) at a coarse node
@@ -888,6 +891,7 @@ contains
        call apply_restriction_plan(dom, one_pass, flux, div_fine, div_sign)
     end if
   end subroutine cpt_or_restr_flux
+
 
   subroutine build_restriction_plan(dom, l, plan)
     type(Domain), intent(inout) :: dom
@@ -924,6 +928,7 @@ contains
     end do
   end subroutine build_restriction_plan
 
+
   subroutine restriction_indices(dom, point, parent, active, i_chd, j_chd, offs_chd, dims_chd)
     type(Domain), intent(in) :: dom
     type(restriction_point), intent(out) :: point
@@ -951,6 +956,7 @@ contains
        if (active(e)) call coarse_factors(dom, i, j, e, offs_chd, dims_chd, point%edge(e))
     end do
   end subroutine restriction_indices
+
 
   subroutine coarse_factors(dom, i, j, e, offs, dims, edge)
     ! Indices and geometric factors of part_coarse_flux and coarse_flux, from the overlap areas of the fine cells
@@ -999,6 +1005,7 @@ contains
     end associate
   end subroutine coarse_factors
 
+
   subroutine apply_restriction_plan(dom, plan, flux, div_fine, div_sign)
     ! Sets flux (h_flux) at the parent edges of the plan. The order of the operations decides the last bits of the result.
     type(Domain), intent(in) :: dom
@@ -1021,6 +1028,7 @@ contains
        end associate
     end do
   end subroutine apply_restriction_plan
+
 
   pure function interp_flux(dom, point, flux) result(val)
     type(Domain), intent(in) :: dom
@@ -1049,11 +1057,13 @@ contains
     end associate
   end function interp_flux
 
+
   pure real(dp) function wgt_sum(wgt, f1, f2, f3)
     real(dp), intent(in) :: wgt(3), f1, f2, f3
 
     wgt_sum = f1*wgt(1) + f2*wgt(2) + f3*wgt(3)
   end function wgt_sum
+
 
   pure function part_coarse_flux(edge, flux, div_fine, div_sign) result(val)
     type(restriction_edge), intent(in) :: edge
@@ -1072,6 +1082,7 @@ contains
     end associate
   end function part_coarse_flux
 
+
   pure function coarse_flux(edge, div_fine, div_sign) result(val)
     type(restriction_edge), intent(in) :: edge
     real(dp), intent(in), contiguous :: div_fine(:) ! as cpt_or_restr_flux
@@ -1088,9 +1099,7 @@ contains
     val = - div_sign * val ! C needs - div F
   end function coarse_flux
 
-  
 
-  
   subroutine cal_divu_ml (q)
     ! Returns flux divergence of velocity in divF using solution q, stored in dom%divu
     
@@ -1193,7 +1202,6 @@ contains
     id_edges(WMM+1)  = ed_idx (ij_mm(1), ij_mm(2), hex_sides (:,(hex_s_offs(e+1) + 4) - 4 + 1), offs, dims)
   end subroutine get_indices
 
-  
 
   subroutine rskip_set (d, l)
     ! Skip the restriction-covered coarse nodes of Domain d in the next kernel calls at level l < level_end

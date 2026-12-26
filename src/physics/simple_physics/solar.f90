@@ -59,6 +59,7 @@ contains
     enddo
   end subroutine SolAng
 
+
   pure subroutine MuCorr (ngrid, pDeclin, pLat, pMu, pFract, pHaut, pRad)
     !   Equivalent solar angle and fraction without diurnal cycle
     !

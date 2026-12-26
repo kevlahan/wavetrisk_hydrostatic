@@ -496,6 +496,7 @@ contains
       if (do_SW) call comp_SW
     end subroutine comput
 
+
     subroutine comput_vort_only
       ! comput (itype 0) at a restriction-covered coarse node: the vorticity only, with the same arithmetic as comput
       implicit none
@@ -543,7 +544,8 @@ contains
          end do
       end if
     end subroutine comput_vort_only
- 
+
+
     subroutine comp_SW
       
       implicit none
@@ -700,7 +702,7 @@ contains
       end if
     end subroutine comp_SW
   end subroutine step1
-  
+
 
   subroutine post_step1 (dom, p, c, offs, dims, zlev)
     ! Correct values for vorticity and qe at pentagon points: the circulation, mass and Coriolis term of the merged triangle
@@ -918,7 +920,7 @@ contains
     end if
   end subroutine post_step1
 
-  
+
   subroutine scalar_trend (dom, i, j, zlev, offs, dims)
     ! Tendency of a scalar from its flux: writes dscalar = - div (h_flux) (MINUS_DIV of cpt_or_restr_flux)
     
@@ -936,7 +938,7 @@ contains
     dscalar(id_i) = - div (h_flux, dom, i, j, offs, dims)
   end subroutine scalar_trend
 
-  
+
   subroutine du_source (dom, i, j, zlev, offs, dims)
     ! Edge integrated source (non gradient) terms in velocity trend
     ! [Aechtner thesis page 56, Kevlahan, Dubos and Aechtner (2015)]
@@ -964,7 +966,7 @@ contains
     dvelo(EDGE*id+RT+1:EDGE*id+UP+1) = - Qperp_e + physics * dom%len%elts(EDGE*id+RT+1:EDGE*id+UP+1)
   end subroutine du_source
 
-  
+
   subroutine du_grad (dom, i, j, zlev, offs, dims)
     ! Add gradients of Bernoulli and Exner to dvelo [DYNAMICO (23)-(25)]
     
@@ -1025,7 +1027,7 @@ contains
          - gradB - theta_e * gradE
   end subroutine du_grad
 
-  
+
   function Qperp (dom, i, j, zlev, offs, dims) result(val)
     ! Compute energy-conserving edge integrated Qperp [Aechtner thesis page 44]
     
@@ -1090,7 +1092,7 @@ contains
          h_mflux(EDGE*idW+DG+1)  * interp (qe(EDGE*idW+DG+1),  qe(EDGE*id+UP+1))*wgt2(UP+1,5)
   end function Qperp
 
-  
+
   subroutine get_weights (dom, id, idE, idNE, idN, wgt1, wgt2)
     ! Weights for Qperp computation [Aechtner thesis page 44] of the edges RT, DG, UP of node id: at the k-th edge met when
     ! turning around a hexagon from edge e, +-(1/2 - the part of the hexagon's area passed so far). wgt1(e,:) turns around
@@ -1133,7 +1135,7 @@ contains
     end associate
   end subroutine get_weights
 
-  
+
   subroutine comp_offs3 (dom, p, offs, dims)
     
     implicit none

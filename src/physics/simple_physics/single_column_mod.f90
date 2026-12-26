@@ -75,6 +75,7 @@ contains
     if (soil_flag) Tsurf_soil(:,2:extra_levels) = Tsoil ! soil column temperatures
   end subroutine physics_call_single_col
 
+
   subroutine initialize_extra_levels (levels)
     !----------------------------------------------------------------
     !
@@ -109,6 +110,7 @@ contains
     end if
 
   end subroutine initialize_extra_levels
+
 
   subroutine change_latitude_longitude (latitude, longitude)
     !----------------------------------------------------------------

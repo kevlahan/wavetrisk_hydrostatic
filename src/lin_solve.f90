@@ -183,7 +183,7 @@ contains
 
   end subroutine Full_Multigrid
 
-  
+
   subroutine Scheduled_Relaxation_Jacobi (u, f, Lu, Lu_diag)
     ! Solves linear equation L(u) = f using a simple multiscale algorithm with scheduled relaxation Jacobi (SRJ) iterations 
     ! (Adsuara et al J Comput Phys v 332, 2017)
@@ -281,7 +281,7 @@ contains
     
   end subroutine Scheduled_Relaxation_Jacobi
 
-  
+
   subroutine restrict (scaling, coarse)
     ! Wavelet restriction from scale coarse+1 to scale coarse
     
@@ -294,7 +294,7 @@ contains
     call forward_scalar_transform (scaling, wav_coeff(S_TEMP,1), coarse+1, coarse+1)
   end subroutine restrict
 
-  
+
   subroutine prolong (scaling, fine)
     ! Prolong from coarse scale fine-1 to scale fine
 
@@ -306,7 +306,7 @@ contains
     call inverse_scalar_transform (wav_coeff(S_MASS,1), scaling, fine-1, fine)
   end subroutine prolong
 
-  
+
   function prol_fun (scaling, fine) result(val)
     ! Prolong from coarse scale fine-1 to scale fine
     implicit none
@@ -321,7 +321,7 @@ contains
     call inverse_scalar_transform (wav_coeff(S_TEMP,1), val, fine-1, fine)
   end function prol_fun
 
-  
+
   subroutine Jacobi (u, f, Lu, Lu_diag, l, iter_max)
     ! Damped Jacobi iterations
     
@@ -355,7 +355,7 @@ contains
     end do
   end subroutine Jacobi
 
-  
+
   subroutine Jacobi_iteration (u, f, jac_wgt, Lu, Lu_diag, l)
     ! Performs a single weighted Jacobi iteration for equation Lu(u) = f
     
@@ -403,6 +403,7 @@ contains
     u%bdry_uptodate = .false.
   end subroutine Jacobi_iteration
 
+
   subroutine cal_jacobi (dom, i, j, zlev, offs, dims)
     ! Weighted Jacobi update of u_cur
     implicit none
@@ -423,7 +424,7 @@ contains
          + jac_wgt_cur * (f_cur%data(d)%elts(id) - Au_cur%data(d)%elts(id)) / diag_cur%data(d)%elts(id)
   end subroutine cal_jacobi
 
-  
+
   subroutine bicgstab (u, f, nrm_f, Lu, l, tol_bicgstab, iter_max, err_out, iter_out)
     ! Solves the linear system Lu(u) = f at scale l using bi-cgstab algorithm (van der Vorst 1992).
     ! This is a conjugate gradient type algorithm.
@@ -514,7 +515,7 @@ contains
     if (present(iter_out)) iter_out = iter
   end subroutine bicgstab
 
-  
+
   function l2 (s, l) result(val)
     ! Returns l_2 norm of scalar s at scale l
     ! (exact sum over the nodes of the adjacent zone, each counted once, the poles in their owner only:
@@ -539,7 +540,7 @@ contains
     val = sqrt (xsum_global (xsum))
   end function l2
 
-  
+
   subroutine cal_l2 (dom, i, j, zlev, offs, dims)
     
     implicit none
@@ -557,7 +558,7 @@ contains
     if (dom%mask_n%elts(id) >= ADJZONE) call xsum_add (xsum, scalar(id)**2)
   end subroutine cal_l2
 
-  
+
   function dot_product_ff (s1, s2, l) result(val)
     ! Calculates dot product of s1 and s2 at scale l
     ! (exact sum over the nodes, each counted once, the poles in their owner only: independent of the Domain layout)
@@ -582,7 +583,7 @@ contains
     val = xsum_global (xsum)
   end function dot_product_ff
 
-  
+
   subroutine cal_dotproduct (dom, i, j, zlev, offs, dims)
     
     implicit none
@@ -676,7 +677,7 @@ contains
     call xsum_add (xsum2(:,2), scalar1(id) * scalar2(id))
   end subroutine cal_l2_dot
 
-  
+
   subroutine lc (s, a1, s1, a2, s2, l)
     ! Calculates linear combination of scalars s = a1*s1 + a2*s2 at scale l
     
@@ -704,7 +705,7 @@ contains
     s%bdry_uptodate = .false. ! pointwise: not exchanged (see the head of this module)
   end subroutine lc
 
-  
+
   subroutine cal_lc (dom, i, j, zlev, offs, dims)
     
     implicit none
@@ -721,7 +722,7 @@ contains
     scalar(id) = mu1 * scalar1(id) + mu2 * scalar2(id)
   end subroutine cal_lc
 
-  
+
   subroutine residual (f, u, Lu, l, res)
     ! Residual f - Lu(u) at scale l
     
@@ -757,6 +758,7 @@ contains
     res%bdry_uptodate = .false.
   end subroutine residual
 
+
   subroutine cal_res (dom, i, j, zlev, offs, dims)
     ! Residual f_cur - Au_cur, stored in res_cur
     implicit none
@@ -775,6 +777,7 @@ contains
     if (dom%mask_n%elts(id) >= ADJZONE) res_cur%data(d)%elts(id) = f_cur%data(d)%elts(id) - Au_cur%data(d)%elts(id)
   end subroutine cal_res
 
+
   subroutine init_diag_cache
     ! Empties the cache of operator diagonals at the start of a solve
     implicit none
@@ -784,12 +787,14 @@ contains
     diag_cached = .false.
   end subroutine init_diag_cache
 
+
   subroutine free_diag_cache
     implicit none
 
     if (allocated (diag_cache))  deallocate (diag_cache)
     if (allocated (diag_cached)) deallocate (diag_cached)
   end subroutine free_diag_cache
+
 
   subroutine point_to (ptr, field)
     ! Associates ptr with field. Passing a local or result field through a target dummy argument
@@ -801,7 +806,7 @@ contains
     ptr => field
   end subroutine point_to
 
-  
+
   subroutine res_err (f, u, Lu, nrm_f, l, err)
     ! Normalized residual error ||f - Lu(u)||/||f|| at scale l
     
@@ -831,7 +836,7 @@ contains
     err = l2 (res, l) / nrm_f
   end subroutine res_err
 
-  
+
   function elliptic_fun (u, l) result(val)
     ! Test elliptic equation
     !
@@ -876,6 +881,7 @@ contains
     call lc (val, 1.0_dp, val, -10.0_dp/s_test**2, u, l)
   end function elliptic_fun
 
+
   subroutine div_flux (dom, i, j, zlev, offs, dims)
     ! Divergence of horiz_flux(S_MASS) into test_val_cur (module procedure: no trampoline, see cal_jacobi)
     implicit none
@@ -900,7 +906,7 @@ contains
          * dom%areas%elts(id+1)%hex_inv
   end subroutine div_flux
 
-  
+
   function elliptic_fun_diag (q, l) result(val)
     ! Local approximation of diagonal of elliptic operator
 
@@ -923,6 +929,7 @@ contains
     val%bdry_uptodate = .false.
     call update_bdry (val, l, 962)
   end function elliptic_fun_diag
+
 
   subroutine cal_elliptic_fun_diag  (dom, i, j, zlev, offs, dims)
     ! Diagonal of the test operator into test_val_cur (module procedure: no trampoline, see cal_jacobi)
@@ -962,7 +969,7 @@ contains
 
     test_val_cur%data(d)%elts(id_i) = - wgt * dom%areas%elts(id_i)%hex_inv - 10.0_dp/s_test**2
   end subroutine cal_elliptic_fun_diag
-  
+
 
   function relative_error (u, l) result(val)
     ! Relative error of test elliptic problem
@@ -995,6 +1002,7 @@ contains
     val  = nrm_err / nrm_sol
   end function relative_error
 
+
   subroutine cal_err (dom, i, j, zlev, offs, dims)
     ! Pointwise error of test_u_cur into test_err_cur (module procedure: no trampoline, see cal_jacobi)
     implicit none
@@ -1011,7 +1019,7 @@ contains
 
     test_err_cur%data(d)%elts(id) = test_u_cur%data(d)%elts(id) - exact_sol(dom%node%elts(id))
   end subroutine cal_err
-  
+
 
   function exact_sol (p) result(val)
     

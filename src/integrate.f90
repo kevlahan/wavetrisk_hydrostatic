@@ -144,7 +144,7 @@ contains
     call post_levelout
   end function integrate_tri
 
-  
+
   subroutine integrate_tri3 (fun1, fun2, fun3_, zlo, zhi, vals)
     ! Integrate three functions over the complete adaptive triangular grid on layers zlo..zhi.
     !
@@ -369,6 +369,7 @@ contains
     end do
   end subroutine pre_levelout
 
+
   subroutine post_levelout
     implicit none
     integer :: d, t
@@ -386,7 +387,7 @@ contains
     end do
   end subroutine post_levelout
 
-  
+
   subroutine mark_save_chd (dom, i_par, j_par, i_chd, j_chd, zlev, offs_par, dims_par, offs_chd, dims_chd)
     ! Mark active child triangles
     implicit none
@@ -424,7 +425,7 @@ contains
     end if
   end subroutine mark_save_chd
 
-  
+
   subroutine mark_save_par (dom, i_par, j_par, i_chd, j_chd, zlev, offs_par, dims_par, offs_chd, dims_chd)
     implicit none
 

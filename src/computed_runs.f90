@@ -71,6 +71,7 @@ contains
       end associate
     end subroutine build
 
+
     logical function computed (pos, i)
       integer, intent(in) :: pos, i
 

@@ -310,7 +310,7 @@ contains
     deallocate (field2d)
   end subroutine spec_latlon_1layer
 
-  
+
   subroutine flux_latlon_1layer
     ! Computes spectral transfer function and spectral flux for each layer
     !! Must call spec_latlon_1layer first to fill up grid !!
@@ -455,10 +455,8 @@ contains
        close (10); close (11)
     end do
   end subroutine flux_latlon_1layer
-  
 
 
-  
   subroutine avg_spec (data_type)
     ! Computes mean and variance of saved spectra. Saves mean and standard deviation.
     implicit none
@@ -510,6 +508,7 @@ contains
        
     end do
   end subroutine avg_spec
+
 
   ! subroutine avg_local_spec (data_type)
   !   implicit none
@@ -637,8 +636,8 @@ contains
     end if
     deallocate (cilm, pspectrum)
   end subroutine spectrum_lon_lat
-  
-  
+
+
   subroutine local_spectrum (cilm, lmax)
     ! Computes a localized multitaper spectral analysis of an input function expressed in spherical harmonics. The maximum degree of the
     ! localized multitaper cross-power spectrum estimate is lmax-lmaxt. lat0 (deg), lon0 (deg), theta0 (radians) define local region
@@ -693,7 +692,7 @@ contains
     end do
     deallocate (eigenvalues, mtse, sd, taper_order, tapers)
   end subroutine local_spectrum
-  
+
 
   subroutine spec_sphere 
     ! Combine vorticity and coordinate data on triangles into single vectors on rank 0 and compute spectrum
@@ -773,7 +772,7 @@ contains
     end do
     deallocate (data, lat, lon, data_loc, lat_loc, lon_loc)
   end subroutine spec_sphere
-  
+
 
   subroutine spectrum_sphere (data_type, k)
     !  Uses shtools routine SHExpandDH to expand data at irregularly spaced grid points on the sphere using a least squares inversion and then
@@ -840,15 +839,7 @@ contains
     deallocate (cilm, pspectrum)
   end subroutine spectrum_sphere
 
-  
 
-  
-
-  
-
-  
-
-  
   subroutine cleanup
     
     implicit none

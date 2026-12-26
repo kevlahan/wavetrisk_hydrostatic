@@ -225,7 +225,6 @@ contains
   end subroutine cal_buoyancy
 
 
-
   subroutine cal_density (dom, i, j, zlev, offs, dims)
     ! Compute density
     ! *** compressible case requires pressure (dom%press, as integrate_pressure_up leaves it for layer zlev) ***
@@ -254,6 +253,7 @@ contains
     end if
   end subroutine cal_density
 
+
   subroutine cal_div (dom, i, j, zlev, offs, dims)
     ! Divergence of a flux: writes dscalar = + div (h_flux) (PLUS_DIV of cpt_or_restr_flux)
 
@@ -270,6 +270,7 @@ contains
 
     dscalar(id) = div (h_flux, dom, i, j, offs, dims)
   end subroutine cal_div
+
 
   subroutine cal_geopot (dom, i, j, zlev, offs, dims)
     ! Geopotential height [m] of the pressure level pressure_save(1) in the compressible case, stored in geopot_lower:
@@ -315,7 +316,7 @@ contains
          + R_d/grav_accel * exner_fun(k)%data(d)%elts(id) * (log(pressure_lower) - log(pressure_save(1)))
   end subroutine cal_geopot
 
-  
+
   subroutine cal_surf_press (q)
     ! Compute surface pressure and save in press_lower for upward integration
     ! Set geopotential to surface geopotential for upward integration
@@ -400,6 +401,7 @@ contains
        dom%geopot%elts(id) = grav_accel * topography%data(d)%elts(id)
     end if
   end subroutine set_surf_geopot
+
 
    subroutine integrate_pressure_up (dom, i, j, zlev, offs, dims)
     ! Integrate pressure (compressible case)/Lagrange multiplier (incompressible case) and geopotential up from surface to top layer
@@ -487,7 +489,7 @@ contains
        trend(1,k)%data(d)%elts(id) = rho_dz_theta / rho_dz * (pressure_save(k) / p_0)**kappa
     end do
   end subroutine cal_temp
-  
+
 
   subroutine cal_vort (dom, i, j, zlev, offs, dims)
 
@@ -523,8 +525,8 @@ contains
        vort(TRIAG*id+UPLT+1) = 0.0_dp
     end if
   end subroutine cal_vort
-  
-  
+
+
   subroutine post_vort (dom, p, c, offs, dims, zlev)
     ! Vorticity of the merged triangle at pentagon corner c of patch p: the circulation of its three outer edges over its
     ! area, written to both of its stored halves
@@ -624,7 +626,7 @@ contains
     val(UP+1) = (curl(TRIAG*idW+LORT+1) - curl(TRIAG*id +UPLT+1)) / dom%pedlen%elts(EDGE*id+UP+1)
   end function curlv_e
 
-  
+
   function density_i (dom, i, j, zlev, offs, dims, q) result(val)
     ! Density at nodes, from the state q
     ! q(:,:) is re-based to 1: where the actual argument starts at zmin < 1 (sol with soil levels) pass sol(:,1:)
@@ -877,6 +879,7 @@ contains
          * dom%areas%elts(id+1)%hex_inv/4.0_dp 
   end function kinetic_energy
 
+
   function layer_ke (dom, i, j, zlev, offs, dims) result(val)
     ! Kinetic energy per unit area of layer zlev [J/m^2]: its mass per unit area times kinetic_energy. The sum of this
     ! value times the cell area over the nodes is the kinetic energy of the TRiSK scheme.
@@ -1112,6 +1115,7 @@ contains
     end if
   end function one_layer_ke
 
+
   function pot_energy (dom, i, j, zlev, offs, dims) result(val)
     ! Gravitational potential energy per unit area of layer zlev [J/m^2]: its mass per unit area times g z at the middle of
     ! the layer (z_i: the topography plus the layers below, z = 0 at mean sea level). The integral, summed over the layers,
@@ -1269,6 +1273,7 @@ contains
 
     val = rho_dz_theta / rho_dz
   end function theta_i
+
 
   function theta2temp (theta, p) result(val)
     ! Convert potential temperature (theta) to temperature

@@ -49,7 +49,7 @@ contains
     z_coords                 => z_coords_case
   end subroutine assign_functions
 
-  
+
   function physics_scalar_flux_case (q, dom, id, idE, idNE, idN, v, zlev, type) result(flux)
     ! Scalar diffusion flux
     !
@@ -66,7 +66,7 @@ contains
 
     flux = 0.0_dp
   end function physics_scalar_flux_case
-  
+
 
   function physics_velo_source_case (dom, i, j, zlev, offs, dims) result(source)
     ! Additional physics for the source term of the velocity trend
@@ -82,7 +82,7 @@ contains
     source = 0.0_dp
   end function physics_velo_source_case
 
-  
+
   function surf_geopot_case (d, id) result(val)
     implicit none
     integer, intent(in) :: d, id
@@ -90,7 +90,7 @@ contains
 
     val = 0.0_dp
   end function surf_geopot_case
-  
+
 
   subroutine read_test_case_parameters
     implicit none
@@ -138,7 +138,7 @@ contains
     k_min = 1 ; k_max = zlevels
   end subroutine read_test_case_parameters
 
-  
+
   subroutine print_test_case_parameters
     implicit none
 
@@ -187,7 +187,7 @@ contains
     end if
   end subroutine print_test_case_parameters
 
-  
+
   subroutine apply_initial_conditions_case
     implicit none
 
@@ -205,7 +205,7 @@ contains
     call update_bdry (topography, NONE)
   end subroutine apply_initial_conditions_case
 
-  
+
   subroutine update_case
     implicit none
 
@@ -214,7 +214,7 @@ contains
     call update_bdry (topography, NONE)
   end subroutine update_case
 
-  
+
   subroutine init_sol (dom, i, j, zlev, offs, dims)
     ! Dummy routine
       
@@ -244,7 +244,7 @@ contains
     end if
   end subroutine init_sol
 
-  
+
   subroutine init_mean (dom, i, j, zlev, offs, dims)
     ! Initialize mean values
     ! In split mean perturbation need to set sol_mean(S_MASS,:)
@@ -299,7 +299,7 @@ contains
     end if
   end subroutine init_mean
 
-  
+
   function z_coords_case (eta_surf, z_s) result(val)
     ! Hybrid sigma-z vertical coordinates to minimize inclination of layers to geopotential
     ! near the free surface over strong bathymetry gradients.
@@ -348,7 +348,7 @@ contains
       val(k) = eta_surf * a_vert(k) + z_0
     end do
   end function z_coords_case
-  
+
 
   subroutine initialize_a_b_vert_case
     ! Initialize hybrid sigma-coordinate vertical grid
@@ -387,25 +387,28 @@ contains
     b_vert_mass = b_vert(1:zlevels) - b_vert(0:zlevels-1)
   end subroutine initialize_a_b_vert_case
 
+
   subroutine set_thresholds_case
   end subroutine set_thresholds_case
 
+
   subroutine initialize_thresholds_case
   end subroutine initialize_thresholds_case
+
 
   subroutine initialize_dt_viscosity_case 
     implicit none
 
   end subroutine initialize_dt_viscosity_case
 
-  
+
   subroutine dump_case (fid)
     implicit none
     integer, intent(in) :: fid
 
   end subroutine dump_case
 
-  
+
   subroutine load_case (fid)
     implicit none
     integer, intent(in) :: fid

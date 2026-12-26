@@ -113,6 +113,7 @@ contains
     end do
   end subroutine sw
 
+
   pure subroutine mongather (ngrid, n, index, a, b)
     ! Input:
     integer,                   intent(in)  :: ngrid, n
@@ -132,6 +133,7 @@ contains
        b = a
     end if
   end subroutine mongather
+
 
   pure subroutine monscatter (ngrid, n, index, b, a)
     ! Input

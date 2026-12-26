@@ -663,6 +663,7 @@ contains
     path = template(:len(template)-1)
   end subroutine temporary_file
 
+
   function shell_path(path) result(quoted)
     character(*), intent(in) :: path
     character(:), allocatable :: quoted
@@ -678,6 +679,7 @@ contains
     quoted = quoted // "'"
   end function shell_path
 
+
   subroutine run_zstd(command)
     character(*), intent(in) :: command
     integer :: launch, rc
@@ -690,12 +692,14 @@ contains
     if (rc /= 0) error stop 'checkpoint zstd operation failed'
   end subroutine run_zstd
 
+
   subroutine delete_file(path)
     character(*), intent(in) :: path
     integer :: unit
     open(newunit=unit,file=path,status='old',access='stream',form='unformatted')
     close(unit,status='delete')
   end subroutine delete_file
+
 
   subroutine publish_checkpoint(filename,stage,buf,disp,keep_stage)
     ! keep_stage: leave the verified uncompressed file (stage) in place for the load that follows
@@ -774,6 +778,7 @@ contains
     call MPI_Barrier(comm)
   end subroutine publish_checkpoint
 
+
   subroutine prepare_checkpoint_file(id,filename)
     integer,intent(in) :: id
     character(:),allocatable,intent(out) :: filename
@@ -791,6 +796,7 @@ contains
        filename=base
     end if
   end subroutine prepare_checkpoint_file
+
 
   subroutine read_checkpoint_directory (id)
     implicit none
@@ -1210,6 +1216,7 @@ contains
     payload_len = payload_len + n
   end subroutine put_bytes
 
+
   ! put appends an item's internal representation, as an unformatted stream write of it does
 
   subroutine put_int (x)
@@ -1217,15 +1224,18 @@ contains
     call put_bytes (transfer (x, [0_int8]))
   end subroutine put_int
 
+
   subroutine put_int64 (x)
     integer(int64), intent(in) :: x
     call put_bytes (transfer (x, [0_int8]))
   end subroutine put_int64
 
+
   subroutine put_real (x)
     real(dp), intent(in) :: x
     call put_bytes (transfer (x, [0_int8]))
   end subroutine put_real
+
 
   subroutine put_reals (x)
     ! Patch data: the bytes are copied once, through a byte view of x
@@ -1238,10 +1248,12 @@ contains
     call put_bytes (bytes)
   end subroutine put_reals
 
+
   subroutine put_reals2 (x)
     real(dp), dimension(:,:), intent(in) :: x
     call put_bytes (transfer (x, [0_int8]))
   end subroutine put_reals2
+
 
   subroutine put_logicals (x)
     logical, dimension(:), intent(in) :: x
@@ -1407,7 +1419,7 @@ contains
 
   end subroutine load_adapt_mpi
 
-  
+
   subroutine load_from_memory
     ! The regrid: each rank receives the records of its Domains (new owner map) from their owners
     ! at the dump, in global Domain order per sender, writes them to a rank-local scratch stream and parses them there,
@@ -1472,6 +1484,7 @@ contains
     mem_regrid = .false.
   end subroutine load_from_memory
 
+
   subroutine validate_clocks(unit,positions)
     integer,intent(in) :: unit
     integer(int64),intent(in) :: positions(:)
@@ -1514,6 +1527,7 @@ contains
        call MPI_Bcast(iremap,1,MPI_INTEGER,0,comm)
     end if
   end subroutine validate_clocks
+
 
   subroutine load_domains_stream (fid, domain_pos)
     ! Reconstruct all locally owned domains from a single

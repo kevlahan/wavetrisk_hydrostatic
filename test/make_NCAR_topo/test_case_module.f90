@@ -37,7 +37,7 @@ contains
     load                     => load_case
   end subroutine assign_functions
 
-  
+
   subroutine init_sol (dom, i, j, zlev, offs, dims)
     implicit none
 
@@ -114,6 +114,7 @@ contains
       val = height * (profile1d (lat, lat_min, lat_max) * profile1d (lon, lon_min, lon_max))
     end function tanh_profile
 
+
     function profile1d (x, xmin, xmax) result(val)
       implicit none
       real(dp), intent(in) :: x, xmin, xmax
@@ -121,6 +122,7 @@ contains
 
       val = prof (x, xmax) - prof (x, xmin)
     end function profile1d
+
 
     function prof (x, x0) result(val)
       implicit none
@@ -132,6 +134,7 @@ contains
 
   end subroutine init_topo
 
+
   subroutine set_thresholds_case
     use lnorms_mod
     use wavelet_mod
@@ -140,7 +143,7 @@ contains
     threshold = tol
   end subroutine set_thresholds_case
 
-  
+
   subroutine initialize_a_b_vert_case
     implicit none
     integer :: k
@@ -161,7 +164,7 @@ contains
     b_vert_mass =  b_vert(0:zlevels-1) - b_vert(1:zlevels)
   end subroutine initialize_a_b_vert_case
 
-  
+
   subroutine read_test_case_parameters
     implicit none
     integer, parameter :: fid = 500
@@ -184,6 +187,7 @@ contains
     read (fid,*) varname, nsmth_Laplace
     close(fid)
   end subroutine read_test_case_parameters
+
 
   subroutine print_test_case_parameters
     implicit none
@@ -212,17 +216,17 @@ contains
     end if
   end subroutine print_test_case_parameters
 
-  
+
   subroutine initialize_thresholds_case
     implicit none
     threshold_def = tol
   end subroutine initialize_thresholds_case
 
-  
+
   subroutine initialize_dt_viscosity_case
   end subroutine initialize_dt_viscosity_case
 
-  
+
   subroutine apply_initial_conditions_case
     implicit none
 
@@ -235,25 +239,25 @@ contains
     call update_bdry (sol_mean,   NONE)
   end subroutine apply_initial_conditions_case
 
-  
+
   subroutine update_case
     ! Not needed in this test case
     implicit none
   end subroutine update_case
 
-  
+
   subroutine dump_case (fid)
     implicit none
     integer, intent(in) :: fid
   end subroutine dump_case
 
-  
+
   subroutine load_case (fid)
     implicit none
     integer, intent(in) :: fid
   end subroutine load_case
 
-  
+
   subroutine smooth_topo (l)
     ! Smooths topography by taking an Euler time step with diffusive trend
     implicit none
@@ -273,7 +277,7 @@ contains
     end do
   end subroutine smooth_topo
 
-  
+
   subroutine Euler_step_topo (dom, i, j, zlev, offs, dims)
     ! Euler step for topography smoothing
     implicit none
@@ -291,7 +295,7 @@ contains
     topography%data(d)%elts(id) = topography%data(d)%elts(id) + trend(S_MASS,1)%data(d)%elts(id) 
   end subroutine Euler_step_topo
 
-  
+
   subroutine cal_trend_topo (l)
     ! Computes Laplacian of topography, div (grad (topography) ), stored as trend(S_MASS,1)
     ! (used to smooth topography at scale l)
@@ -329,7 +333,7 @@ contains
     call update_bdry (trend(S_MASS,1), l)
   end subroutine cal_trend_topo
 
-  
+
   subroutine cal_div_topo (dom, i, j, zlev, offs, dims)
     ! Divergence of the smoothing fluxes nu dt grad(topography), times the area's inverse. The coefficient nu dt of each
     ! edge depends only on the edge (its two nodes), so both cells see the same flux and the smoothing keeps the area
@@ -386,7 +390,7 @@ contains
     
   end subroutine cal_div_topo
 
-  
+
   subroutine cal_grad_topo (dom, i, j, zlev, offs, dims)
     implicit none
 

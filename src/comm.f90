@@ -159,7 +159,7 @@ contains
     end do
   end subroutine init_comm
 
-  
+
   subroutine comm_nodes (get, set)
     implicit none
 
@@ -201,7 +201,7 @@ contains
     end do
   end subroutine comm_nodes
 
-  
+
   subroutine comm_nodes3 (get, set)
     implicit none
 
@@ -243,7 +243,7 @@ contains
     end do
   end subroutine comm_nodes3
 
-  
+
   subroutine comm_nodes9 (get, set)
     implicit none
 
@@ -288,7 +288,7 @@ contains
     end do
   end subroutine comm_nodes9
 
-  
+
   function get_coord (dom, id) result(val)
     type(Domain), intent(in) :: dom
     integer,      intent(in) :: id
@@ -297,7 +297,7 @@ contains
     val = dom%node%elts(id+1)
   end function get_coord
 
-  
+
   subroutine set_coord (dom, id, val)
     implicit none
     type(Domain), intent(inout) :: dom
@@ -306,7 +306,7 @@ contains
 
     dom%node%elts(abs(id)+1) = val
   end subroutine set_coord
-  
+
 
   subroutine create_pack_st2 (dom, src, i, j, pa, e, id, e_pack, orient)
     implicit none
@@ -334,7 +334,7 @@ contains
     end if
   end subroutine create_pack_st2
 
-  
+
   subroutine create_comm_e (dom, p, s, e)
     ! Receive entries for component e of the boundary patch on side s of patch p (create_comm_strip_e)
     implicit none
@@ -764,7 +764,7 @@ contains
     end if
   end function fed_before
 
-  
+
   function rot_direction (dom, typ) result(val)
     implicit none
     type(Domain), intent(inout) :: dom
@@ -791,7 +791,7 @@ contains
     end if
   end function rot_direction
 
-  
+
   subroutine comm_communication
     implicit none
 
@@ -831,7 +831,7 @@ contains
     end do
   end subroutine comm_communication
 
-  
+
   subroutine create_comm (dom, p, s)
     implicit none
 
@@ -951,7 +951,7 @@ contains
     corner_record = .false.
   end subroutine create_comm
 
-  
+
   subroutine create_comm_pole_node (dom, p, c, src, pa)
     ! The pole node (HALO RULES, rule 7). Corner patch p of dom touches the pole at Domain corner c (SOUTHEAST or
     ! NORTHWEST); pa is the corner patch of Domain src at the same level. If src owns this pole, the pole slot of p
@@ -1119,7 +1119,7 @@ contains
          + 2*s_side - 6)
   end subroutine create_comm_pole
 
-  
+
   subroutine comm_masks (l, l_last)
     ! Copies the masks of levels l .. l_last (every level if l = NONE) between Domains on this rank
     implicit none
@@ -1178,7 +1178,7 @@ contains
     end function in_range
   end subroutine comm_masks
 
-  
+
   subroutine comm_edges (get, set)
     implicit none
 
@@ -1212,7 +1212,7 @@ contains
     end do
   end subroutine comm_edges
 
-  
+
   subroutine unpack_comm_struct (dom, src, i, j, pa, e)
     ! Adds to the send list of dom for Domain src the slot (i, j) of patch p (node, or edge e); pa = ROW_CODES*p + row_code of
     ! the halo slot of src that it feeds (create_pack_st)
@@ -1262,7 +1262,7 @@ contains
     end if
   end subroutine unpack_comm_struct
 
-  
+
   subroutine pack_idx (i, j, rot, s, shift, i_recv, j_recv, i_pack, j_pack)
     implicit none
 
@@ -1322,7 +1322,7 @@ contains
     end if
   end subroutine pack_idx
 
-  
+
   subroutine update_comm (dom)
     ! Installs the connections that other Domains announced (comm_patch_conn): record [ngb_pa, c, p_par, s] says that
     ! patch ngb_pa of Domain src_glo lies across side s of child c of patch p_par, at the same level. A record whose
@@ -1467,7 +1467,7 @@ contains
     strip_short  = .false.
   end function feed_absent_strip
 
-  
+
   subroutine comm_patch_conn
     implicit none
 
@@ -1559,7 +1559,7 @@ contains
     end do
   end subroutine comm_patch_conn
 
-  
+
   subroutine set_halo_fed
     ! Marks the node and edge slots that some exchange writes: every entry of every receive list
     implicit none
@@ -1622,7 +1622,7 @@ contains
     halo_edge_fed = halo_fed_e(d)%elts(ide+1)
   end function halo_edge_fed
 
-  
+
   subroutine create_pack_st (dom, unpk_pos, src, i, j, pa, e, id)
     ! Adds slot id to the receive list for Domain src, and to the requests for src the record of the slot that feeds it:
     ! (i, j) of patch pa, component e, with the halo rows of the slot (row_code)
@@ -1645,9 +1645,7 @@ contains
     if (corner_record .and. unpk_pos == AT_EDGE) call append (root_corner_e(corner_d), id)
   end subroutine create_pack_st
 
-  
 
-  
   pure function domain_load (dom) result(load)
     ! Load of a Domain: its active nodes and edges (mask > ADJZONE). Checkpoints save it, and distribute_grid balances the
     ! tasks with it (next-fit) at every restart.

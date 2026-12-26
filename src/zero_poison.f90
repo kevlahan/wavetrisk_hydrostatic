@@ -55,6 +55,7 @@ contains
     end do
   end subroutine poison_zero
 
+
   subroutine poison_zero1 (q)
     type(Float_Field), intent(inout) :: q(:)
     integer :: k
@@ -64,6 +65,7 @@ contains
        call poison_field (q(k), CARRIER)
     end do
   end subroutine poison_zero1
+
 
   subroutine poison_trend (dq)
     ! NaN at the owned nodes and edges where the trend is not computed (nodes of mask < TRSK, edges of mask < ADJZONE)
@@ -77,6 +79,7 @@ contains
        end do
     end do
   end subroutine poison_trend
+
 
   subroutine poison_field (f, below)
     ! NaN at the owned nodes (node field) or edges (edge field) of mask < below
@@ -115,6 +118,7 @@ contains
     f%bdry_uptodate = .false.
   end subroutine poison_field
 
+
   subroutine check_computed (q, tag)
     type(Float_Field), intent(in) :: q(:,:)
     character(len=*),  intent(in) :: tag
@@ -128,6 +132,7 @@ contains
     end do
   end subroutine check_computed
 
+
   subroutine check_computed1 (q, tag)
     type(Float_Field), intent(in) :: q(:)
     character(len=*),  intent(in) :: tag
@@ -138,6 +143,7 @@ contains
        call check_field (q(k), tag, 1, k)
     end do
   end subroutine check_computed1
+
 
   subroutine check_field (f, tag, v, k)
     ! Count the NaN at the owned nodes or edges of mask > ZERO by class; print the first of each class

@@ -120,6 +120,7 @@ SUBROUTINE date2ymd (date,year,month,day)
 
 END SUBROUTINE date2ymd 
 
+
 !===============================================================================
 
 SUBROUTINE date2eday(date,eday)
@@ -149,6 +150,7 @@ SUBROUTINE date2eday(date,eday)
 
 END SUBROUTINE date2eday
 
+
 !===============================================================================
 
 SUBROUTINE  ymd2date(year,month,day,date)
@@ -174,6 +176,7 @@ SUBROUTINE  ymd2date(year,month,day,date)
 
 END SUBROUTINE  ymd2date
 
+
 !===============================================================================
 
 SUBROUTINE  ymd2eday(year,month,day,eday)
@@ -196,6 +199,7 @@ SUBROUTINE  ymd2eday(year,month,day,eday)
    eday = year*365 + dsm(month) + (day-1)
 
 END SUBROUTINE  ymd2eday
+
 
 !===============================================================================
 
@@ -233,6 +237,7 @@ FUNCTION valid_date(date)
 
 END FUNCTION valid_date
 
+
 !===============================================================================
 
 FUNCTION valid_ymd(year,month,day)
@@ -261,6 +266,7 @@ FUNCTION valid_ymd(year,month,day)
    endif
 
 END FUNCTION valid_ymd
+
 
 !===============================================================================
 

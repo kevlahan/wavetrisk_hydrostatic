@@ -92,7 +92,7 @@ contains
 
   end subroutine std_atm_pres
 
-  
+
   subroutine std_surf_pres (z_s, pstd)
     ! Finds surface pressure (i.e. pressure at a single height z_s)
 
@@ -123,6 +123,7 @@ contains
     end if
 
   end subroutine std_surf_pres
+
 
   !=========================================================================================
 
@@ -162,7 +163,7 @@ contains
 
   end subroutine std_atm_height
 
-  
+
   subroutine std_atm_temp(height, temp)
 
     ! arguments

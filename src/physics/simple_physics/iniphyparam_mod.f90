@@ -46,6 +46,7 @@ contains
     call read_param ('period_sort', 1.0, period_sort, 'period sorties en jour')
   end subroutine read_params
 
+
   subroutine iniphyparam (pTimestep, pUnjours, pRad, pg, pR, pCpp)
     use comgeomfi,  only : nsoilmx
     use soil_mod,   only : init_soil
@@ -91,6 +92,7 @@ contains
 
     if (callsoil) call init_soil (nsoilmx)
   end subroutine iniphyparam
+
 
   subroutine check_mismatch (name, a, b)
     character(*), intent(in) :: name

@@ -38,6 +38,7 @@ contains
     if (pSolLon >  2.0*pi) pSolLon = pSolLon - 2.0*pi
   end subroutine SolarLon
 
+
   subroutine iniorbit
     !=======================================================================
     !
@@ -82,6 +83,7 @@ contains
 
     timeperi = 2.0 * atan (sqrt ((1.0 + e_elips) / (1.0 - e_elips)) * tan (zx0/2.0))
   end subroutine iniorbit
+
 
   pure subroutine Orbite (pSolLon, pDist_sol, pDecli)
     !==============================================================================

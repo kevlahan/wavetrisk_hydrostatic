@@ -285,7 +285,7 @@ contains
     end if
     wavelet(S_VELO,:)%bdry_uptodate = .false.
   end subroutine forward_wavelet_transform
-  
+
 
   subroutine forward_scalar_transform_0 (scaling, wavelet, jmin_in, jmax_in)
     ! Forward scalar wavelet transform
@@ -340,7 +340,7 @@ contains
        wavelet%bdry_uptodate = .false.
     end do
   end subroutine forward_scalar_transform_0
-  
+
 
   subroutine forward_scalar_transform_1 (scaling, wavelet, jmin_in, jmax_in)
     ! Forward scalar wavelet transform
@@ -399,7 +399,6 @@ contains
        wavelet%bdry_uptodate = .false.
     end do
   end subroutine forward_scalar_transform_1
-  
 
 
   ! !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
@@ -928,8 +927,8 @@ contains
          write (6,'(a,i0)') "inverse_wavelet_transform: unfed halo slots with an unfed odd parent = ", n_unfed
     unfed_reported = .true.
   end subroutine inverse_wavelet_transform
-  
-  
+
+
   subroutine inverse_scalar_transform_0 (wavelet, scaling, jmin_in, jmax_in)
     ! Inverse scalar wavelet transform
     implicit none
@@ -981,7 +980,7 @@ contains
     end do
     call keep_halo_below (scaling, jmin, jmax, FORWARD_SCALAR, TREND_ROWS, current)
   end subroutine inverse_scalar_transform_0
-  
+
 
   subroutine inverse_scalar_transform_1 (wavelet, scaling, jmin_in, jmax_in)
     ! Inverse scalar wavelet transform
@@ -1038,8 +1037,8 @@ contains
     end do
     call keep_halo_below (scaling, jmin, jmax, FORWARD_SCALAR, TREND_ROWS, current)
   end subroutine inverse_scalar_transform_1
-  
-  
+
+
   subroutine inverse_velo_transform_0 (wavelet, scaling, jmin_in, jmax_in)
     ! Inverse velocity wavelet transform
     implicit none
@@ -1096,8 +1095,8 @@ contains
     end do
     call keep_halo_below (scaling, jmin, jmax, FORWARD_VELO, TREND_ROWS, current)
   end subroutine inverse_velo_transform_0
-  
-  
+
+
   subroutine inverse_velo_transform_1 (wavelet, scaling, jmin_in, jmax_in)
     ! Inverse velocity wavelet transform
     implicit none
@@ -1159,7 +1158,7 @@ contains
     end do
     call keep_halo_below (scaling, jmin, jmax, FORWARD_VELO, TREND_ROWS, current)
   end subroutine inverse_velo_transform_1
-  
+
 
   subroutine Restrict_scalar ( &
        dom, i_par, j_par, i_chd, j_chd, zlev, &
@@ -1255,7 +1254,7 @@ contains
     end function restrict_s
 
   end subroutine Restrict_scalar
-  
+
 
   subroutine Prolong_scalar (dom, i_par, j_par, i_chd, j_chd, zlev, offs_par, dims_par, offs_chd, dims_chd)
     ! Prolong scalars to fine points existing at coarse scale by undoing lifting (BLOCKS OF FIELDS)
@@ -1328,7 +1327,7 @@ contains
        end if
     end if
   end subroutine Prolong_scalar
-  
+
 
   subroutine extra_row_visits (dom, l, velocity)
     ! inverse_wavelet_transform: Prolong_scalar (velocity false) or Reconstruct_outer_velo (velocity true), on the block of
@@ -1712,7 +1711,7 @@ contains
        end associate
     end do
   end subroutine Reconstruct_scalar
-  
+
 
   subroutine Compute_scalar_wavelets (dom, i_par, j_par, i_chd, j_chd, zlev, offs_par, dims_par, offs_chd, dims_chd)
     ! Compute wavelet coefficients for scalars
@@ -1747,7 +1746,7 @@ contains
          wc_s(idN_chd+1) = scalar(idN_chd+1) - Interp_node (node_weights (dom, idN_chd), &
               scalar(id_chd+1), scalar(id2N_chd+1), scalar(id2W_chd+1), scalar(id2NE_chd+1))
   end subroutine Compute_scalar_wavelets
-  
+
 
   subroutine Compute_velo_wavelets (dom, i_par, j_par, i_chd, j_chd, zlev, offs_par, dims_par, offs_chd, dims_chd)
     ! Compute velocity wavelet coefficients (except at pentagons)
@@ -1795,7 +1794,7 @@ contains
     if (dom%mask_e%elts(EDGE*idN_chd+DG+1)  >= ADJZONE) wc_u(EDGE*idN_chd+DG+1)  = velo(EDGE*idN_chd+DG+1)  - u_inner(5)
     if (dom%mask_e%elts(EDGE*idNE_chd+UP+1) >= ADJZONE) wc_u(EDGE*idNE_chd+UP+1) = velo(EDGE*idNE_chd+UP+1) - u_inner(6)
   end subroutine Compute_velo_wavelets
-  
+
 
   subroutine root_scalar_wavelets (dom)
     ! Scalar wavelets at a computational root level (ROOT_LEVEL == MIN_LEVEL): as Compute_scalar_wavelets at the
@@ -2274,7 +2273,7 @@ contains
             wc_u(EDGE*idE_chd+RT+1) - u(2)
     end if
   end subroutine Compute_velo_wavelets_penta
-  
+
 
   subroutine scalar_restriction (q, itype, fine, coarse)
     ! Restrict scalar data from level fine to level coarse.
@@ -2335,7 +2334,7 @@ contains
        q%bdry_uptodate = .false.
     end do
   end subroutine scalar_restriction
-  
+
 
   subroutine Restrict_ss (dom, i_par, j_par, i_chd, j_chd, zlev, offs_par, dims_par, offs_chd, dims_chd)
     ! Sub sampling restriction, as for Bernoulli and Exner functions
@@ -2352,8 +2351,8 @@ contains
 
     scalar(id_par+1) = scalar(id_chd+1)
   end subroutine Restrict_ss
-  
-  
+
+
   subroutine Restrict_fwr (dom, i_par, j_par, i_chd, j_chd, zlev, offs_par, dims_par, offs_chd, dims_chd)
     ! Full weighting (mass conserving) restriction as alternative to sub-sampling for topography
     
@@ -2400,7 +2399,7 @@ contains
          scalar(id2SW+1) * dom%overl_areas%elts(id2SW+1)%a(3) + &
          scalar(idSE+1)  * dom%overl_areas%elts(idSE+1)%a(4) ) * dom%areas%elts(id_par+1)%hex_inv
   end subroutine Restrict_fwr
-  
+
 
   subroutine Prolong_full_weighting (dom, i_par, j_par, i_chd, j_chd, zlev, offs_par, dims_par, offs_chd, dims_chd)
     ! Prolong scalars to fine points existing at coarse scale by undoing lifting
@@ -2447,7 +2446,7 @@ contains
          scalar(idSE+1)  * dom%overl_areas%elts(idSE+1)%a(4))) * dom%areas%elts(id_chd+1)%hex_inv
   end subroutine Prolong_full_weighting
 
-  
+
   function velo_interp_penta_corr (dom, offs, dims, offs_chd, dims_chd) result(val)
     
     implicit none
@@ -2477,7 +2476,7 @@ contains
          -  velo(ed_idx(i+end_pt(1,1,RT+1), j+end_pt(2,1,RT+1), hex_sides(:,hex_s_offs(RT+1)+2+1), offs, dims)+1))) ]
   end function velo_interp_penta_corr
 
-  
+
   subroutine Reconstruct_outer_velo (dom, i_par, j_par, i_chd, j_chd, zlev, offs_par, dims_par, offs_chd, dims_chd)
     ! Reconstruct velocity at 6 outer fine edges by interpolating and adding wavelet coefficients (BLOCKS OF FIELDS)
     implicit none
@@ -2506,7 +2505,7 @@ contains
     end do
   end subroutine Reconstruct_outer_velo
 
-  
+
   subroutine Reconstruct_inner_velo (dom, i_par, j_par, i_chd, j_chd, zlev, offs_par, dims_par, offs_chd, dims_chd)
     ! Reconstruct velocity at 6 inner fine edges by interpolating and adding wavelet coefficients (BLOCKS OF FIELDS)
     implicit none
@@ -2531,7 +2530,7 @@ contains
     end do
   end subroutine Reconstruct_inner_velo
 
-  
+
   pure function inner_velo_stencil (dom, i_par, j_par, offs_par, dims_par, i_chd, j_chd, offs_chd, dims_chd) result (st)
     ! Edges, lengths and areas that interpolate the velocity to the 6 inner fine edges of a parent cell: UP and DG of node
     ! idE and RT of node idNE (parent triangle LORT), RT and DG of node idN and UP of node idNE (parent triangle UPLT)
@@ -2607,7 +2606,7 @@ contains
     end do
   end function Interp_inner_velo
 
-  
+
   pure function outer_velo_stencil (dom, i_par, j_par, ide, e, offs, dims) result (st)
     ! Parent edges and weights that interpolate the velocity at the outer fine edge EDGE*ide + e
     implicit none
@@ -2654,7 +2653,7 @@ contains
          + st%wgt(9) * (u(st%edge(12)) - u(st%edge(13)))
   end function Interp_outer_velo
 
-  
+
   subroutine zero_penta_corners (dom, p, c, offs, dims, zlev)
     ! Sets to zero the corner edges of pentagon patch p that Interp_outer_velo reads and no exchange feeds
     ! (HALO RULES, rule 6: an unfed slot is set before it is read). A fed edge is never touched.
@@ -2776,7 +2775,7 @@ contains
     velo(EDGE*idE_chd+RT+1) = velo(EDGE*idE_chd+RT+1) + u(2)
   end subroutine Reconstruct_velo_penta
 
-  
+
   subroutine Restrict_velo (dom, i_par, j_par, i_chd, j_chd, zlev, offs_par, dims_par, offs_chd, dims_chd)
     ! Circulation conserving velocity  restriction (note that fine edges are exact bisections of coarse edges)
     implicit none
@@ -2800,7 +2799,7 @@ contains
     if (dom%mask_e%elts(EDGE*id_chd+UP+1) > 0) velo(EDGE*id_par+UP+1) = 0.5 * (velo(EDGE*id_chd+UP+1)   + velo(EDGE*idN_chd+UP+1))
   end subroutine Restrict_velo
 
-  
+
   subroutine basic_F_restr_wgt (dom, i_par, j_par, e, offs_par, dims_par, i0, j0, offs, dims, typ, do_k1, do_k0)
     ! Flux-restriction weights of parent edge e: block k=1 (written at id_enc(1:2)) if do_k1, block k=0 (id_enc(3:4)) if do_k0
     implicit none
@@ -2966,6 +2965,7 @@ contains
       val = b
     end function interp_F_wgts
 
+
     function coords_to_row_perp (coords, x, y) result(val)
       
       implicit none
@@ -2981,6 +2981,7 @@ contains
       
       val = coords_to_rowd (midpt, dirvec, x, y) * dist (coords(1), coords(2))
     end function coords_to_row_perp
+
 
     function coords_to_row (ije0, x, y) result(val)
 
@@ -3009,7 +3010,7 @@ contains
       val = coords_to_rowd (midpt, vector(endpt1, endpt2), x, y)*pedlen
     end function coords_to_row
   end subroutine basic_F_restr_wgt
-  
+
 
   subroutine init_wavelets
     implicit none
@@ -3056,7 +3057,7 @@ contains
        end if
     end do
   end subroutine init_wavelets
-  
+
 
   subroutine get_overl_areas (dom, i_par, j_par, i_chd, j_chd, offs_par, dims_par, offs_chd, dims_chd, e, area, typ)
     implicit none
@@ -3129,7 +3130,7 @@ contains
     end do
     return
   end subroutine get_overl_areas
-  
+
 
   subroutine normalize2 (q, u, v)
     implicit none
@@ -3142,7 +3143,7 @@ contains
     u = q(1)/nrm
     v = q(2)/nrm
   end subroutine normalize2
-  
+
 
   pure function node_weights (dom, id) result (wgt)
     ! Weights of Interp_node at node id (from 0)
@@ -3164,7 +3165,7 @@ contains
     Interp_node = (wgt(1) * x1 + wgt(2) * x2 + wgt(3) * x3 + wgt(4) * x4) * wgt(5)
   end function Interp_node
 
-  
+
   subroutine local_coord (midpt, endpt1, endpt2, x, y)
     ! Local coordinate (x,y) on a tangent plane
     implicit none
@@ -3178,7 +3179,7 @@ contains
     y0 = cross (x, midpt)
     y = normalize_Coord (y0)
   end subroutine local_coord
-  
+
 
   subroutine set_RF_wgts (dom, p_chd, i_par, j_par, i_chd, j_chd, zlev, offs_par, dims_par, offs_chd, dims_chd)
     implicit none
@@ -3219,7 +3220,7 @@ contains
     call basic_F_restr_wgt (dom, i_par-1, j_par, RT, offs_par, dims_par, i_chd-2, j_chd, offs_chd, dims_chd, typ_nb, &
          .true., .false.)
   end subroutine set_RF_wgts
-  
+
 
   subroutine set_WT_wgts (dom, p_chd, i_par, j_par, i_chd, j_chd, zlev, offs_par, dims_par, offs_chd, dims_chd)
     ! Sets local weights used in outer velocity interpolation when refining the grid
@@ -3240,7 +3241,7 @@ contains
     dom%I_u_wgt%elts(id_chd+1)  = outer_velo_weights (dom, p_chd, i_par, j_par, DG, offs_par, dims_par)
     dom%I_u_wgt%elts(idN_chd+1) = outer_velo_weights (dom, p_chd, i_par, j_par, UP, offs_par, dims_par)
   end subroutine set_WT_wgts
-  
+
 
   function outer_velo_weights (dom, p, i0, j0, e0, offs, dims) result(val)
     
@@ -3330,6 +3331,7 @@ contains
       val = coords_to_rowd (mid_pt(endpt1, endpt2), vector(endpt1, endpt2), x, y)
     end function coords_to_row
 
+
     function get_coord (i, j, e) result(val)
       integer, intent(in) :: i, j, e
       type(Coord)         :: val
@@ -3377,7 +3379,7 @@ contains
     end function get_coord
     
   end function outer_velo_weights
-  
+
 
   subroutine check_m (dom, i_par, j_par, i_chd, j_chd, offs_par, dims_par,  offs_chd, dims_chd)
     ! Check that scalar is indeed conserved by restriction
@@ -3421,7 +3423,7 @@ contains
          dom%overl_areas%elts(id2SW+1)%a(3) + &
          dom%overl_areas%elts(idSE+1)%a(4))*dom%areas%elts(id_par+1)%hex_inv
   end subroutine check_m
-  
+
 
   function coord2local (c, x, y) result(val)
 
@@ -3432,7 +3434,7 @@ contains
     
     val = [inner(c, x), inner(c, y)]
   end function coord2local
-  
+
 
   function coords_to_rowd (midpt, dirvec, x, y) result(val)
 
@@ -3451,7 +3453,7 @@ contains
     
     val = [u, u*xy(1), u*xy(2), v, v*xy(1), v*xy(2)]
   end function coords_to_rowd
-  
+
 
   subroutine LU (n, A, b, info)
     ! Solve linear system using LU decomposition with partial pivoting

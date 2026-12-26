@@ -59,12 +59,14 @@ CONTAINS
     LOG_INFO('read_param')
   END SUBROUTINE read_paramr
 
+
   SUBROUTINE default_read_paramr(name, defval, val, comment)
     CHARACTER(*), INTENT(IN) :: name, comment
     REAL, INTENT(IN)         :: defval
     REAL, INTENT(OUT)        :: val
     val = defval
   END SUBROUTINE default_read_paramr
+
 
   SUBROUTINE read_parami(name, defval, val, comment)
     CHARACTER(*), INTENT(IN) :: name, comment
@@ -82,6 +84,7 @@ CONTAINS
     LOG_INFO('read_param')
   END SUBROUTINE read_parami
 
+
   SUBROUTINE read_paramb(name, defval, val, comment)
     CHARACTER(*), INTENT(IN) :: name, comment
     LOGICAL, INTENT(IN)      :: defval
@@ -97,6 +100,7 @@ CONTAINS
     WRITELOG(*,*) name, ' = ', val
     LOG_INFO('read_param')
   END SUBROUTINE read_paramb
+
 
   SUBROUTINE default_read_paramb(name, defval, val, comment)
     CHARACTER(*), INTENT(IN) :: name, comment

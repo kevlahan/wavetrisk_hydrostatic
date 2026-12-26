@@ -196,7 +196,7 @@ contains
     allocate (self%data(n_domain(rank+1)))
   end subroutine init_Int_Field
 
-  
+
   subroutine init_Logical_Field (self, pos)
     implicit none
     type(Logical_Field), intent(out) :: self
@@ -207,7 +207,8 @@ contains
 
     allocate (self%data(n_domain(rank+1)))
   end subroutine init_Logical_Field
-  
+
+
   subroutine init_Domain (self)
     implicit none
     type(Domain), intent(out) :: self
@@ -256,7 +257,7 @@ contains
     self%pole_owner  = -1
   end subroutine init_Domain
 
-  
+
   subroutine add_partner (dom, glo)
     ! Adds Domain glo (global id + 1) to dom%partners, unless it is there: the Domains, in increasing order, that dom has
     ! exchange entries with. Every routine that puts a first entry in recv_pa, send_conn, pack or unpk (:,glo) of a
@@ -299,7 +300,7 @@ contains
     end if
   end function first_step_node
 
-  
+
   integer function add_patch_Domain (self, level)
     ! Add new patch to the domain
     implicit none
@@ -318,7 +319,7 @@ contains
     add_patch_Domain = p
   end function add_patch_Domain
 
-  
+
   integer function add_bdry_patch_Domain (self, side)
     ! Add boundary patch to the domain
     implicit none
@@ -337,7 +338,7 @@ contains
     add_bdry_patch_Domain = p
   end function add_bdry_patch_Domain
 
-  
+
   subroutine extend_Domain (self, num)
     implicit none
     type(Domain), intent(inout) :: self
@@ -407,7 +408,7 @@ contains
     end do
   end subroutine extend_Domain
 
-  
+
   subroutine set_neigh_Domain (self, s, id, rot)
     implicit none
     type(Domain), intent(inout) :: self
@@ -417,7 +418,7 @@ contains
     self%neigh_rot(s) = rot
   end subroutine set_neigh_Domain
 
-  
+
 !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
 !!! Index and neighbour routines !!!
 !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
@@ -514,7 +515,7 @@ contains
     end if
   end function idx_bdry
 
-  
+
   pure function idx__fast(i, j, offs) result(id)
     implicit none
 
@@ -524,7 +525,7 @@ contains
     id = PATCH_SIZE*j + i + offs
   end function idx__fast
 
-  
+
   pure function id_edge (id) result(edges)
     ! Returns indices of the three edges associated with node id
     implicit none
@@ -535,7 +536,7 @@ contains
     edges = EDGE*id + [ RT, DG, UP ] + 1
   end function id_edge
 
-  
+
   pure function idx_hex (i, j, offs, dims) result(hex_idx)
     implicit none
 
@@ -555,7 +556,7 @@ contains
          ]
   end function idx_hex
 
-  
+
   pure function idx_hex_LORT (i, j, offs, dims) result(hex_idx)
     ! Return the indices of the six child hexagons overlapping
     ! the LORT parent triangle.
@@ -578,7 +579,7 @@ contains
          ]
   end function idx_hex_LORT
 
-  
+
   pure function idx_hex_LORT2 (i, j, offs, dims) result(hex_idx)
     ! Return the indices of the three hexagons overlapping the LORT triangle.
     implicit none
@@ -596,7 +597,7 @@ contains
          ]
   end function idx_hex_LORT2
 
-  
+
   pure function idx_hex_UPLT (i, j, offs, dims) result(hex_idx)
     ! Return the indices of the six child hexagons overlapping
     ! the UPLT parent triangle.
@@ -618,7 +619,7 @@ contains
          ]
   end function idx_hex_UPLT
 
-  
+
   pure function idx_hex_UPLT2 (i, j, offs, dims) result(hex_idx)
     ! Return the indices of the three hexagons overlapping the UPLT triangle.
     implicit none
@@ -636,7 +637,7 @@ contains
          ]
   end function idx_hex_UPLT2
 
-  
+
   pure function tri_idx (i, j, tri, offs, dims) result(id)
     implicit none
 
@@ -650,7 +651,7 @@ contains
     id = TRIAG*idx(i + tri(1), j + tri(2), offs, dims) + tri(3)
   end function tri_idx
 
-  
+
   pure function nidx (i, j, s, offs, dims) result(id)
     implicit none
 
@@ -663,7 +664,7 @@ contains
     id = offs(s+1) + j*dims(1,s+1) + i
   end function nidx
 
-  
+
   pure function idx2 (i, j, noffs, offs, dims) result(id)
     ! Return the index of node (i+noffs(1), j+noffs(2)).
     implicit none
@@ -678,7 +679,7 @@ contains
     id = idx(i + noffs(1), j + noffs(2), offs, dims)
   end function idx2
 
-  
+
   pure function ed_idx (i, j, ed, offs, dims) result(id)
     ! Return the edge index.
     implicit none
@@ -693,7 +694,7 @@ contains
     id = EDGE*idx(i + ed(1), j + ed(2), offs, dims) + ed(3)
   end function ed_idx
 
-  
+
   pure logical function is_penta (dom, p, s) result(penta)
     implicit none
 
@@ -714,7 +715,7 @@ contains
     end if
   end function is_penta
 
-  
+
   pure function find_neigh_patch_Domain (self, p_par, c, s_chd) result(neigh)
     ! Find the neighbour of the c-th child of parent patch p_par
     ! across child side s_chd.
@@ -771,7 +772,7 @@ contains
     end if
   end function find_neigh_patch_Domain
 
-  
+
   pure function find_neigh_bdry_patch_Domain (self, p_par, c, s) result(neigh)
     implicit none
 
@@ -821,7 +822,7 @@ contains
     end if
   end function find_neigh_bdry_patch_Domain
 
-  
+
   pure subroutine find_neigh_patch2_Domain (self, p_par0, c0, s0, p_par, c)
     ! For the patch given by the c0-th child of p_par0, find the
     ! neighbour across side s0. Return it as the c-th child of p_par.
@@ -869,7 +870,7 @@ contains
 
   end subroutine find_neigh_patch2_Domain
 
-  
+
   pure function par_side(c, s) result(side)
     implicit none
 
@@ -885,7 +886,7 @@ contains
     end if
   end function par_side
 
-  
+
   pure subroutine get_offs_Domain5 (self, p, offs, dims, inner_patch)
     implicit none
 
@@ -929,7 +930,7 @@ contains
     end if
   end subroutine get_offs_Domain5
 
-  
+
   subroutine store_offs_Domain (self)
     ! Stores the index offsets of every patch, which get_offs_Domain then copies. They depend on the patches, the boundary
     ! patches and the neighbours of the patches: every routine that adds a patch or a boundary patch, or changes a

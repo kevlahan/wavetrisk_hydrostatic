@@ -44,7 +44,7 @@ contains
     end if
   end function density_eos
 
-  
+
   function temperature_eos (density, salinity, z) result(val)
     ! Inverse equation of state: returns temperature from density, salinity Sal and depth z
 !!!! does not include (nonlinear) cabbeling effects: use only for visualization !!!!
@@ -59,6 +59,7 @@ contains
 
     val = T_ref + (- rho_a + b_0 * (1.0_dp - mu_2 * z) * S_a) / (a_0 * (1.0_dp + mu_1 * z))       
   end function temperature_eos
+
 
   function dk_buoyancy_eos (salinity, temperature, dk_salinity, dk_temperature, z) result(val)
     ! Vertical difference of buoyancy given salinity and temperature and vertical differences in salinity and temperature:

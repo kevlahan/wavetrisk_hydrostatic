@@ -1056,6 +1056,9 @@ In ocean test cases solid lateral boundaries are modelled using Brinkman volume 
 <a id="markdown-header-7-model-details"></a>
 ## 7. Model details
 The numerical approximations are similar to those used in mimetic hydrostatic climate model DYNAMICO [doi.org/10.5194/gmd-8-3131-2015](http:/doi.org/10.5194/gmd-8-3131-2015). The computational grid is based on a hierarchy of bisections of the icosahedron and dual grids of hexagons.
+
+In the source files, two blank lines separate subroutines and functions (except in the external library `src/ppr`).
+
 <a id="markdown-header-71-prognostic-variables"></a>
 ### 7.1 Prognostic variables
 The variables are stored in a `Type(Float_Array)` variable `sol` (see below), with components `S_MASS, S_TEMP and S_VELO`.  The code solves the hydrostatic Boussinesq equations in compressible (i.e. atmosphere) or incompressible (i.e. ocean) form.

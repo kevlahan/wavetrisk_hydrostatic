@@ -98,6 +98,7 @@ contains
     pFluxGrd = pFluxGrd + pCapCal * (pTsoil(:,1) * z1 - lambda * zc(:,1) - pTsrf) / pTimestep  ! f_s (A.31)
   end subroutine soil_forward
 
+
   pure subroutine soil_backward (ngrid, nsoil, zc, zd, pTsrf, pTsoil)
     ! Soil column temperatures using cgrd and dgrd  coefficient computed during the forward sweep
 
@@ -118,6 +119,7 @@ contains
        pTsoil(:,il) = zc(:,il-1) + zd(:,il-1) * pTsoil(:,il-1)                  ! (A.15)
     end do
   end subroutine soil_backward
+
 
   subroutine init_soil (nsoil)
     !   Ground levels
@@ -142,6 +144,7 @@ contains
        dz2(il) = fz (rk1) - fz (rk2)          ! numerator of c_k + 0.5 (A.11)
     end do
   end subroutine init_soil
+
 
   real(8) function fz (rk)
     real :: rk

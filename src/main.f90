@@ -217,6 +217,7 @@ contains
 #endif
   end subroutine initialize
 
+
   subroutine count_active
     ! Apply initial conditions and count  number of active node and edge wavelets
     implicit none
@@ -257,6 +258,7 @@ contains
     end if
   end subroutine count_active
 
+
   subroutine record_init_state (init_state)
     implicit none
     type(Initial_State), allocatable, intent(out) :: init_state(:)
@@ -279,6 +281,7 @@ contains
        end do
     end do
   end subroutine record_init_state
+
 
   subroutine set_time_integrator
     ! Sets time integration scheme and associated stability factor as specified in test case
@@ -338,6 +341,7 @@ contains
     end if
   end subroutine set_time_integrator
 
+
   subroutine write_checkpoint 
     implicit none
 
@@ -353,6 +357,7 @@ contains
     call restart
 
   end subroutine write_checkpoint
+
 
   subroutine restart (from_memory)
     ! Fresh restart from checkpoint data (all structures reset). With from_memory, from the records the regrid keeps in
@@ -431,6 +436,7 @@ contains
        end if
     end if
   end subroutine restart
+
 
   subroutine time_step 
     implicit none
@@ -542,6 +548,7 @@ contains
     regrid_due = regrid_stored < 0 .or. n_all > regrid_ratio * regrid_stored .or. busiest > regrid_ratio * regrid_busiest
   end function regrid_due
 
+
   subroutine regrid
     ! Rebuild the grid in memory: dump_adapt_mpi keeps the records, restart reloads them (load_adapt_mpi takes them from
     ! the ranks that held them) on the Domain layout balanced by stored bytes. Records the counts regrid_due compares with
@@ -571,6 +578,7 @@ contains
     regrid_busiest = real (sync_max_int (n_loc), dp) / real (max (1, n_active(AT_NODE)), dp) ! counted by the restart
     if (rank == 0) write (6,'(a,i9,a,i12,a,i12)') 'Regrid at step ', step, ': stored nodes ', n_before, ' -> ', regrid_stored
   end subroutine regrid
+
 
   subroutine adapt_grid
     ! Adapt the grid on the current wavelets, then rebuild the finer levels on it
@@ -632,6 +640,7 @@ contains
     if (associated (split_step_case)) call split_step_case (h)
   end subroutine split_steps
 
+
   subroutine remap_step
     ! Vertical remapping when due (remap = .true.): minimum relative mass below min_mass_remap, or every iremap_max steps.
     ! A split step: the remap moves the nodes where the dynamics computes trends (mask >= TRSK, remap.f90); the increments
@@ -656,6 +665,7 @@ contains
     end if
   end subroutine remap_step
 
+
   logical function remap_due ()
     ! Whether the vertical remap is due: remap = .true. and the minimum relative mass is below min_mass_remap, or
     ! iremap_max steps since the last. After the dynamics (remap_step) the mass is read at the active nodes (mask >=
@@ -664,6 +674,7 @@ contains
     min_mass  = cpt_min_mass ()
     remap_due = remap .and. (min_mass < min_mass_remap .or. iremap == iremap_max)
   end function remap_due
+
 
   subroutine init_basic
     
@@ -685,6 +696,7 @@ contains
     istep     = 0
     time_mult = 1.0_dp
   end subroutine init_basic
+
 
   subroutine init_structures
     ! Initialize dynamical arrays and structures
@@ -783,6 +795,7 @@ contains
     end do
   end subroutine root_masks_adjzone
 
+
   subroutine cal_total_mass (initialize_total_mass)
     ! Compute total mass over all vertical layers
     implicit none
@@ -814,6 +827,7 @@ contains
        end select
     end if
   end subroutine cal_total_mass
+
 
   real(dp) function cpt_dt ()
     ! Calculates time step, minimum relative mass and active nodes and edges
@@ -858,6 +872,7 @@ contains
     n_active = sum_int (n_active_loc)
     level_end = sync_max_int (level_end)
   end function cpt_dt
+
 
   subroutine cal_min_dt (dom, i, j, zlev, offs, dims)
     ! Calculates time step and number of active nodes and edges
@@ -955,6 +970,7 @@ contains
            r_dif / theta_max_rotu ()**Laplace_rotu / nu_scale (S_ROTU,1) ]
     end function dt_max_diffusive
 
+
     real(dp) function theta_max_sclr ()
       ! Maximum amplification factor for scalar diffusion
       ! (conservative Gershgorin bounds to include irregular pentagons:
@@ -966,6 +982,7 @@ contains
 
       theta_max_sclr = 2.0_dp * sigma
     end function theta_max_sclr
+
 
     real(dp) function theta_max_divu ()
       ! Maximum amplification factor for divergence diffusion
@@ -991,6 +1008,7 @@ contains
 
       theta_max_divu = maxval (theta)
     end function theta_max_divu
+
 
     real(dp) function theta_max_rotu ()
       ! Maximum amplification factor for curl-curl diffusion
@@ -1018,6 +1036,7 @@ contains
     end function theta_max_rotu
   end subroutine cal_min_dt
 
+
   real(dp) function cpt_min_mass ()
     ! Calculates minimum relative mass over the active nodes (mask >= ADJZONE, as cpt_dt counts them), and checks them
     ! for a collapsed layer
@@ -1030,6 +1049,7 @@ contains
 
     if (log_min_mass .and. rank == 0) write (6,'(a,es11.4)') "Minimum relative mass = ", cpt_min_mass
   end function cpt_min_mass
+
 
   subroutine cal_min_mass (dom, i, j, zlev, offs, dims)
     ! Minimum mass compared to initial mass in a vertical column
@@ -1085,6 +1105,7 @@ contains
        min_mass_loc = min (min_mass_loc, mass_ratio)
     end if
   end subroutine cal_min_mass
+
 
   subroutine deallocate_structures
     ! Deallocate all dynamic arrays and structures for clean restart

@@ -60,7 +60,7 @@ contains
        call abort_run
     end if
   end subroutine init_arch_mod
-  
+
 
   subroutine distribute_grid (cp_idx)
     ! Uses simple next-fit algorithm to allocate each domain to a processor.
@@ -267,6 +267,7 @@ contains
     deallocate(wgt_d)
 
   end subroutine distribute_grid
+
 
   subroutine domain_order (order)
     ! Order in which distribute_grid walks the domains (order(k) is the k-th domain, numbered from 1).

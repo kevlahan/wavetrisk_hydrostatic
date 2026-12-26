@@ -126,6 +126,7 @@ contains
     end do
   end subroutine Vdif
 
+
   subroutine velo_integration (ngrid, nlay, dZ, z1, zb, zd, vel)
     ! Vertical integration of velocity component vel
     implicit none
@@ -145,6 +146,7 @@ contains
        vel(:,il) = zc(:,il) + zd(:,il) * vel(:,il-1)
     end do
   end subroutine velo_integration
+
 
   subroutine Vdif_Cd (ngrid, pZ0, pG, pZ, pUmag, pTheta, pTs, pCd_v, pCd_theta)
     ! Simplied formulation  from  J-F Louis (1979) (Boundary Layer Meteorology 17, 187-202)
@@ -194,6 +196,7 @@ contains
        pCd_theta(ig) = a**2 * pUmag(ig) * F_theta / R
     end do
   end subroutine Vdif_Cd
+
 
   subroutine Vdif_K (ngrid, nlay, pG, pZlay, pZint, pZ0, pdU2, pTheta, pKv, pKtheta)
     ! Turbulent diffusion coefficients for velocity (pKU) and potential temperature (pKtheta) using mixing length model

@@ -78,6 +78,7 @@ contains
     tau_mag                  => tau_mag_case
   end subroutine assign_functions
 
+
   subroutine read_test_case_parameters
     implicit none
     integer, parameter :: fid = 500
@@ -129,6 +130,7 @@ contains
     resume   = resume_init
   end subroutine read_test_case_parameters
 
+
   subroutine read_solver_tol (fid)
     ! Optional line "solver_tol <value>" after the last standard line of the input file: sets both tolerances of the
     ! free-surface solver (fine_tol, coarse_tol). Without it they keep their defaults (shared_mod)
@@ -156,6 +158,7 @@ contains
        coarse_tol = val
     end do
   end subroutine read_solver_tol
+
 
   subroutine print_test_case_parameters
     use init_mod
@@ -283,6 +286,7 @@ contains
     end if
   end subroutine print_test_case_parameters
 
+
   subroutine print_density
     implicit none
     integer                       :: k
@@ -342,6 +346,7 @@ contains
          &*************************************************************'
   end subroutine print_density
 
+
   subroutine print_log
     ! Prints out and saves logged data to a file
     use main_mod, only : dt_taken ! the step just taken (after a checkpoint, dt is the next step's size)
@@ -367,6 +372,7 @@ contains
     end if
   end subroutine print_log
 
+
   subroutine read_etopo_data
     ! Read in etopo bathymetry data
     implicit none
@@ -385,6 +391,7 @@ contains
     end do
     close (1086)
   end subroutine read_etopo_data
+
 
   subroutine analytic_topo_data
     implicit none
@@ -414,6 +421,7 @@ contains
 
     call smoothing_rbf (dx_avg(max_level), npts, nsmth, analytic_data)
   end subroutine analytic_topo_data
+
 
   subroutine init_sol (dom, i, j, zlev, offs, dims)
     ! Initialize mean values for an entire vertical column
@@ -467,6 +475,7 @@ contains
     end if
   end subroutine init_sol
 
+
   subroutine init_mean (dom, i, j, zlev, offs, dims)
     ! Initialize mean values for an entire vertical column
     
@@ -516,6 +525,7 @@ contains
     end if
   end subroutine init_mean
 
+
   function surf_geopot_case (d, id) result(val)
     ! Surface geopotential: postive if greater than mean seafloor
     implicit none
@@ -524,6 +534,7 @@ contains
 
     val = grav_accel * 0.0_dp
   end function surf_geopot_case
+
 
   subroutine init_tke (dom, i, j, zlev, offs, dims)
     ! Initialize TKE
@@ -544,6 +555,7 @@ contains
        tke(k)%data(d)%elts(id) = e_min
     end do
   end subroutine init_tke
+
 
   function buoyancy_init (x_i, z) result(val)
     ! Buoyancy profile
@@ -571,7 +583,7 @@ contains
     end select
   end function buoyancy_init
 
-  
+
   function density (z) result(val)
     implicit none
     real(dp), intent(in) :: z
@@ -595,7 +607,7 @@ contains
     end select
   end function density
 
-  
+
   subroutine initialize_thresholds_case
     ! Set default thresholds based on dimensional scalings of norms
     implicit none
@@ -622,6 +634,7 @@ contains
     end if
   end subroutine initialize_thresholds_case
 
+
   subroutine set_thresholds_case
     ! Set thresholds dynamically
     use lnorms_mod
@@ -635,6 +648,7 @@ contains
        call floor_theta_thresholds
     end if
   end subroutine set_thresholds_case
+
 
   subroutine floor_theta_thresholds
     ! A layer without stratification has a Theta norm of round-off size: below the pycnocline the initial buoyancy is
@@ -662,6 +676,7 @@ contains
     end do
   end subroutine floor_theta_thresholds
 
+
   subroutine initialize_dt_viscosity_case
     ! Evaluate viscosity time steps (for finest grid) 
     implicit none
@@ -683,6 +698,7 @@ contains
        c_baroclinic = 0.0_dp
     end if
   end subroutine initialize_dt_viscosity_case
+
 
   real(dp) function layer_mode_speed (m)
     ! Speed of gravity mode m (1 external, 2 first baroclinic, ...) of the initial layers at the reference column (as
@@ -754,7 +770,7 @@ contains
     layer_mode_speed = sqrt (max (maxval (ev), 0.0_dp))
   end function layer_mode_speed
 
-  
+
   subroutine set_bathymetry (dom, i, j, zlev, offs, dims)
     ! Set depth
     
@@ -777,6 +793,7 @@ contains
        call analytic_topography (dom, i, j, z_null, offs, dims, "bathymetry")
     end if
   end subroutine set_bathymetry
+
 
   subroutine set_penal (dom, i, j, zlev, offs, dims)
     ! Set penalization mask
@@ -806,6 +823,7 @@ contains
        end if
     end do
   end subroutine set_penal
+
 
   subroutine analytic_topography (dom, i, j, zlev, offs, dims, itype)
     ! Only sets penal_node
@@ -847,6 +865,7 @@ contains
     end select
   end subroutine analytic_topography
 
+
   function penal (p) result(val)
     ! Smooth mask over dx_min grid points
     implicit none
@@ -873,6 +892,7 @@ contains
       val = prof (theta, theta_max) - prof (theta, theta_min)
     end function profile1d
 
+
     function prof (theta, theta0) result(val)
       implicit none
       real(dp), intent(in) :: theta, theta0
@@ -896,7 +916,7 @@ contains
     end if
   end function drake_land
 
-  
+
   subroutine etopo_topography (dom, i, j, zlev, offs, dims, itype)
     ! Returns penalization mask for land penal and bathymetry coordinate topo using etopo data 
     ! uses radial basis function for smoothing (if specified)
@@ -933,6 +953,7 @@ contains
     end select
   end subroutine etopo_topography
 
+
   function etopo_value (p, itype) result(val)
     ! etopo bathymetry or land mask at the data point nearest to p
     implicit none
@@ -945,6 +966,7 @@ contains
     call cart2sph (p, lon, lat)
     val = topo_value (nint (lon/DEG * BATHY_PER_DEG), nint (lat/DEG * BATHY_PER_DEG), itype)
   end function etopo_value
+
 
   function topo_value (s, t, itype) result(val)
     implicit none
@@ -969,7 +991,8 @@ contains
        val  = 0.0_dp
     end select
   end function topo_value
-  
+
+
   function proj_lon_lat (i, j) result(val)
     integer, intent(in) :: i, j
     type(Coord) :: val
@@ -981,6 +1004,7 @@ contains
 
     val = sph2cart (lon, lat)
   end function proj_lon_lat
+
 
   subroutine apply_initial_conditions_case
     implicit none
@@ -1012,6 +1036,7 @@ contains
        call update_bdry (tke, NONE)
     end if
   end subroutine apply_initial_conditions_case
+
 
   subroutine update_case
     ! Update sol_mean and topography on new grid
@@ -1046,17 +1071,20 @@ contains
     call update_bdry (sol_mean,   NONE)
   end subroutine update_case
 
+
   subroutine update_diagnostics
     ! Update diagnostics
     implicit none
 
   end subroutine update_diagnostics
 
+
   subroutine init_diagnostics
     ! Initialize diagnostics
     implicit none 
 
   end subroutine init_diagnostics
+
 
   subroutine initialize_a_b_vert_case
     ! Initialize hybrid sigma-coordinate vertical grid
@@ -1094,7 +1122,7 @@ contains
     a_vert_mass = a_vert(1:zlevels) - a_vert(0:zlevels-1)
     b_vert_mass = b_vert(1:zlevels) - b_vert(0:zlevels-1)
   end subroutine initialize_a_b_vert_case
-  
+
 
   subroutine dump_case (fid)
     implicit none
@@ -1104,7 +1132,7 @@ contains
     write (fid) threshold
   end subroutine dump_case
 
-  
+
   subroutine load_case (fid)
     implicit none
     integer, intent(in) :: fid
@@ -1113,7 +1141,7 @@ contains
     read (fid) threshold
   end subroutine load_case
 
-  
+
   subroutine relax_step (h)
     ! The relaxation to the mean stratification as a split step (time_integr_mod's Euler_split_step), with the step's size h:
     ! main_mod's split_step_case, taken by time_step's split steps after the vertical diffusion
@@ -1163,7 +1191,7 @@ contains
     dq%bdry_uptodate = .false.
   end subroutine trend_relax
 
-  
+
   subroutine trend_scalars (dom, i, j, zlev, offs, dims)
     ! Relax buoyancy to mean
     implicit none
@@ -1180,7 +1208,7 @@ contains
     dtemp(id_i) = - k_T * (temp(id_i) - mass(id_i) * mean_t(id_i)/mean_m(id_i))
   end subroutine trend_scalars
 
-  
+
   subroutine trend_velo (dom, i, j, zlev, offs, dims)
     implicit none
     
@@ -1195,6 +1223,7 @@ contains
 
     dvelo(id_edge(id)) = 0.0_dp
   end subroutine trend_velo
+
 
   function z_coords_case (eta_surf, z_s) result(val)
     ! Hybrid sigma-z vertical coordinates to minimize inclination of layers to geopotential
@@ -1302,6 +1331,7 @@ contains
     end if
   end function physics_scalar_flux_case
 
+
   function physics_velo_source_case (dom, i, j, zlev, offs, dims) result(source)
     ! Additional physics for the source term of the velocity trend
     
@@ -1384,6 +1414,7 @@ contains
      val= - phi_edge (d, id, zlev) * bottom_friction * u_bot / h_bot
     end function bottom_drag
 
+
     function wind_drag () result(val)
       implicit none
       real(dp) :: val(EDGE)
@@ -1397,6 +1428,7 @@ contains
      val = phi_edge (d, id, zlevels) * tau_wind / (ref_density * h_top) ! flux phi_edge tau/rho0 over the top layer
     end function wind_drag
 
+
     function grad_divu () result(val)
       implicit none
       real(dp) :: val(EDGE)
@@ -1405,6 +1437,7 @@ contains
       val(DG+1) = (divu(id+1)  - divu(idNE+1)) / dom%len%elts(EDGE*id+DG+1)
       val(UP+1) = (divu(idN+1) - divu(id+1))   / dom%len%elts(EDGE*id+UP+1)
     end function grad_divu
+
 
     function curl_rotu () result(val)
       implicit none
@@ -1421,7 +1454,7 @@ contains
     end function curl_rotu
     
   end function physics_velo_source_case
-  
+
 
   function bottom_buoy_flux_case (dom, i, j, z_null, offs, dims) result(val)
     ! Bottom boundary condition for vertical diffusion of buoyancy (e.g. heat source)
@@ -1436,7 +1469,7 @@ contains
     val = 0.0_dp
   end function bottom_buoy_flux_case
 
-  
+
   function top_buoy_flux_case (dom, i, j, z_null, offs, dims) result(val)
     ! Top boundary condition for vertical diffusion of buoyancy (e.g. heat source)
     implicit none
@@ -1450,7 +1483,7 @@ contains
     val = 0.0_dp
   end function top_buoy_flux_case
 
-  
+
   function wind_flux_case (dom, i, j, zlev, offs, dims) result(val)
     ! Wind stress velocity source term evaluated at edges (top boundary condition for vertical diffusion of velocity):
     ! the kinematic flux phi_edge tau/rho0, applied over the top layer as the surface flux condition (as NEMO, MOM6, ROMS).
@@ -1482,7 +1515,7 @@ contains
     if (zlev == zlevels) val = phi_edge (d, id, zlevels) * tau_wind / ref_density
   end function wind_flux_case
 
-  
+
   subroutine wind_stress (lon, lat, tau_zonal, tau_merid)
     ! Idealized zonally and temporally averaged zonal and meridional wind stresses
     ! (based on Figure 4 from Ferreira et al J Climate 24, 992-1012 (2011) and Figure 4 from Gille J Atmos Ocean Tech 22, 1353-1372 respectively)
@@ -1505,6 +1538,7 @@ contains
        tau_merid = 0.0_dp
     end if
   end subroutine wind_stress
+
 
   function tau_mag_case (p) result(val)
     ! Magnitude of wind stress at node p

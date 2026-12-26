@@ -53,6 +53,7 @@ CONTAINS
     CALL C_F_PROCPOINTER(flush_plugin_c, flush_plugin)
   END SUBROUTINE set_plugins
 
+
   SUBROUTINE missing_plugin(name, mod)
     CHARACTER(*), INTENT(IN) :: name, mod
     WRITE(logging_buf(1),*) 'WARNING : plugin ', name, ' not provided by the driver program'
@@ -60,6 +61,7 @@ CONTAINS
     logging_lineno=2
     CALL flush_log(log_level_warn, 'missing_plugin')
   END SUBROUTINE missing_plugin
+
 
   !-------------------------------------------------------------------------------------------------
 
@@ -76,6 +78,7 @@ CONTAINS
     logging_lineno=0
   END SUBROUTINE flush_log
 
+
   SUBROUTINE default_flush_plugin(lev, taglen, tag, buflen, bufsize, buf) BIND(C)
     USE, INTRINSIC :: iso_c_binding, ONLY : c_char, c_null_char, c_int
     INTEGER(c_int), INTENT(IN), VALUE :: lev, taglen, buflen, bufsize
@@ -90,6 +93,7 @@ CONTAINS
     END DO
   END SUBROUTINE default_flush_plugin
 
+
   !-------------------------------------------------------------------------------------------------
 
   SUBROUTINE log_gridpoint(index)
@@ -102,6 +106,7 @@ CONTAINS
     END IF
     CALL log_gridpoint_plugin(index, linesize, logging_buf(logging_lineno))
   END SUBROUTINE log_gridpoint
+
 
   SUBROUTINE default_log_gridpoint(index, line_len, line) BIND(C)
     USE, INTRINSIC :: iso_c_binding, ONLY : c_char, c_null_char, c_int

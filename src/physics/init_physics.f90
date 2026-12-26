@@ -105,6 +105,7 @@ contains
     physics_initialized = .true.
   end subroutine init_physics
 
+
   subroutine write_physics_params (file_params)
     !-----------------------------------------------------------------------------------
     !
@@ -164,6 +165,7 @@ contains
     close (file_unit)
   end subroutine write_physics_params
 
+
   subroutine init_soil_grid
     !-----------------------------------------------------------------------------------
     !
@@ -196,6 +198,7 @@ contains
     end if
   end subroutine init_soil_grid
 
+
   subroutine physics_checkpoint_restart
     !-----------------------------------------------------------------------------------
     !
@@ -216,6 +219,8 @@ contains
     zDay_last = time / DAY
     physics_firstcall_flag = .false.
   end subroutine physics_checkpoint_restart
+
+
 !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
 
 !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!! Plugins !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
@@ -243,6 +248,7 @@ contains
     if (trim (param_name) /= trim (name)) val = defval
   end subroutine read_paramr
 
+
   subroutine read_parami (name, defval, val, comment)
     !------------------- ----------------------------------------------------------------
     !
@@ -266,6 +272,7 @@ contains
     if (trim (param_name) /= trim (name)) val = defval
   end subroutine read_parami
 
+
   subroutine read_paramb (name, defval, val, comment)
     !-----------------------------------------------------------------------------------
     !
@@ -288,6 +295,7 @@ contains
 
     if (trim (param_name) /= trim (name)) val = defval
   end subroutine read_paramb
+
 
   subroutine flush_log_phys (lev, taglen, tag, buflen, bufsize, buf) BIND(C)
     !-----------------------------------------------------------------------------------
@@ -317,5 +325,7 @@ contains
        end do
     end if
   end subroutine flush_log_phys
+
+
 !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
 end module init_physics_mod

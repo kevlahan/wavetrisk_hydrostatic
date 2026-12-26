@@ -105,8 +105,6 @@ contains
   end subroutine read_optim_grid
 
 
-
-  
   subroutine smooth_Xu
     
     implicit none
@@ -149,7 +147,7 @@ contains
     call apply_onescale (rotate_grid, ROOT_LEVEL, z_null,  0, 0)
   end subroutine smooth_Xu
 
-  
+
   subroutine read_grid_file (filename)
     ! Reads the coarse grid file. Every rank reads at once: the file is only read, so no turn-taking is needed
 
@@ -168,7 +166,7 @@ contains
     close (fid)
   end subroutine read_grid_file
 
-  
+
   recursive subroutine coord_from_file (d_glo, l, first, offs, dims, ij0)
     ! Sets a square of 2**l x 2**l nodes of a Domain of this rank: the nodes first+1 .. first+4**l of the file
     
@@ -196,7 +194,7 @@ contains
     end do
   end subroutine coord_from_file
 
-  
+
   subroutine update_geom_check_grid
     
     implicit none
@@ -220,7 +218,7 @@ contains
     call comm_nodes3_mpi (get_coord, set_coord)   
   end subroutine update_geom_check_grid
 
-  
+
   subroutine Xu_smooth_cpt (dom, i, j, zlev, offs, dims)
     ! Algorithm 1 of Xu (2006)
     
@@ -269,7 +267,7 @@ contains
     new_node(id,d) = project_on_sphere (s)
   end subroutine Xu_smooth_cpt
 
-  
+
   subroutine Xu_smooth_assign (dom, i, j, zlev, offs, dims)
     ! Update node position
     
@@ -290,7 +288,7 @@ contains
     dom%node%elts(id) = new_node(id,d)
   end subroutine Xu_smooth_assign
 
-  
+
   subroutine rotate_grid (dom, i, j, zlev, offs, dims)
     ! Rotate entire grid
     
@@ -308,7 +306,7 @@ contains
     call zrotate (dom%node%elts(id), dom%node%elts(id), theta_grid) 
   end subroutine rotate_grid
 
-  
+
   subroutine check_d (dom, i, j, zlev, offs, dims)
     
     implicit none
@@ -333,7 +331,8 @@ contains
     linf_err_loc = max (linf_err_loc, maxval (error))
     l2_err_loc = l2_err_loc + sum (error**2)
   end subroutine check_d
-  
+
+
   function dom_id_from_HR_id (d_HR) result(val)
     ! d_HR: lozenge id as used by Heikes & Randall (starts from 1)
     ! results: domain id (starts from 0)
@@ -345,6 +344,7 @@ contains
 
     val = modulo (d_HR, 2) * 5 + modulo (d_HR/2 - 1, 5)
   end function dom_id_from_HR_id
+
 
   function sub_dom_id_from_HR_sub_id (sub_id) result(val)
     ! sub_id: lozenge sub id as used by Heikes & Randall (starts from 1)
@@ -375,6 +375,7 @@ contains
     val = j * N_SUB_DOM_PER_DIM + i
   end function sub_dom_id_from_HR_sub_id
 
+
   function get_fid () result(val)
     
     implicit none
@@ -384,6 +385,7 @@ contains
     val  = next_fid
     next_fid = next_fid + 1
   end function get_fid
+
 
   subroutine grid_error
     ! Computes error
@@ -399,6 +401,7 @@ contains
     l2_err   = sqrt (sum_real (l2_err_loc)) / (dx_coarse * 3 * number_hex (level_end-1))
     linf_err = sync_max_real (linf_err_loc) / dx_coarse
   end subroutine grid_error
+
 
   subroutine zrotate (c_in, c_out, angle)
     

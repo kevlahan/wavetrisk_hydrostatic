@@ -991,6 +991,7 @@ contains
       outv(12) = hex2tri2 (real(rho_dz/ ref_density,                    kind=sp), hex_area, tri_area, t) ! dz
     end subroutine compute_data
 
+
     subroutine compute_data_surf
 
       implicit none
@@ -1019,6 +1020,7 @@ contains
       outv(3) = hex2tri2 (real(penal_node(1)%data(d)%elts(neigh_id),kind=sp),   hex_area, tri_area, t)  ! layer 1's mask
       outv(5) = hex2tri2 (real(temperature,kind=sp),                            hex_area, tri_area, t)  ! surface temperature 
     end subroutine compute_data_surf
+
 
     function vort_tri (t) result(val)
       ! Triangle vorticity equivalent to hexagon vorticity
@@ -1138,6 +1140,7 @@ contains
       outv(12) = real (rho_dz / ref_density,               kind=sp) ! dz
     end subroutine compute_data
 
+
     subroutine compute_data_surf
       ! Surface layer 0 (Simple physics): the surface temperature, as the triangle grid's layer 0; the layer fields of
       ! the atmosphere (vel_vert, press, ...) have no layer 0
@@ -1180,6 +1183,7 @@ contains
          dom%areas%elts(id+1)%part(6) * dom%vort%elts(TRIAG*idS +UPLT+1) &
          ) * dom%areas%elts(id+1)%hex_inv, kind=sp)
   end function vorticity
+
 
   function eta_node (d, id_i) result(eta)
     ! Free surface height eta [m] above the mean sea level at nodes id_i of Domain d (incompressible). With mode_split it is
@@ -1334,6 +1338,7 @@ contains
       end do
     end function layer_pressures
 
+
     real(dp) function flux (id_e)
       implicit none
       integer(4), intent(in) :: id_e
@@ -1434,6 +1439,7 @@ contains
 
       nullify (velo)
     end function u_grad_z
+
 
     function dz_u (i1, j1, i2, j2, id_e) result(val)
 

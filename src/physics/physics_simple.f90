@@ -73,6 +73,7 @@ contains
     physics_firstcall_flag = .false.   
   end subroutine physics_simple_step
 
+
   subroutine physics_call (dom, p_null, i, j, zlev, offs, dims, is_pole)
     !-----------------------------------------------------------------------------------
     !
@@ -202,6 +203,7 @@ contains
       end do
     end subroutine pack_physics_vars
   end subroutine physics_call
+
 
   real(dp) function shear2 (dom, i, j, k, offs, dims)
     ! |u_k - u_(k-1)|^2 at the node: twice the kinetic energy (diagnostics_mod's kinetic_energy, TRiSK form) of the

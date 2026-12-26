@@ -87,7 +87,7 @@ contains
     val = interp (z(zlev-1), z(zlev))
   end function z_i
 
-  
+
   function zl_i (dom, i, j, zlev, offs, dims, q, pos) result(val)
     ! Height of the interface below (pos=-1) or above (pos=1) layer zlev at nodes: the topography plus the layer
     ! thicknesses (as dz_i) below it
@@ -132,7 +132,7 @@ contains
     end do
   end function zl_i
 
-  
+
   function zl_e (dom, i, j, zlev, offs, dims, q, pos) result(val)
     ! Position of interface below (pos=-1) or above (pos=1) vertical level zlev at edges
     implicit none
@@ -154,7 +154,7 @@ contains
     val = 0.5 * (z(0) + z(1:EDGE))
   end function zl_e
 
-  
+
   function dz_i (dom, i, j, zlev, offs, dims, q) result(val)
     ! Thickness of layer zlev at nodes, from the state q
     ! q(:,:) is re-based to 1: where the actual argument starts at zmin < 1 (sol with soil levels) pass sol(:,1:)
@@ -186,7 +186,7 @@ contains
     end if
   end function dz_i
 
-  
+
   function dz_e (dom, i, j, zlev, offs, dims, q) result(val)
     ! Thickness of layer zlev at edges
     
@@ -209,7 +209,7 @@ contains
     val = 0.5 * (dz(0) + dz(1:EDGE))
   end function dz_e
 
-  
+
   function dz_SW_e (dom, i, j, zlev, offs, dims, q) result(val)
     ! Thickness of layer zlev at edges (SW edges)
     implicit none
@@ -239,7 +239,7 @@ contains
     val = 0.5 * (dz(0) + dz(1:EDGE))
   end function dz_SW_e
 
-  
+
   function dz_l (dom, i, j, zlev, offs, dims, q) result(val)
     ! Thickness of layer associated with interface between layers zlev and zlev+1: z_(zlev+1) - z(zlev)
     implicit none
@@ -259,7 +259,7 @@ contains
     val = 0.5 * (dz + dz_above)
   end function dz_l
 
-  
+
   function porous_density (d, id_i, zlev) result(val)
     ! Porous density at nodes for incompressible case
     implicit none
@@ -269,7 +269,7 @@ contains
     val = ref_density * phi_node (d, id_i, zlev)
   end function porous_density
 
-  
+
   function porous_density_edge (d, id, zlev) result(val)
     ! Porous density at edges
     implicit none
@@ -279,7 +279,7 @@ contains
     val = ref_density * phi_edge (d, id, zlev)
   end function porous_density_edge
 
-  
+
   function phi_node (d, id_i, zlev) result(val)
     ! Returns porosity at node given by (d, id_i, zlev)
     implicit none
@@ -289,7 +289,7 @@ contains
     val = 1.0_dp + (porosity - 1.0_dp) * penal_node(zlev)%data(d)%elts(id_i)
   end function phi_node
 
-  
+
   function phi_edge (d, id, zlev) result(val)
     ! Returns porosity at edges associated to node given by (d, id_i, zlev)
     implicit none
@@ -304,7 +304,7 @@ contains
     end do
   end function phi_edge
 
-  
+
   function pressure_i (dom, i, j, zlev, offs, dims, q) result(val)
     ! Pressure at layer zlev computed by integrated down
 
@@ -340,7 +340,7 @@ contains
    val = interp (p(zlev-1), p(zlev)) ! pressure at layer zlev
   end function pressure_i
 
-  
+
   function dA_i (dom, i, j, zlev, offs, dims) result(val)
     ! For checking areas
 
@@ -355,7 +355,7 @@ contains
     val = 1.0_dp
   end function dA_i
 
-  
+
   function interp (e1, e2) result(val)
     ! Centred average interpolation of quantities e1 and e2
     implicit none
@@ -365,7 +365,7 @@ contains
     val = 0.5 * (e1 + e2)
   end function interp
 
-  
+
   function interp_e (e1, e2) result(val)
     ! Centred average interpolation of edge quantities e1 and e2
     implicit none
@@ -375,7 +375,7 @@ contains
     val = 0.5 * (e1 + e2)
   end function interp_e
 
-  
+
   subroutine interp_latlon_UVW (dom, i, j, zlev, offs, dims, uvw)
     ! Interpolate from zonal, meridional velocity components at nodes to U, V, W velocity components at edges
     ! (assumes that dom%u_zonal and dom%v_merid have been set over all grid points)
@@ -418,7 +418,7 @@ contains
     end function vel
   end subroutine interp_latlon_UVW
 
-  
+
   function latlon2uvw (dom, i, j, zlev, offs, dims) result(val)
     ! Interpolate from zonal, meridional velocity components at nodes to U, V, W velocity components at edges
     ! (assumes that dom%u_zonal and dom%v_merid have been set over all grid points)
@@ -463,7 +463,7 @@ contains
     end function vel
   end function latlon2uvw
 
-  
+
   subroutine interp_UVW_latlon (dom, i, j, zlev, offs, dims)
     ! Interpolate velocity from U, V, W velocity components at edges to zonal, meridional velocity components at nodes
     ! Perot reconstruction based on Gauss theorem:
@@ -529,7 +529,7 @@ contains
     velo2(id+1) = inner (vel, e_merid)
   end subroutine interp_UVW_latlon
 
-  
+
   function uvw2zonal_merid (dom, i, j, zlev, offs, dims) result(val)
     ! Interpolate velocity from U, V, W velocity components at edges to zonal, meridional velocity components at nodes
     ! uses sol(S_VELO,zlev)
@@ -597,7 +597,7 @@ contains
     val(2) = inner (vel, e_merid)
   end function uvw2zonal_merid
 
-  
+
   subroutine vort_triag_to_hex (dom, i, j, zlev, offs, dims)
     ! Approximate vorticity at hexagon points
     implicit none
@@ -625,7 +625,7 @@ contains
          ) * dom%areas%elts(id+1)%hex_inv
   end subroutine vort_triag_to_hex
 
-  
+
   function hex2tri (hex_fun, dom, i, j, t, offs, dims, zlev) result(val)
     ! Value at triangle t (LORT or UPLT) of node (i,j) of the function hex_fun given at hexagons: the average of
     ! hex_fun at the triangle's three nodes, weighted by the parts of their hexagons that lie in the triangle
@@ -665,7 +665,7 @@ contains
     val = val / dom%triarea%elts(TRIAG*id+t+1)
   end function hex2tri
 
-  
+
   function hex2tri2 (sclr, hex_area, tri_area, t) result(val)
     ! Interpolates sclr given at hexagons to triangles
     
@@ -684,7 +684,7 @@ contains
     end if
   end function hex2tri2
 
-  
+
   subroutine zero_float_0 (q)
     ! Initializes a float field to zero (its values, elts(1:length): the storage beyond them is spare and never read)
     implicit none
@@ -697,7 +697,7 @@ contains
     end do
   end subroutine zero_float_0
 
-  
+
   subroutine zero_float_1 (q)
     ! Initializes a float vector to zero
     implicit none
@@ -712,7 +712,7 @@ contains
     end do
   end subroutine zero_float_1
 
-  
+
   subroutine zero_float_2 (q)
     ! Initializes a float array to zero
     implicit none
@@ -729,7 +729,7 @@ contains
     end do
   end subroutine zero_float_2
 
-  
+
   subroutine zero_float_field (q, itype, lmin_in, lmax_in)
     ! Set float field to zero for scales:
     ! (lmin,lmax) if both lmin and lmax are present
@@ -785,7 +785,7 @@ contains
     call update_bdry1 (q, lmin, lmax, 909, rows=Halo_Rows (2, 2))
   end subroutine zero_float_field
 
-  
+
   subroutine cal_zero_node (dom, i, j, zlev, offs, dims)
     implicit none
 
@@ -801,7 +801,7 @@ contains
     val1(id) = 0.0_dp
   end subroutine cal_zero_node
 
-  
+
   subroutine cal_zero_edge (dom, i, j, zlev, offs, dims)
     implicit none
 
@@ -817,7 +817,7 @@ contains
     val1(id_edge(id)) = 0.0_dp
   end subroutine cal_zero_edge
 
-  
+
   subroutine equals_float_field (q1, q2, itype, lmin_in, lmax_in)
     ! Set elements of float field q1 = q2 for scales (as zero_float_field):
     ! (lmin,lmax) if both lmin and lmax are present
@@ -876,7 +876,7 @@ contains
     call update_bdry1 (q1, lmin, lmax, 910, rows=Halo_Rows (1, 1))
   end subroutine equals_float_field
 
-  
+
   subroutine cal_equals_node (dom, i, j, zlev, offs, dims)
     implicit none
 
@@ -892,7 +892,7 @@ contains
     val1(id) = val2(id)
   end subroutine cal_equals_node
 
-  
+
   subroutine cal_equals_edge (dom, i, j, zlev, offs, dims)
     implicit none
 
@@ -908,7 +908,7 @@ contains
     val1(id_edge(id)) = val2(id_edge(id))
   end subroutine cal_equals_edge
 
-  
+
   function nu_scale (type, zlev, dx_loc) result(val)
     ! Viscosity for diffusion on hexagonal C-grids
     ! include dom, id for scale-aware viscosity
@@ -961,7 +961,7 @@ contains
     end do
   end subroutine set_nu_trend
 
-  
+
   subroutine smoothing_rbf (dx, npts, nsmth, data)
     ! Smooths data(lon,lat) nsmth times: each value becomes the average of the (2 npts + 1)^2 values around it, weighted
     ! by radial_basis_fun (dx, npts, r) with r the great-circle distance to each of them.
@@ -1028,7 +1028,7 @@ contains
     deallocate (data_old)
   end subroutine smoothing_rbf
 
-  
+
   subroutine wrapij (i, j, nx, ny, i0, j0)
     ! Indices (i0,j0), 1 <= i0 <= nx and 1 <= j0 <= ny, of the point (i,j) of a global longitude-latitude grid of nx by ny
     ! cells with data at the cell centres: latitude -90 + (j-1/2) 180/ny degrees, longitude periodic in i with period nx.
@@ -1053,7 +1053,7 @@ contains
     j0 = j
   end subroutine wrapij
 
-  
+
   function radial_basis_fun (dx, npts, r) result(val)
     ! Radial basis function for smoothing topography: the Gaussian exp (-(r / (npts dx))^2) of the distance r
     implicit none
@@ -1068,7 +1068,7 @@ contains
     val = exp__flush (-(alph*r)**2)
   end function radial_basis_fun
 
-  
+
   subroutine cal_rx0_max (l, rx0_max)
     ! Maximum topographic stiffness ratio rx0 < 0.2
     ! (also called the Beckman-Haidvogel number)
@@ -1091,7 +1091,7 @@ contains
     rx0_max = sync_max_real (rx0_max_loc)
   end subroutine cal_rx0_max
 
-  
+
   subroutine cal_rx1_max (l, rx1_max)
     ! Hydrostatic maximum instability number rx1 < 1 (also called Haney number)
     ! (Haney 1991, Shchepetkin and McWilliams 2003)
@@ -1118,7 +1118,7 @@ contains
 
     rx1_max = sync_max_real (rx1_max_loc)
   end subroutine cal_rx1_max
-  
+
 
   subroutine cal_rx0_loc_P (dom, i, j, zlev, offs, dims)
     ! rx0 = |h0 - h1| / (h0 + h1) on the three edges (RT, DG, UP) from an active node, with h the surface pressure
@@ -1226,6 +1226,7 @@ contains
       val = a_vert(k) + b_vert(k) * dom%surf_press%elts(id+1)
     end function p
 
+
     function rx1 () result(val)
       implicit none
       real(dp) :: val
@@ -1235,7 +1236,7 @@ contains
     
   end subroutine cal_rx1_loc_P
 
-  
+
   subroutine cal_rx0_loc_Z (dom, i, j, zlev, offs, dims)
     ! rx0 = |h0 - h1| / |h0 + h1| on the three edges (RT, DG, UP) from an active node, with h the height of the bottom
     ! (topography: negative below sea level, so the depths are -h)
@@ -1288,7 +1289,7 @@ contains
     
   end subroutine cal_rx0_loc_Z
 
-  
+
   subroutine cal_rx1_loc_Z (dom, i, j, zlev, offs, dims)
     ! rx1 of layer zlev on the three edges (RT, DG, UP) from an active node, in z coordinates:
     ! rx1 = |(z4 - z2) + (z3 - z1)| / |(z4 - z3) + (z2 - z1)|, with z1, z2 the heights of the lower and upper interfaces
@@ -1353,7 +1354,7 @@ contains
     val = sum (hex_pedlen (dom, i, j, offs, dims))
   end function hex_perim
 
-  
+
   function tri_perim (dom, i, j, t, offs, dims) result(val)
     ! Perimeter of triangles associated to i, j
     implicit none
@@ -1379,7 +1380,7 @@ contains
     end select
   end function tri_perim
 
-  
+
   function hex_pedlen (dom, i, j, offs, dims) result(val)
     ! The six primary grid edges (hexagon edges) associated to hexagon i, j
     
@@ -1404,7 +1405,7 @@ contains
     val = dom%pedlen%elts(ide)
   end function hex_pedlen
 
-  
+
   function hex_len (dom, i, j, offs, dims) result(val)
     ! The six dual grid edges (distances to neighbour hexagons) associated to hexagon i, j
     
@@ -1430,7 +1431,7 @@ contains
     val = dom%len%elts(ide)
   end function hex_len
 
-  
+
   function hex_dx (dom, i, j, offs, dims) result(val)
     ! Equivalent dx for a hexagon
 

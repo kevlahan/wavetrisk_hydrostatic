@@ -86,7 +86,7 @@ contains
     update                   => update_case
     z_coords                 => z_coords_case
   end subroutine assign_functions
-  
+
 
   function physics_scalar_flux_case (q, dom, id, idE, idNE, idN, v, zlev, type) result(flux)
     ! Scalar diffusion flux
@@ -148,7 +148,7 @@ contains
     end if
   end function physics_scalar_flux_case
 
-  
+
   function physics_velo_source_case (dom, i, j, zlev, offs, dims) result (source)
     ! Additional physics for the source term of the velocity trend
     use domain_mod
@@ -201,6 +201,7 @@ contains
       val(UP+1) = (divu(idN+1) - divu(id  +1)) / dom%len%elts(EDGE*id+UP+1)
     end function grad_divu
 
+
     function curl_rotu () result(val)
       implicit none
       real(dp) :: val(EDGE)
@@ -217,7 +218,7 @@ contains
     
   end function physics_velo_source_case
 
-  
+
   function near_pentagon (p) result(val)
     ! True if the point p of the sphere is less than 1.5 dx_avg(min_level) along a great circle from one of the twelve
     ! pentagons q: the cosine of the angle between them, p . q / radius^2, is above that of the limit (penta_cos, set in
@@ -276,7 +277,7 @@ contains
        sol(S_VELO,k)%data(d)%elts(id_edge(id)) = 0.0_dp
     end do
   end subroutine init_sol
-  
+
 
   subroutine init_mean (dom, i, j, zlev, offs, dims)
     
@@ -316,8 +317,8 @@ contains
        sol_mean(S_VELO,k)%data(d)%elts(id_edge(id)) = 0.0_dp
     end do
   end subroutine init_mean
-  
-  
+
+
   real(dp) function theta_init (p, P_s, lat)
     ! Initial potential temperature at pressure p, surface pressure P_s and latitude lat, for every physics type: the
     ! Held-Suarez equilibrium (cal_theta_eq), or a constant temperature T_0 for topo_test. init_sol, init_mean and the
@@ -333,7 +334,7 @@ contains
        call cal_theta_eq (p, P_s, lat, theta_init, k_T)    ! Held-Suarez equilibrium potential temperature
     end if
   end function theta_init
-  
+
 
    function surf_geopot_case (d, id) result(val)
     ! Set geopotential and topography
@@ -343,7 +344,7 @@ contains
     
     val = grav_accel * topography%data(d)%elts(id)
   end function surf_geopot_case
-  
+
 
   subroutine init_topo (dom, i, j, zlev, offs, dims)
     ! Assigns analytic topography
@@ -383,6 +384,7 @@ contains
       val = height * (profile1d (lat, lat_min, lat_max) * profile1d (lon, lon_min, lon_max))
     end function tanh_profile
 
+
     function profile1d (x, xmin, xmax) result(val)
       implicit none
       real(dp), intent(in) :: x, xmin, xmax
@@ -390,6 +392,7 @@ contains
 
       val = prof (x, xmax) - prof (x, xmin)
     end function profile1d
+
 
     function prof (x, x0) result(val)
       implicit none
@@ -400,7 +403,7 @@ contains
     end function prof
   end subroutine init_topo
 
-  
+
   subroutine initialize_a_b_vert_case
     implicit none
     integer :: k
@@ -506,7 +509,7 @@ contains
     b_vert_mass =  b_vert(0:zlevels-1) - b_vert(1:zlevels)
   end subroutine initialize_a_b_vert_case
 
-  
+
   subroutine read_test_case_parameters
     implicit none
     integer, parameter :: fid = 500
@@ -545,7 +548,7 @@ contains
 
     domains_per_task = int (real(N_GLO_DOMAIN,kind=dp)/n_process)
   end subroutine read_test_case_parameters
-  
+
 
   subroutine print_test_case_parameters
     implicit none
@@ -655,7 +658,7 @@ contains
             &*************************************************************'
     end if
   end subroutine print_test_case_parameters
-  
+
 
   subroutine print_log
     ! Prints out and saves logged data to a file
@@ -695,7 +698,7 @@ contains
             date, time, dt_taken, level_end, sum (n_active), timing
     end if
   end subroutine print_log
-  
+
 
   subroutine initialize_thresholds_case
     ! Set default thresholds based on dimensional scalings of norms
@@ -719,7 +722,7 @@ contains
        threshold_def(S_VELO,k) = tol * u_0
     end do
   end subroutine initialize_thresholds_case
-  
+
 
   subroutine set_thresholds_case
     ! Set thresholds dynamically
@@ -737,7 +740,7 @@ contains
        threshold(S_VELO,1:zlevels) = tol * max (lnorm(S_VELO,1:zlevels), u_floor)
     end if
   end subroutine set_thresholds_case
-  
+
 
   subroutine initialize_dt_viscosity_case
     ! Set time step and non-dimensional viscosities
@@ -757,7 +760,7 @@ contains
     ! Limit of near_pentagon: radius^2 times the cosine of the angle of 1.5 dx_avg(min_level) on the sphere
     penta_cos = radius**2 * cos (1.5_dp * dx_avg(min_level) / radius)
   end subroutine initialize_dt_viscosity_case
-  
+
 
   subroutine apply_initial_conditions_case
     implicit none
@@ -786,7 +789,7 @@ contains
        call update_bdry (sso_param, NONE)
     end if
   end subroutine apply_initial_conditions_case
-  
+
 
   subroutine update_case
     ! Update sol_mean and topography on new grid
@@ -841,7 +844,7 @@ contains
        call update_bdry (sso_param, NONE)
     end if
   end subroutine update_case
-  
+
 
   subroutine initialize_seed
     implicit none
@@ -856,21 +859,21 @@ contains
     seed = values(8)
     call random_seed (put=seed)
   end subroutine initialize_seed
-  
+
 
   subroutine dump_case (fid)
     implicit none
     integer, intent(in) :: fid
 
   end subroutine dump_case
-  
+
 
   subroutine load_case (fid)
     implicit none
     integer, intent(in) :: fid
 
   end subroutine load_case
-  
+
 
   function z_coords_case (eta_surf, z_s) result(val)
     ! Dummy routine

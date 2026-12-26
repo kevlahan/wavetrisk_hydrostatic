@@ -51,6 +51,7 @@ contains
     end if
   end subroutine index_checkpoint
 
+
   subroutine index_export (file)
     ! Records export iwrite, just written to file
     implicit none
@@ -58,6 +59,7 @@ contains
 
     if (rank == 0) call update_index ('export', iwrite, file)
   end subroutine index_export
+
 
   subroutine update_index (type, number, file)
     implicit none
@@ -118,6 +120,7 @@ contains
     call replace_file (trim(run_id)//'.pvd', text//'  </Collection>'//lf//'</VTKFile>'//lf)
   end subroutine update_index
 
+
   logical function is_later (s)
     ! Whether an entry is past the run's present state, by number or by time (to the digits written)
     implicit none
@@ -132,6 +135,7 @@ contains
     is_later = s%number > present_number .or. day_s > time / DAY + 1e-8_dp
   end function is_later
 
+
   function entry_line (s) result(line)
     implicit none
     type(Save_Entry), intent(in) :: s
@@ -142,6 +146,7 @@ contains
     write (num, '(i8)') s%number
     line = s%type//num//' '//adjustr(s%day)//' '//adjustr(s%step)//'  '//trim(s%file)//lf
   end function entry_line
+
 
   subroutine read_index (saves, ok)
     ! The entries of the text file (none if there is no file). ok is false if the file is there but cannot be read: it is
@@ -191,6 +196,7 @@ contains
     ok = is_iostat_end (rc)
     if (.not. ok) write (6,'(3a)') 'WARNING: cannot read ', trim(run_id), '_saves.txt: this save is not in the index'
   end subroutine read_index
+
 
   subroutine replace_file (file, text)
     ! Writes text to a temporary file and renames it to file

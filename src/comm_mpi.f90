@@ -353,6 +353,7 @@ contains
     halo_current = first_stale_level (field, rows, max (level_start-1, ROOT_LEVEL), level_end) > level_end
   end function halo_current
 
+
   elemental integer function first_stale_level (field, rows, l_start, l_end)
     ! The lowest level of l_start .. l_end where a halo slot within rows is not current, or l_end+1: l_start if the field was
     ! written since its last full exchange (bdry_uptodate) or the communication structure changed since then (bdry_epoch),
@@ -370,12 +371,14 @@ contains
     end do
   end function first_stale_level
 
+
   elemental logical function marks_valid (field)
     ! True if bdry_minus and bdry_plus tell the current rows of the field's halos; else no level is current
     type(Float_Field), intent(in) :: field
 
     marks_valid = field%bdry_uptodate .and. field%bdry_epoch == halo_epoch
   end function marks_valid
+
 
   elemental integer function minus_at (rows, l)
     ! The rows -minus_at .. -1 of rows at level l
@@ -386,6 +389,7 @@ contains
     if (l <= level_start) minus_at = max (rows%minus, rows%start_minus)
   end function minus_at
 
+
   elemental integer function plus_at (rows, l)
     ! The rows +1 .. +plus_at of rows at level l
     type(Halo_Rows), intent(in) :: rows
@@ -394,6 +398,7 @@ contains
     plus_at = rows%plus
     if (l <= level_start) plus_at = max (rows%plus, rows%start_plus)
   end function plus_at
+
 
   function state_rows (scalar, velo) result (rows)
     ! The rows of the state variables, for a field array whose first index is the variable: scalar for the scalars, velo for the
@@ -404,6 +409,7 @@ contains
     rows         = scalar
     rows(S_VELO) = velo
   end function state_rows
+
 
   elemental subroutine set_halo_marks (field, rows, l_start, l_end)
     ! The halo rows of the field within rows are current at levels l_start .. l_end
@@ -424,6 +430,7 @@ contains
     end do
   end subroutine set_halo_marks
 
+
   elemental subroutine keep_halo_below (field, jmin, jmax, rows_in, rows_out, current)
     ! For an inverse wavelet transform from level jmin to jmax (HALO RULES 13), whose exchanges sent rows_in of the levels up to
     ! jmin and rows_out of each finer level below jmax: if current, those rows hold their owners' values, and levels jmax and
@@ -439,6 +446,7 @@ contains
     call set_halo_marks (field, rows_out, jmin+1, jmax-1)
   end subroutine keep_halo_below
 
+
   subroutine invalidate_boundary_plans
     type(Boundary_Plan), pointer :: old
 
@@ -452,6 +460,7 @@ contains
     if (allocated(halo_free)) deallocate(halo_free)
     domain_pairs%epoch = -1
   end subroutine invalidate_boundary_plans
+
 
   subroutine ensure_domain_pairs
     ! Makes domain_pairs current (see Pair_Lists)
@@ -486,6 +495,7 @@ contains
       pairs_current = .true.
     end function pairs_current
 
+
     logical function same_pairs (a, b)
       type(Pair_Lists), intent(in) :: a, b
 
@@ -495,6 +505,7 @@ contains
            .and. same_list (a%recv_glo, b%recv_glo) .and. same_list (a%recv_idx, b%recv_idx)
     end function same_pairs
 
+
     logical function same_list (a, b)
       type(Int_Array), intent(in) :: a, b
 
@@ -502,6 +513,7 @@ contains
       if (same_list) same_list = all (a%elts(1:a%length) == b%elts(1:b%length))
     end function same_list
   end subroutine ensure_domain_pairs
+
 
   subroutine build_domain_pairs (pairs, all_pairs)
     ! The Domain pairs with a non-empty list, in the orders Pair_Lists gives. all_pairs (test, WT_PAIRS_CHECK): look at
@@ -561,6 +573,7 @@ contains
     end subroutine set_index
   end subroutine build_domain_pairs
 
+
   subroutine sort_pairs_by_rank (loc, glo, first)
     ! Sorts Domain pairs (local Domain loc, global id + 1 of the other Domain glo) by the rank that owns the other
     ! Domain, keeping their order within a rank. first(r) is the place of the first pair of rank r, 1 <= r <= n_process,
@@ -575,6 +588,7 @@ contains
     call counting_sort (key, loc, glo, first)
   end subroutine sort_pairs_by_rank
 
+
   subroutine sort_pairs_by_domain (loc, glo)
     ! Sorts Domain pairs by the other Domain (glo), keeping their order within a Domain
     type(Int_Array), intent(inout) :: loc, glo
@@ -584,6 +598,7 @@ contains
     key = glo%elts(1:glo%length) ! a copy: the sort changes glo
     call counting_sort (key, loc, glo, first)
   end subroutine sort_pairs_by_domain
+
 
   subroutine counting_sort (key, loc, glo, first)
     ! Stable sort of the pairs (loc, glo) by key, 1 <= key <= size (first) - 1; first(k): place of the first pair of key k
@@ -613,6 +628,7 @@ contains
     end do
   end subroutine counting_sort
 
+
   function get_halo_free_runs (d, pos, ibeg, iend) result (runs)
     ! Runs of Domain d and position pos from ibeg to iend that update_bdry (f, NONE) does not write (HALO RULES 8)
     integer, intent(in) :: d, pos, ibeg, iend
@@ -630,6 +646,7 @@ contains
     if (runs%ibeg == ibeg .and. runs%iend == iend .and. runs%lo == lo .and. runs%hi == hi) return
     call build_halo_free_runs (d, pos, ibeg, iend, lo, hi, runs)
   end function get_halo_free_runs
+
 
   subroutine build_halo_free_runs (d, pos, ibeg, iend, lo, hi, runs)
     integer,              intent(in)    :: d, pos, ibeg, iend, lo, hi
@@ -682,6 +699,7 @@ contains
     runs%ibeg = ibeg; runs%iend = iend; runs%lo = lo; runs%hi = hi
   end subroutine build_halo_free_runs
 
+
   function get_boundary_plan(first_level, last_level, asked) result(plan)
     ! The plan that sends rows asked of levels first_level .. last_level
     integer,         intent(in)  :: first_level, last_level
@@ -714,6 +732,7 @@ contains
     plan%next => boundary_plans
     boundary_plans => plan
   end function get_boundary_plan
+
 
   subroutine compile_boundary_groups(first_level, last_level, rows, outgoing, groups, counts, peers)
     integer, intent(in) :: first_level, last_level
@@ -774,6 +793,7 @@ contains
     peers = pack(all_peers, any(counts > 0, dim=1))
   end subroutine compile_boundary_groups
 
+
   subroutine filter_boundary_slots(raw, codes, levels, kind, first_level, last_level, rows, filtered)
     ! The entries of list raw (row codes: codes) at levels first_level..last_level within rows (HALO RULES 12)
     type(Int_Array), intent(in) :: raw, codes, levels
@@ -794,6 +814,7 @@ contains
     end do
     filtered%elts = kept(:filtered%length)
   end subroutine filter_boundary_slots
+
 
   subroutine compile_local_copies(first_level, last_level, rows, copies)
     ! The same-rank copies of levels first_level..last_level: for each pair (src, dest) of Domains on this rank, in the
@@ -845,6 +866,7 @@ contains
     copies = work(:used)
   end subroutine compile_local_copies
 
+
   logical function in_rows (code, rows, l)
     ! True if a slot of level l and row_code code lies within rows
     integer,         intent(in) :: code, l
@@ -853,6 +875,7 @@ contains
     in_rows = mod (code, 4) <= minus_at (rows, l) .and. code/4 <= plus_at (rows, l)
     if (HALO_POISON_BUILD) in_rows = in_rows .and. within_test_rows (code)
   end function in_rows
+
 
   logical function within_test_rows (code)
     ! Halo poison build with WT_HALO_ROWS='m p': true if a slot of row_code code lies in rows -m .. +p. An exchange then sends
@@ -870,6 +893,7 @@ contains
     end if
     within_test_rows = mod (code, 4) <= minus .and. code/4 <= plus
   end function within_test_rows
+
 
   subroutine compile_unsent (first_level, last_level, rows, groups)
     ! Halo poison build: the fed halo slots at levels first_level..last_level that lie outside rows, for each pair of
@@ -898,6 +922,7 @@ contains
        end do
     end do
   end subroutine compile_unsent
+
 
   subroutine poison_unsent (fields)
     ! Halo poison build: write an invalid value (WT_HALO_POISON: nan, the default, or a number) at the fed halo slots of each
@@ -930,6 +955,7 @@ contains
     end do
   end subroutine poison_unsent
 
+
   subroutine copy_local_cached(fields)
     ! Copies the halo slots of each field's plan between Domains on this rank, field by field, pair by pair in the plan's
     ! order (where two writes meet, the last one stands)
@@ -953,6 +979,7 @@ contains
        end associate
     end do
   end subroutine copy_local_cached
+
 
   subroutine prepare_cached_boundary(fields)
     ! Sets the message lengths and offsets of every rank (zero for a rank that is no peer) and packs the send buffer. The
@@ -1007,6 +1034,7 @@ contains
     if (any(place /= send_offsets(1:n_process) + send_lengths(1:n_process))) error stop 'cached boundary send count mismatch'
   end subroutine prepare_cached_boundary
 
+
   subroutine install_cached_boundary(fields)
     ! Unpacks the receive buffer (laid out as prepare_cached_boundary lays out the send buffer), field by field: within a
     ! field the groups, and the slots of a group, are written in the plan's order, so a slot written twice keeps the last value
@@ -1035,6 +1063,7 @@ contains
     if (any(place /= recv_offsets(1:n_process) + recv_lengths(1:n_process))) error stop 'cached boundary receive count mismatch'
   end subroutine install_cached_boundary
 
+
   subroutine gather_slots(data, idx, buf, m)
     ! buf(i) = data(idx(i)): explicit shapes, so the loop is a plain gather
     integer,  intent(in)  :: m, idx(m)
@@ -1046,6 +1075,7 @@ contains
        buf(i) = data(idx(i))
     end do
   end subroutine gather_slots
+
 
   subroutine scatter_slots(data, idx, buf, m)
     ! data(idx(i)) = buf(i), in order of i
@@ -1059,6 +1089,7 @@ contains
     end do
   end subroutine scatter_slots
 
+
   subroutine scatter_slots_signed(data, idx, neg, buf, m)
     ! data(idx(i)) = -buf(i) where neg(i), else buf(i), in order of i (the sign is flipped exactly, as before)
     integer,  intent(in)    :: m, idx(m)
@@ -1071,6 +1102,7 @@ contains
        data(idx(i)) = merge(-buf(i), buf(i), neg(i))
     end do
   end subroutine scatter_slots_signed
+
 
   subroutine post_boundary_exchange(tag)
     ! Size the receive buffer and post all receives, then all sends, in ascending rank order
@@ -1087,6 +1119,7 @@ contains
     call post_boundary_requests(tag, .true.)
     call post_boundary_requests(tag, .false.)
   end subroutine post_boundary_exchange
+
 
   subroutine post_boundary_requests(tag, incoming)
     integer, intent(in) :: tag
@@ -1111,6 +1144,7 @@ contains
     end do
   end subroutine post_boundary_requests
 
+
   subroutine init_comm_mpi
     implicit none
     
@@ -1126,6 +1160,7 @@ contains
     call init_comm
     call comm_communication_mpi
   end subroutine init_comm_mpi
+
 
   subroutine write_load_conn (id)
     implicit none
@@ -3078,6 +3113,7 @@ contains
     value = val_glo
   end function sum_real_1
 
+
   function sum_int_0 (val) result(value)
     implicit none
     integer, intent(in) :: val
@@ -3088,6 +3124,7 @@ contains
     call MPI_Allreduce (val, val_glo, 1, MPI_IN, MPI_SUM, comm)
     value = val_glo
   end function sum_int_0
+
 
   function sum_int_1 (val) result(value)
     implicit none
@@ -3104,20 +3141,24 @@ contains
     value = val_glo
   end function sum_int_1
 
+
   subroutine start_timing
     implicit none
     times(1) = MPI_Wtime () 
   end subroutine start_timing
+
 
   subroutine stop_timing
     implicit none
     times(2) = MPI_Wtime ()  
   end subroutine stop_timing
 
+
   real(dp) function get_timing ()
     implicit none
     get_timing = times(2) - times(1)
   end function get_timing
+
 
   subroutine sync_array (arr, n)
     implicit none
@@ -3153,6 +3194,7 @@ contains
 
     deallocate (vloc, vmax, mloc, mmax)
   end subroutine sync_array
+
 
   subroutine gatherv_int(n_loc, n_glo, vec_loc, vec_glo)
     implicit none

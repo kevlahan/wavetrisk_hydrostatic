@@ -131,8 +131,8 @@ contains
     call RK_sub_step (q, trend, h, q)
     call WT_after_step (q, wav, level_start-1, inverse)
   end subroutine RK3
-  
-  
+
+
   subroutine RK4 (q, wav, routine, h, inverse)
     ! Low storage four stage second order accurate Runge-Kutta scheme used in Dubos et al (2015) Geosci. Model Dev., 8, 3131–3150, 2015.
     ! Fourth order accurate for linear equations, stable for CFL <= 2*sqrt(2) ~ 2.83.
@@ -164,7 +164,7 @@ contains
     call RK_sub_step (q, trend, h, q)
     call WT_after_step (q, wav, level_start-1, inverse)
   end subroutine RK4
-  
+
 
   subroutine RK33_opt (q, wav, routine, h, inverse)
     ! Optimal third order, three stage strong stability preserving Runge-Kutta method
@@ -193,7 +193,7 @@ contains
     call RK_sub_step2 (q, q2, trend, [ 1.0_dp/3, 2.0_dp/3 ], h * 2.0_dp/3, q)
     call WT_after_step (q, wav, level_start-1, inverse)
   end subroutine RK33_opt
-  
+
 
   subroutine RK34_opt (q, wav, routine, h, inverse)
     ! Optimal third order, four stage strong stability preserving Runge-Kutta method
@@ -226,7 +226,7 @@ contains
     call RK_sub_step (q3, trend, h/2, q)
     call WT_after_step (q, wav, level_start-1, inverse)
   end subroutine RK34_opt
-  
+
 
   subroutine RK45_opt (q, wav, routine, h, inverse)
     ! Optimal fourth order, five stage strong stability preserving Runge-Kutta method stable with optimal maximum CFL coefficient of 2
@@ -278,7 +278,7 @@ contains
     call RK_sub_step4 (q, q2, q3, q4, trend, dq1, [alpha(1,5), alpha(3:5,5)], h * beta(4:5,5), q)
     call WT_after_step (q, wav, level_start-1, inverse)
   end subroutine RK45_opt
-  
+
 
   subroutine RK_sub_step (sols, trends, h, dest)
     
@@ -309,7 +309,7 @@ contains
     end do
     dest%bdry_uptodate = .false.
   end subroutine RK_sub_step
-  
+
 
   subroutine RK_sub_step1 (sols, trends, alpha, h, dest)
     
@@ -341,7 +341,7 @@ contains
     end do
     dest%bdry_uptodate = .false.
   end subroutine RK_sub_step1
-  
+
 
   subroutine RK_sub_step2 (sol1, sol2, trends, alpha, h, dest)
     
@@ -376,7 +376,7 @@ contains
     end do
     dest%bdry_uptodate = .false.
   end subroutine RK_sub_step2
-  
+
 
   subroutine RK_sub_step4 (sol1, sol2, sol3, sol4, trend1, trend2, alpha, h, dest)
     
@@ -415,8 +415,6 @@ contains
     end do
     dest%bdry_uptodate = .false.
   end subroutine RK_sub_step4
-  
-
 
 
   subroutine init_RK_mem
@@ -448,7 +446,7 @@ contains
        end do
     end do
   end subroutine init_RK_mem
-  
+
 
   subroutine manage_q1_mem
     
@@ -465,6 +463,7 @@ contains
        end do
     end do
   end subroutine manage_q1_mem
+
 
   subroutine manage_RK_mem
     implicit none
@@ -485,7 +484,7 @@ contains
        end do
     end do
   end subroutine manage_RK_mem
-  
+
 
   subroutine RK4_split (h, inverse)
     ! Low storage four stage Runge-Kutta scheme used in Dubos et al (2015) Geosci. Model Dev., 8, 3131–3150, 2015.
@@ -518,8 +517,8 @@ contains
     call RK_split (h,   q1, sol)
     call free_surface_update (inverse)
   end subroutine RK4_split
-  
-  
+
+
   subroutine RK3_split (h, inverse)
     ! Low storage three stage Runge-Kutta from Kinnmark and Gray (Math Computers Simul 26 1984, 181-188)
     ! Third order accurate for linear equations, second order accurate for nonlinear equations.
@@ -545,7 +544,7 @@ contains
     call RK_split (h,   q1, sol)
     call free_surface_update (inverse)
   end subroutine RK3_split
-  
+
 
   subroutine RK2_split (h, inverse)
     ! Low storage two stage Runge-Kutta from Kinnmark and Gray (Math Computers Simul 26 1984, 181-188)
@@ -571,7 +570,7 @@ contains
     call RK_split (h,   q1, sol)
     call free_surface_update (inverse)
   end subroutine RK2_split
-  
+
 
   subroutine Euler_split (h, inverse)
     ! Euler time step for barotropic mode splitting
@@ -590,7 +589,7 @@ contains
     call RK_split (h, sol, sol)
     call free_surface_update (inverse)
   end subroutine Euler_split
-  
+
 
   subroutine RK_split (h, sol1, sol2)
     ! Explicit Euler integration of velocity and scalars used in RK4_split
@@ -614,7 +613,7 @@ contains
     ! Inverse wavelet transform of solution onto adaptive grid
     call WT_after_step (sol2(1:N_VARIABLE,1:zlevels), wav_coeff(1:N_VARIABLE,1:zlevels))
   end subroutine RK_split
-  
+
 
   subroutine free_surface_update (inverse)
     ! Backwards Euler implicit calculation of new free surface and correction of velocity and scalars.

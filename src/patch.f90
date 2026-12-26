@@ -60,6 +60,7 @@ contains
     self%deleted    = .false.
   end subroutine init_Patch
 
+
   subroutine init_Bdry_Patch (self, elts_start, side, neigh)
     implicit none
     type(Bdry_Patch), intent(inout) :: self
@@ -70,6 +71,7 @@ contains
     self%neigh = neigh
   end subroutine init_Bdry_Patch
 
+
   subroutine init_Overl_Area (self, areas)
     implicit none
     type(Overl_Area),       intent(inout) :: self
@@ -79,6 +81,7 @@ contains
     self%split = areas(5:6)
   end subroutine init_Overl_Area
 
+
   subroutine init_Iu_Wgt (self, wgt)
     implicit none
     type(Iu_Wgt),           intent(inout) :: self
@@ -86,7 +89,8 @@ contains
 
     self%enc = wgt
   end subroutine init_Iu_Wgt
-  
+
+
   subroutine init_RF_Wgt (self, wgt)
     implicit none
     type(RF_Wgt),           intent(inout) :: self

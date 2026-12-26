@@ -56,7 +56,7 @@ contains
     end do
     q(scalars(1):scalars(2),1:zlevels)%bdry_uptodate = .false.
   end subroutine scalar_star
-  
+
 
   subroutine u_star (dt, q)
     ! Explicit Euler step for intermediate velocity u_star
@@ -90,7 +90,7 @@ contains
     end do
     q(S_VELO,1:zlevels)%bdry_uptodate = .false.
   end subroutine u_star
-  
+
 
   subroutine barotropic_correction (q)
     ! Update baroclinic variables mass and mass-weighted buoyancy with new free surface perturbation
@@ -130,7 +130,7 @@ contains
     end do
     q(S_MASS:S_TEMP,:)%bdry_uptodate = .false.
   end subroutine barotropic_correction
-  
+
 
   subroutine cal_barotropic_correction (dom, i, j, zlev, offs, dims)
     ! Correct baroclinic mass and buoyancy based on baroclinic estimate of free surface using layer dilation
@@ -166,7 +166,7 @@ contains
     ! Correct mass-weighted buoyancy
     temp(id) = rho_dz * theta - mean_t(id)
   end subroutine cal_barotropic_correction
-  
+
 
   subroutine eta_update
     ! Theta step for free surface update
@@ -182,7 +182,7 @@ contains
     ! Solve elliptic equation
     call elliptic_solver (sol(S_MASS,zlevels+1), sol(S_TEMP,zlevels+1), elliptic_lo, elliptic_lo_diag) 
   end subroutine eta_update
-  
+
 
   subroutine u_update
     ! Explicit Euler velocity update with new external pressure gradient
@@ -212,7 +212,7 @@ contains
     end do
     sol(S_VELO,1:zlevels)%bdry_uptodate = .false.
   end subroutine u_update
-  
+
 
   subroutine rhs_elliptic 
     ! Forms rhs of elliptic equation for free surface, -eta^* in q(S_TEMP_zlevels+1)
@@ -235,6 +235,7 @@ contains
     sol(S_TEMP,zlevels+1)%bdry_uptodate = .false.
   end subroutine rhs_elliptic
 
+
   subroutine cal_rhs_elliptic (dom, i, j, zlev, offs, dims)
     ! -eta^* at one node. A module procedure, not an internal one: gfortran passes an internal procedure through a
     ! trampoline on the stack at -O0, which faults on a non-executable stack (-z noexecstack)
@@ -255,7 +256,7 @@ contains
          + (1.0_dp - theta2) * trend(S_TEMP,zlevels+1)%data(d)%elts(id)) &
          / ref_density
   end subroutine cal_rhs_elliptic
-  
+
 
   function elliptic_lo (q, l) result(val)
     ! Calculates linear operator L(eta) for barotropic elliptic equation for free surface perturbation at scale l
@@ -307,6 +308,7 @@ contains
     val%bdry_uptodate = .false.
   end function elliptic_lo
 
+
   subroutine complete_elliptic_lo (dom, i, j, zlev, offs, dims)
     ! Complete linear operator L(lo_q), stored in lo_val
     implicit none
@@ -323,7 +325,7 @@ contains
 
     lo_val%data(d)%elts(id) = theta1 * theta2 * dt**2 * Laplacian_scalar(S_MASS)%data(d)%elts(id) - lo_q%data(d)%elts(id)
   end subroutine complete_elliptic_lo
-  
+
 
   function elliptic_lo_diag (q, l) result(val)
     ! Local approximation of diagonal of elliptic operator
@@ -349,6 +351,7 @@ contains
     nullify (lo_val)
     val%bdry_uptodate = .false.
   end function elliptic_lo_diag
+
 
   subroutine cal_elliptic_lo_diag  (dom, i, j, zlev, offs, dims)
     ! Diagonal of the elliptic operator, stored in lo_val
@@ -404,6 +407,7 @@ contains
     lo_val%data(d)%elts(id_i) = theta1 * theta2 * Laplace_diag - 1.0_dp
   end subroutine cal_elliptic_lo_diag
 
+
   subroutine point_to (ptr, field)
     ! Associates ptr with field. Passing a local or result field through a target dummy argument
     ! keeps the association valid until the caller nullifies ptr.
@@ -413,7 +417,7 @@ contains
 
     ptr => field
   end subroutine point_to
-  
+
 
   subroutine flux_divergence (q, div_flux)
     ! Returns in div_flux the divergence (+ div, by cal_div) of the vertically integrated velocity flux of solution q.
@@ -459,7 +463,7 @@ contains
        call update_bdry (div_flux, l, 939, rows=Halo_Rows (1, 1))
     end do
   end subroutine flux_divergence
-  
+
 
   subroutine total_height (q, q_2d, l)
     ! Total height q_2d computed from pseudo-densities q
@@ -487,7 +491,7 @@ contains
     end do
     q_2d%bdry_uptodate = .false. ! the sum was written at level l
   end subroutine total_height
-  
+
 
   subroutine cal_height (dom, i, j, zlev, offs, dims)
     ! Vertical integration of edge quantity
@@ -515,7 +519,7 @@ contains
        scalar_2d(id) = scalar_2d(id) + dz
     end if
   end subroutine cal_height
-  
+
 
   subroutine cpt_or_restr_eta (dom, l)
     
@@ -541,7 +545,7 @@ contains
        end do
     end do
   end subroutine cpt_or_restr_eta
-  
+
 
   subroutine eta_cpt_restr (dom, p_chd, i_par, j_par, i_chd, j_chd, zlev, offs_par, dims_par, offs_chd, dims_chd)
     ! Compute or restrict eta for calculation of grad(eta)
@@ -562,7 +566,7 @@ contains
     if (dom%mask_n%elts(id_par) >= RESTRCT) scalar(id_par) = scalar(id_chd)
   end subroutine eta_cpt_restr
 
-  
+
   subroutine grad_eta
     ! Calculates grad eta (external pressure gradient due to free surface perturbation)
     

@@ -45,6 +45,7 @@ contains
     end do
   end subroutine ConvAdj
 
+
   pure subroutine sigma_levels (ngrid, nlay, Icol, pPint, zExner, Sig, dSig, sdSig)
     ! Compute sigma coordinates for column Icol
 
@@ -65,6 +66,7 @@ contains
 
     sdSig = zExner(Icol,:) * dSig
   end subroutine sigma_levels
+
 
   subroutine adjust_onecolumn (ngrid, nlay, Icol, Sig, dSig, sdSig, zU, zV, zW, zTheta)
     ! Input
