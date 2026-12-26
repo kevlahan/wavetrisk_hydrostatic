@@ -15,7 +15,7 @@ module ops_mod
   use init_mod,        only : physics_scalar_flux, physics_velo_source, surf_geopot
   
   use domain_mod, only : bernoulli, Domain, Float_Field, grid, sides_dims, exner, exner_fun, h_flux, h_mflux, horiz_flux, ke, &
-       mass, mean_m, temp, mean_t, dscalar, dvelo, scalar, sol, sol_mean, topography, Laplacian, qe, velo, vort, idx, id_edge
+       mass, mean_m, temp, mean_t, dscalar, dvelo, scalar, sol, sol_mean, topography, Laplacian, qe, velo, vort, idx
   use zero_poison_mod, only : ZERO_POISON_BUILD
   use, intrinsic :: ieee_arithmetic, only : ieee_value, ieee_quiet_nan
 
@@ -57,6 +57,13 @@ contains
     ! or west Domain boundary also where one of the edges comp_SW writes across that boundary does (comput, then comp_SW,
     ! which reads the values comput sets). A patch with no computed node or edge is skipped unless it lies on a Domain
     ! boundary (whose rows step1 computes beyond the patch).
+    !
+    ! TRIANGLES SHARED BY TWO NODES (itype 0). comput needs the potential vorticity of four triangles: LORT and UPLT of its
+    ! node, LORT of the node W and UPLT of the node S. In a patch W and S are computed before the node itself (rows from
+    ! south to north, each from west to east), with the same terms in the same order, so their values are kept in pv_patch
+    ! and used again, and their vorticity is not written a second time. Only for two nodes of the patch itself, and only
+    ! where comput set the values (pv_kept: not at a node that is not computed or is restriction-covered); all others,
+    ! those on the patch's south and west sides and beyond the patch included, compute all four triangles.
     
     implicit none
     
@@ -76,6 +83,9 @@ contains
     real(dp), dimension(0:N_BDRY,scalars(1):scalars(2)) :: rho_dz
     real(dp), dimension(1:EDGE)                         :: physics_flux
 
+    real(dp), dimension(LORT:UPLT,0:PATCH_SIZE**2-1) :: pv_patch ! potential vorticity of the triangles of the patch's nodes
+    logical,  dimension(0:PATCH_SIZE**2-1)           :: pv_kept  ! pv_patch is set at the node
+
     logical :: S_bdry, W_bdry
 
     call comp_offs3 (dom, p, offs, dims)
@@ -89,6 +99,8 @@ contains
     if (.not. (S_bdry .or. W_bdry .or. domain_bdry (NORTH) .or. domain_bdry (EAST))) then
        if (.not. computed_patch (dom, p, .true.)) return
     end if
+
+    pv_kept = .false.
 
     id = offs(0)
 
@@ -212,7 +224,25 @@ contains
       domain_bdry = dom%patch%elts(p+1)%neigh(side) < 0
       if (domain_bdry) domain_bdry = dom%bdry_patch%elts(-dom%patch%elts(p+1)%neigh(side)+1)%side > 0
     end function domain_bdry
-    
+
+
+    logical function in_patch (node)
+      ! Node (from 0) is one of the PATCH_SIZE**2 nodes of patch p
+      integer, intent(in) :: node
+
+      in_patch = node >= offs(0) .and. node < offs(0) + PATCH_SIZE**2
+    end function in_patch
+
+
+    logical function kept_triangles (node)
+      ! The potential vorticity of the neighbour node (W or S) is in pv_patch, for use at node id of the same patch
+      integer, intent(in) :: node
+
+      kept_triangles = in_patch (id) .and. in_patch (node)
+      if (kept_triangles) kept_triangles = pv_kept(node-offs(0))
+    end function kept_triangles
+
+
     subroutine comput (with_SW)
       ! Computes physical quantities during upward integration; then, if with_SW (a node on the south or west Domain
       ! boundary), comp_SW, which reads the values comput sets (pv_W_LORT, pv_S_UPLT, the dual velocities)
@@ -223,7 +253,6 @@ contains
       
       integer  :: idE, idN, idNE, idS, idSW, idW
       integer  :: d, id_i, idE_i, idN_i, idNE_i, idS_i, idW_i, k
-      integer  :: id_rhodz(0:NORTHEAST)
       real(dp) :: circ_LORT, circ_UPLT, Phi_k, dz, dz0
       real(dp) :: u_prim_UP_E, u_prim_RT_N
       real(dp) :: csq(0:EDGE) , phi(0:EDGE) 
@@ -351,9 +380,15 @@ contains
          vort(TRIAG*idW+LORT+1) = circ_W_LORT / dom%triarea%elts(TRIAG*idW+LORT+1)
          vort(TRIAG*idS+UPLT+1) = circ_S_UPLT / dom%triarea%elts(TRIAG*idS+UPLT+1)
       elseif (itype == 0) then ! standard
-         id_rhodz = [ id, idN, idE, idS, idW, idNE ]
-         do v = scalars(1), scalars(2)
-            rho_dz(0:NORTHEAST,v) = q(v,zlev)%data(d)%elts(id_rhodz+1) + sol_mean(v,zlev)%data(d)%elts(id_rhodz+1)
+         do v = scalars(1), scalars(2) ! written out node by node: an index array costs more than the sums
+            associate (s_pert => q(v,zlev)%data(d)%elts, s_mean => sol_mean(v,zlev)%data(d)%elts)
+              rho_dz(0,        v) = s_pert(id_i  ) + s_mean(id_i  )
+              rho_dz(NORTH,    v) = s_pert(idN_i ) + s_mean(idN_i )
+              rho_dz(EAST,     v) = s_pert(idE_i ) + s_mean(idE_i )
+              rho_dz(SOUTH,    v) = s_pert(idS_i ) + s_mean(idS_i )
+              rho_dz(WEST,     v) = s_pert(idW_i ) + s_mean(idW_i )
+              rho_dz(NORTHEAST,v) = s_pert(idNE_i) + s_mean(idNE_i)
+            end associate
          end do
 
          u_dual_RT    = velo(EDGE*id+RT+1)   * dom%pedlen%elts(EDGE*id+RT+1)
@@ -367,9 +402,7 @@ contains
          u_prim_RT_N  = velo(EDGE*idN +RT+1) * dom%len%elts(EDGE*idN +RT+1)
          u_prim_RT_W  = velo(EDGE*idW +RT+1) * dom%len%elts(EDGE*idW +RT+1)
          u_prim_DG    = velo(EDGE*id  +DG+1) * dom%len%elts(EDGE*id  +DG+1)
-         u_prim_DG_S  = velo(EDGE*idS +DG+1) * dom%len%elts(EDGE*idS +DG+1)
          u_prim_DG_SW = velo(EDGE*idSW+DG+1) * dom%len%elts(EDGE*idSW+DG+1)
-         u_prim_DG_W  = velo(EDGE*idW +DG+1) * dom%len%elts(EDGE*idW +DG+1)
          u_prim_UP    = velo(EDGE*id  +UP+1) * dom%len%elts(EDGE*id  +UP+1)
          u_prim_UP_E  = velo(EDGE*idE +UP+1) * dom%len%elts(EDGE*idE +UP+1)
          u_prim_UP_S  = velo(EDGE*idS +UP+1) * dom%len%elts(EDGE*idS +UP+1)
@@ -379,8 +412,6 @@ contains
          ! Summed in the order of every other writer of this triangle (circ_S_UPLT at the node above and comp_SW), so its
          ! vorticity, PV and qe have the same bits whatever the writer, patch order or Domain layout
          circ_UPLT   = -(u_prim_RT_N + u_prim_DG   + u_prim_UP)
-         circ_W_LORT =   u_prim_RT_W + u_prim_UP   + u_prim_DG_W
-         circ_S_UPLT = -(u_prim_RT   + u_prim_DG_S + u_prim_UP_S)
 
          pv_mass(1) = &
               rho_dz(0,        S_MASS) * dom%areas%elts(id_i  )%part(1) + &
@@ -392,30 +423,49 @@ contains
               rho_dz(NORTHEAST,S_MASS) * dom%areas%elts(idNE_i)%part(4) + &
               rho_dz(NORTH,    S_MASS) * dom%areas%elts(idN_i )%part(6)
 
-         pv_mass(3) = &
-              rho_dz(WEST, S_MASS) * dom%areas%elts(idW_i)%part(1) + &
-              rho_dz(0,    S_MASS) * dom%areas%elts(id_i )%part(3) + &
-              rho_dz(NORTH,S_MASS) * dom%areas%elts(idN_i)%part(5)
-
-         pv_mass(4) = &
-              rho_dz(SOUTH,S_MASS)  * dom%areas%elts(idS_i)%part(2) + &
-              rho_dz(EAST, S_MASS)  * dom%areas%elts(idE_i)%part(4) + &
-              rho_dz(0,    S_MASS)  * dom%areas%elts(id_i )%part(6)
-
          pv_LORT   = (dom%coriolis%elts(TRIAG*id +LORT+1) + circ_LORT  ) / pv_mass(1)
          pv_UPLT   = (dom%coriolis%elts(TRIAG*id +UPLT+1) + circ_UPLT  ) / pv_mass(2)
-         pv_W_LORT = (dom%coriolis%elts(TRIAG*idW+LORT+1) + circ_W_LORT) / pv_mass(3)
-         pv_S_UPLT = (dom%coriolis%elts(TRIAG*idS+UPLT+1) + circ_S_UPLT) / pv_mass(4)
+
+         vort(TRIAG*id +LORT+1) = circ_LORT   / dom%triarea%elts(TRIAG*id +LORT+1) ! for rotu velocity diffusion
+         vort(TRIAG*id +UPLT+1) = circ_UPLT   / dom%triarea%elts(TRIAG*id +UPLT+1)
+
+         ! The triangles LORT of node W and UPLT of node S: taken from that node if it is in this patch and was computed
+         ! (TRIANGLES SHARED BY TWO NODES), else computed here
+         if (kept_triangles (idW)) then
+            pv_W_LORT = pv_patch(LORT,idW-offs(0))
+         else
+            u_prim_DG_W = velo(EDGE*idW+DG+1) * dom%len%elts(EDGE*idW+DG+1)
+            circ_W_LORT = u_prim_RT_W + u_prim_UP + u_prim_DG_W
+            pv_mass(3) = &
+                 rho_dz(WEST, S_MASS) * dom%areas%elts(idW_i)%part(1) + &
+                 rho_dz(0,    S_MASS) * dom%areas%elts(id_i )%part(3) + &
+                 rho_dz(NORTH,S_MASS) * dom%areas%elts(idN_i)%part(5)
+            pv_W_LORT = (dom%coriolis%elts(TRIAG*idW+LORT+1) + circ_W_LORT) / pv_mass(3)
+            vort(TRIAG*idW+LORT+1) = circ_W_LORT / dom%triarea%elts(TRIAG*idW+LORT+1)
+         end if
+
+         if (kept_triangles (idS)) then
+            pv_S_UPLT = pv_patch(UPLT,idS-offs(0))
+         else
+            u_prim_DG_S = velo(EDGE*idS+DG+1) * dom%len%elts(EDGE*idS+DG+1)
+            circ_S_UPLT = -(u_prim_RT + u_prim_DG_S + u_prim_UP_S)
+            pv_mass(4) = &
+                 rho_dz(SOUTH,S_MASS)  * dom%areas%elts(idS_i)%part(2) + &
+                 rho_dz(EAST, S_MASS)  * dom%areas%elts(idE_i)%part(4) + &
+                 rho_dz(0,    S_MASS)  * dom%areas%elts(id_i )%part(6)
+            pv_S_UPLT = (dom%coriolis%elts(TRIAG*idS+UPLT+1) + circ_S_UPLT) / pv_mass(4)
+            vort(TRIAG*idS+UPLT+1) = circ_S_UPLT / dom%triarea%elts(TRIAG*idS+UPLT+1)
+         end if
+
+         if (in_patch (id)) then
+            pv_patch(LORT,id-offs(0)) = pv_LORT
+            pv_patch(UPLT,id-offs(0)) = pv_UPLT
+            pv_kept(id-offs(0)) = .true.
+         end if
 
          qe(EDGE*id+RT+1) = interp (pv_S_UPLT, pv_LORT)
          qe(EDGE*id+DG+1) = interp (pv_UPLT,   pv_LORT)
          qe(EDGE*id+UP+1) = interp (pv_UPLT,   pv_W_LORT)
-
-         ! Vorticity (for rotu velocity diffusion)
-         vort(TRIAG*id +LORT+1) = circ_LORT   / dom%triarea%elts(TRIAG*id+LORT+1) 
-         vort(TRIAG*id +UPLT+1) = circ_UPLT   / dom%triarea%elts(TRIAG*id +UPLT+1)
-         vort(TRIAG*idW+LORT+1) = circ_W_LORT / dom%triarea%elts(TRIAG*idW+LORT+1)
-         vort(TRIAG*idS+UPLT+1) = circ_S_UPLT / dom%triarea%elts(TRIAG*idS+UPLT+1)
 
          ! Kinetic energy (TRiSK formula) 
          ke(id_i) = (u_prim_UP   * u_dual_UP   + u_prim_DG    * u_dual_DG    + u_prim_RT   * u_dual_RT +  &
@@ -899,12 +949,10 @@ contains
     integer,      intent(in)    :: dims(2,N_BDRY+1)
 
     integer  :: id
-    integer  :: id_e(EDGE)
     real(dp) :: Qperp_e(EDGE), physics(EDGE)
     
     id   =  idx (i, j, offs, dims)
     if (.not. kept_owner (dom, id)) return ! KEPT EDGES
-    id_e = id_edge (id)
     
     ! Calculate Q_perp
     Qperp_e = Qperp (dom, i, j, z_null, offs, dims)
@@ -913,7 +961,7 @@ contains
     physics = physics_velo_source (dom, i, j, zlev, offs, dims)
 
     ! Trend
-    dvelo(id_e) = - Qperp_e + physics * dom%len%elts(id_e)
+    dvelo(EDGE*id+RT+1:EDGE*id+UP+1) = - Qperp_e + physics * dom%len%elts(EDGE*id+RT+1:EDGE*id+UP+1)
   end subroutine du_source
 
   
@@ -928,18 +976,16 @@ contains
     integer,      intent(in)    :: dims(2,N_BDRY+1)
 
     integer  :: id, idE, idN, idNE
-    integer  :: id_e(EDGE)
     real(dp) :: gradB(EDGE), gradE(EDGE), theta_e(EDGE)
     real(dp) :: rho_dz(0:NORTHEAST), rho_dz_theta(0:NORTHEAST) , theta(0:NORTHEAST) 
 
     id   = idx (i, j, offs, dims)
     if (.not. kept_owner (dom, id)) return ! KEPT EDGES
-    id_e = id_edge (id)
 
     ! Restricted parent edges (RESTRICTION-COVERED COARSE WORK): restrict_velocity_trend sets the trend
     if (rskip_on) then
        if (btest (rskip(id+1), RSKIP_GRAD)) then
-          if (ZERO_POISON_BUILD) dvelo(id_e) = ieee_value (1.0_dp, ieee_quiet_nan)
+          if (ZERO_POISON_BUILD) dvelo(EDGE*id+RT+1:EDGE*id+UP+1) = ieee_value (1.0_dp, ieee_quiet_nan)
           return
        end if
     end if
@@ -948,8 +994,15 @@ contains
     idN  = idx (i,   j+1, offs, dims)
     idNE = idx (i+1, j+1, offs, dims)
 
-    rho_dz(0:NORTHEAST)       = mean_m([id,idN,idE,id,id,idNE]+1) + mass([id,idN,idE,id,id,idNE]+1)
-    rho_dz_theta(0:NORTHEAST) = mean_t([id,idN,idE,id,id,idNE]+1) + temp([id,idN,idE,id,id,idNE]+1)
+    rho_dz(0)         = mean_m(id  +1) + mass(id  +1)
+    rho_dz(NORTH)     = mean_m(idN +1) + mass(idN +1)
+    rho_dz(EAST)      = mean_m(idE +1) + mass(idE +1)
+    rho_dz(NORTHEAST) = mean_m(idNE+1) + mass(idNE+1)
+
+    rho_dz_theta(0)         = mean_t(id  +1) + temp(id  +1)
+    rho_dz_theta(NORTH)     = mean_t(idN +1) + temp(idN +1)
+    rho_dz_theta(EAST)      = mean_t(idE +1) + temp(idE +1)
+    rho_dz_theta(NORTHEAST) = mean_t(idNE+1) + temp(idNE+1)
 
     ! See DYNAMICO between (23)-(25), geopotential still known from step1_up
     ! the theta multiplying the Exner gradient is the edge-averaged non-mass-weighted potential temperature
@@ -968,7 +1021,8 @@ contains
     gradE = gradi_e (exner,     dom, i, j, offs, dims)
 
     ! Trend
-    dvelo(id_e) = dvelo(id_e) / dom%len%elts(id_e) - gradB - theta_e * gradE
+    dvelo(EDGE*id+RT+1:EDGE*id+UP+1) = dvelo(EDGE*id+RT+1:EDGE*id+UP+1) / dom%len%elts(EDGE*id+RT+1:EDGE*id+UP+1) &
+         - gradB - theta_e * gradE
   end subroutine du_grad
 
   
