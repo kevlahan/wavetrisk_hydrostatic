@@ -49,6 +49,38 @@ module wavelet_mod
   ! Split steps (restrict_increment): the state on which the increment is being restricted
   real(dp), dimension(:), pointer :: sstate => null ()
 
+  ! BLOCKS OF FIELDS. The neighbours and the interpolation weights of a cell are the same for every layer and variable, and
+  ! finding them costs as much as the arithmetic. So the kernels of the inverse transforms (Prolong_scalar,
+  ! Reconstruct_scalar, Reconstruct_outer_velo, Reconstruct_inner_velo) visit a cell once for a block of fields: they find
+  ! the indices and weights, then do the arithmetic of the fields blk(1:n_blk), one after the other. set_block chooses the
+  ! fields (one Domain's part of them). No field reads another, so the results do not depend on the size of the block.
+  type :: Block_Field
+     real(dp), pointer, contiguous :: x(:)  => null () ! values (scalar or velocity)
+     real(dp), pointer, contiguous :: wc(:) => null () ! their wavelets
+  end type Block_Field
+  integer, parameter :: MAX_BLOCK = 16
+  type(Block_Field)  :: blk(MAX_BLOCK)
+  integer            :: n_blk = 0
+
+  interface set_block
+     procedure :: set_block_0, set_block_1, set_block_2
+  end interface set_block
+
+  ! The parent edges and weights that interpolate the velocity at an outer fine edge (outer_velo_stencil)
+  type :: Outer_Stencil
+     integer  :: edge(13) ! index (from 1) of the parent edge itself, then of its 12 neighbours
+     real(dp) :: wgt(9)
+  end type Outer_Stencil
+
+  ! The edges that interpolate the velocity at the six inner fine edges of a parent cell (inner_velo_stencil): the
+  ! circulation around each of the two parent triangles t gives that around its fine triangles, and each of these the
+  ! velocity at its inner edge from those at its two other edges a and b
+  type :: Inner_Stencil
+     integer  :: par(3,LORT:UPLT), edge(6), a(6), b(6)                 ! edge indices (from 1)
+     real(dp) :: len_par(3,LORT:UPLT), len(6), len_a(6), len_b(6)      ! edge lengths
+     real(dp) :: triarea_par(LORT:UPLT), triarea(6)                    ! triangle areas
+  end type Inner_Stencil
+
   ! Diagnostic of fill_unowned_even: number of unfed halo slots whose parent is itself unfed and odd, in the last
   ! inverse_wavelet_transform on this rank
   integer :: unfed_odd_parents = 0
@@ -587,11 +619,14 @@ contains
     id2NE_chd = idx (i_chd+2, j_chd+2, offs_chd, dims_chd)
 
     if (dom%mask_n%elts(idE_chd+1) >= ADJZONE) &
-         wc_s(idE_chd+1)  = scalar(idE_chd+1)  - Interp_node (dom, idE_chd,  id_chd,    id2E_chd, id2NE_chd, id2S_chd)
+         wc_s(idE_chd+1)  = scalar(idE_chd+1)  - Interp_node (node_weights (dom, idE_chd), &
+              scalar(id_chd+1), scalar(id2E_chd+1), scalar(id2NE_chd+1), scalar(id2S_chd+1))
     if (dom%mask_n%elts(idNE_chd+1) >= ADJZONE) &
-         wc_s(idNE_chd+1) = scalar(idNE_chd+1) - Interp_node (dom, idNE_chd, id2NE_chd, id_chd,   id2E_chd,  id2N_chd)
+         wc_s(idNE_chd+1) = scalar(idNE_chd+1) - Interp_node (node_weights (dom, idNE_chd), &
+              scalar(id2NE_chd+1), scalar(id_chd+1), scalar(id2E_chd+1), scalar(id2N_chd+1))
     if (dom%mask_n%elts(idN_chd+1) >= ADJZONE) &
-         wc_s(idN_chd+1)  = scalar(idN_chd+1)  - Interp_node (dom, idN_chd,  id_chd,    id2N_chd, id2W_chd,  id2NE_chd)
+         wc_s(idN_chd+1)  = scalar(idN_chd+1)  - Interp_node (node_weights (dom, idN_chd), &
+              scalar(id_chd+1), scalar(id2N_chd+1), scalar(id2W_chd+1), scalar(id2NE_chd+1))
   end subroutine Compute_scalar_wavelets_inc
 
 
@@ -704,13 +739,76 @@ contains
   end function first_read_level
 
 
+  subroutine set_block_0 (scaling, wavelet, d)
+    ! The block of fields is one field on Domain d
+    implicit none
+    type(Float_Field), intent(in), target :: scaling, wavelet
+    integer,           intent(in)         :: d
+
+    n_blk = 1
+    blk(1)%x  => scaling%data(d)%elts
+    blk(1)%wc => wavelet%data(d)%elts
+  end subroutine set_block_0
+
+
+  subroutine set_block_1 (scaling, wavelet, k1, d)
+    ! The block of fields is layers k1, k1+1, .. of a field on Domain d (at most MAX_BLOCK)
+    implicit none
+    type(Float_Field), intent(in), target :: scaling(:), wavelet(:)
+    integer,           intent(in)         :: d, k1
+
+    integer :: m
+
+    n_blk = min (MAX_BLOCK, size (scaling) - k1 + 1)
+    do m = 1, n_blk
+       blk(m)%x  => scaling(k1+m-1)%data(d)%elts
+       blk(m)%wc => wavelet(k1+m-1)%data(d)%elts
+    end do
+  end subroutine set_block_1
+
+
+  subroutine set_block_2 (scaling, wavelet, k1, d)
+    ! The block of fields is every variable of layers k1, k1+1, .. on Domain d (at most MAX_BLOCK/number of variables)
+    implicit none
+    type(Float_Field), intent(in), target :: scaling(:,:), wavelet(:,:)
+    integer,           intent(in)         :: d, k1
+
+    integer :: k, v
+
+    n_blk = 0
+    do k = k1, min (k1 + MAX_BLOCK/size (scaling,1) - 1, size (scaling,2))
+       do v = 1, size (scaling,1)
+          n_blk = n_blk + 1
+          blk(n_blk)%x  => scaling(v,k)%data(d)%elts
+          blk(n_blk)%wc => wavelet(v,k)%data(d)%elts
+       end do
+    end do
+  end subroutine set_block_2
+
+
+  subroutine block_to_penta (routine, d, l)
+    ! Applies a routine that works on velo to the level l pentagon patches of Domain d, for each field of the block
+    implicit none
+    procedure(zero_penta_corners) :: routine
+    integer, intent(in)           :: d, l
+
+    integer :: m
+
+    do m = 1, n_blk
+       velo => blk(m)%x
+       call apply_to_penta_d (routine, grid(d), l, z_null)
+    end do
+    nullify (velo)
+  end subroutine block_to_penta
+
+
   subroutine inverse_wavelet_transform (wavelet, scaling, jmin_in, jmax_in)
     ! Inverse wavelet transform
     implicit none
     integer, optional                         :: jmin_in, jmax_in
     type(Float_Field), dimension(:,:), target :: scaling, wavelet
 
-    integer :: d, jmin, jmax, k, l, n_unfed, v
+    integer :: d, jmin, jmax, k, l, n_scalars, n_unfed, v
     logical :: current(size(scaling,1),size(scaling,2))
     type(Halo_Rows) :: rows_in(N_VARIABLE)
 
@@ -755,18 +853,15 @@ contains
 
     if (jmin < jmax) scaling%bdry_uptodate = .false. ! else no level is written
     unfed_odd_parents = 0
+    n_scalars = scalars(2) - scalars(1) + 1
     do l = jmin, jmax-1
        ! Prolong scalars to finer nodes existing at coarser grid (undo lifting)
-       do k = 1, size(scaling,2)
-          do d = 1, size(grid)
-             do v = scalars(1), scalars(2)
-                scalar => scaling(v,k)%data(d)%elts
-                wc_s   => wavelet(v,k)%data(d)%elts
-                call apply_interscale_d2 (Prolong_scalar, grid(d), l, z_null, 0, 0)
-                call extra_row_visits (grid(d), l, velocity = .false.) ! the slots at PATCH_SIZE that nothing else writes
-                call fill_unowned_even (grid(d), l, count_parents = k == 1 .and. v == scalars(1)) ! Reconstruct_scalar reads them
-nullify (scalar, wc_s)
-             end do
+       do d = 1, size(grid)
+          do k = 1, size(scaling,2), MAX_BLOCK/n_scalars
+             call set_block (scaling(scalars(1):scalars(2),:), wavelet(scalars(1):scalars(2),:), k, d)
+             call apply_interscale_d2 (Prolong_scalar, grid(d), l, z_null, 0, 0)
+             call extra_row_visits (grid(d), l, velocity = .false.) ! the slots at PATCH_SIZE that nothing else writes
+             call fill_unowned_even (grid(d), l, count_parents = k == 1) ! Reconstruct_scalar reads them
           end do
        end do
 
@@ -775,15 +870,13 @@ nullify (scalar, wc_s)
        call update_bdry__start (scaling(scalars(1):scalars(2),:), l+1, rows=[Halo_Rows (2, 1)]) ! for Reconstruct_scalar
 
        ! Prolong outer velocities at finer edges (interpolate and add wavelet coefficients)
-       do k = 1, size(scaling,2)
-          do d = 1, size(grid)
-             velo => scaling(S_VELO,k)%data(d)%elts
-             wc_u => wavelet(S_VELO,k)%data(d)%elts
-             call apply_to_penta_d (zero_penta_corners, grid(d), l, z_null) ! Interp_outer_velo reads them at level l
+       do d = 1, size(grid)
+          do k = 1, size(scaling,2), MAX_BLOCK
+             call set_block (scaling(S_VELO,:), wavelet(S_VELO,:), k, d)
+             call block_to_penta (zero_penta_corners, d, l) ! Reconstruct_outer_velo reads them at level l
              call apply_interscale_d2 (Reconstruct_outer_velo, grid(d), l, z_null, 0, 0)
              call extra_row_visits (grid(d), l, velocity = .true.) ! the edges at PATCH_SIZE that nothing else writes
-             call apply_to_penta_d (Reconstruct_velo_penta, grid(d), l, z_null)
-             nullify (velo, wc_u)
+             call block_to_penta (Reconstruct_velo_penta, d, l)
           end do
        end do
 
@@ -791,14 +884,10 @@ nullify (scalar, wc_s)
        call update_bdry__start (scaling(S_VELO,:), l+1, rows=Halo_Rows (1, 1)) ! for Reconstruct_inner_velo
 
        ! Prolong scalars at finer nodes not existing at coarser grid (interpolate and add wavelet coefficients)
-       do k = 1, size(scaling,2)
-          do d = 1, size(grid)
-             do v = scalars(1), scalars(2)
-                scalar => scaling(v,k)%data(d)%elts
-                wc_s   => wavelet(v,k)%data(d)%elts
-                call apply_interscale_d (Reconstruct_scalar, grid(d), l, z_null, 0, 0)
-                nullify (scalar, wc_s)
-             end do
+       do d = 1, size(grid)
+          do k = 1, size(scaling,2), MAX_BLOCK/n_scalars
+             call set_block (scaling(scalars(1):scalars(2),:), wavelet(scalars(1):scalars(2),:), k, d)
+             call apply_interscale_d (Reconstruct_scalar, grid(d), l, z_null, 0, 0)
           end do
        end do
 
@@ -809,12 +898,10 @@ nullify (scalar, wc_s)
        if (l < jmax-1) call update_bdry (scaling(scalars(1):scalars(2),:), l+1, 826, rows=[TREND_ROWS])
 
        ! Prolong inner velocities at finer edges (interpolate and add wavelet coefficients)
-       do k = 1, size(scaling,2)
-          do d = 1, size(grid)
-             velo => scaling(S_VELO,k)%data(d)%elts
-             wc_u => wavelet(S_VELO,k)%data(d)%elts
+       do d = 1, size(grid)
+          do k = 1, size(scaling,2), MAX_BLOCK
+             call set_block (scaling(S_VELO,:), wavelet(S_VELO,:), k, d)
              call apply_interscale_d (Reconstruct_inner_velo, grid(d), l, z_null, 0, 0)
-             nullify (velo, wc_u)
           end do
        end do
 
@@ -878,20 +965,16 @@ nullify (scalar, wc_s)
     do l = jmin, jmax-1
        ! Prolong scalar to finer nodes existing at coarser grid (undo lifting)
        do d = 1, size(grid)
-          scalar => scaling%data(d)%elts
-          wc_s   => wavelet%data(d)%elts
+          call set_block (scaling, wavelet, d)
           call apply_interscale_d2 (Prolong_scalar, grid(d), l, z_null, 0, 1) ! needs wc
           call fill_unowned_even (grid(d), l, count_parents = .false.) ! Reconstruct_scalar reads them
-          nullify (scalar, wc_s)
        end do
        call update_bdry (scaling, l+1, 925, rows=Halo_Rows (2, 1)) ! for Reconstruct_scalar
 
        ! Prolong scalars at finer nodes not existing at coarser grid (interpolate and add wavelet coefficients)
        do d = 1, size(grid)
-          scalar => scaling%data(d)%elts
-          wc_s   => wavelet%data(d)%elts
+          call set_block (scaling, wavelet, d)
           call apply_interscale_d (Reconstruct_scalar, grid(d), l, z_null, 0, 0)
-          nullify (scalar, wc_s)
        end do
        scaling%bdry_uptodate = .false.
        if (l < jmax-1) call update_bdry (scaling, l+1, 827, rows=TREND_ROWS) ! next level's Prolong_scalar reads these too
@@ -934,24 +1017,20 @@ nullify (scalar, wc_s)
     if (jmin < jmax) scaling%bdry_uptodate = .false. ! else no level is written
     do l = jmin, jmax-1
        ! Prolong scalar to finer nodes existing at coarser grid (undo lifting)
-       do k = 1, size(scaling)
-          do d = 1, size(grid)
-             scalar => scaling(k)%data(d)%elts
-             wc_s   => wavelet(k)%data(d)%elts
+       do d = 1, size(grid)
+          do k = 1, size(scaling), MAX_BLOCK
+             call set_block (scaling, wavelet, k, d)
              call apply_interscale_d2 (Prolong_scalar, grid(d), l, z_null, 0, 1) ! needs wc
              call fill_unowned_even (grid(d), l, count_parents = .false.) ! Reconstruct_scalar reads them
-             nullify (scalar, wc_s)
           end do
        end do
        call update_bdry (scaling, l+1, 926, rows=Halo_Rows (2, 1)) ! for Reconstruct_scalar
 
        ! Prolong scalars at finer nodes not existing at coarser grid (interpolate and add wavelet coefficients)
-       do k = 1, size(scaling)
-          do d = 1, size(grid)
-             scalar => scaling(k)%data(d)%elts
-             wc_s   => wavelet(k)%data(d)%elts
+       do d = 1, size(grid)
+          do k = 1, size(scaling), MAX_BLOCK
+             call set_block (scaling, wavelet, k, d)
              call apply_interscale_d (Reconstruct_scalar, grid(d), l, z_null, 0, 0)
-             nullify (scalar, wc_s)
           end do
        end do
        scaling%bdry_uptodate = .false.
@@ -997,22 +1076,18 @@ nullify (scalar, wc_s)
 
        ! Prolong outer velocities at finer edges (interpolate and add wavelet coefficients)
        do d = 1, size(grid)
-          velo => scaling%data(d)%elts
-          wc_u => wavelet%data(d)%elts
-          call apply_to_penta_d (zero_penta_corners, grid(d), l, z_null) ! Interp_outer_velo reads them at level l
+          call set_block (scaling, wavelet, d)
+          call block_to_penta (zero_penta_corners, d, l) ! Reconstruct_outer_velo reads them at level l
           call apply_interscale_d2 (Reconstruct_outer_velo, grid(d), l, z_null, 0, 1) ! needs val
-          call apply_to_penta_d (Reconstruct_velo_penta, grid(d), l, z_null)
-          nullify (velo, wc_u)
+          call block_to_penta (Reconstruct_velo_penta, d, l)
        end do
 
        call update_bdry (scaling, l+1, 927, rows=Halo_Rows (1, 1)) ! for Reconstruct_inner_velo
 
        ! Prolong inner velocities at finer edges (interpolate and add wavelet coefficients)
        do d = 1, size(grid)
-          velo => scaling%data(d)%elts
-          wc_u => wavelet%data(d)%elts
+          call set_block (scaling, wavelet, d)
           call apply_interscale_d (Reconstruct_inner_velo, grid(d), l, z_null, 0, 0)
-          nullify (velo, wc_u)
        end do
 
        scaling%bdry_uptodate = .false. ! level l+1 was written above (marked before the split exchange opens)
@@ -1059,26 +1134,22 @@ nullify (scalar, wc_s)
        if (l > jmin) call update_bdry__finish (scaling, l) ! for next outer velocity
 
        ! Prolong outer velocities at finer edges (interpolate and add wavelet coefficients)
-       do k = 1, size(scaling)
-          do d = 1, size(grid)
-             velo => scaling(k)%data(d)%elts
-             wc_u => wavelet(k)%data(d)%elts
-             call apply_to_penta_d (zero_penta_corners, grid(d), l, z_null) ! Interp_outer_velo reads them at level l
+       do d = 1, size(grid)
+          do k = 1, size(scaling), MAX_BLOCK
+             call set_block (scaling, wavelet, k, d)
+             call block_to_penta (zero_penta_corners, d, l) ! Reconstruct_outer_velo reads them at level l
              call apply_interscale_d2 (Reconstruct_outer_velo, grid(d), l, z_null, 0, 1) ! needs val
-             call apply_to_penta_d (Reconstruct_velo_penta, grid(d), l, z_null)
-             nullify (velo, wc_u)
+             call block_to_penta (Reconstruct_velo_penta, d, l)
           end do
        end do
 
        call update_bdry (scaling, l+1, 928, rows=Halo_Rows (1, 1)) ! for Reconstruct_inner_velo
 
        ! Prolong inner velocities at finer edges (interpolate and add wavelet coefficients)
-       do k = 1, size(scaling)
-          do d = 1, size(grid)
-             velo => scaling(k)%data(d)%elts
-             wc_u => wavelet(k)%data(d)%elts
+       do d = 1, size(grid)
+          do k = 1, size(scaling), MAX_BLOCK
+             call set_block (scaling, wavelet, k, d)
              call apply_interscale_d (Reconstruct_inner_velo, grid(d), l, z_null, 0, 0)
-             nullify (velo, wc_u)
           end do
        end do
 
@@ -1187,7 +1258,7 @@ nullify (scalar, wc_s)
   
 
   subroutine Prolong_scalar (dom, i_par, j_par, i_chd, j_chd, zlev, offs_par, dims_par, offs_chd, dims_chd)
-    ! Prolong scalars to fine points existing at coarse scale by undoing lifting
+    ! Prolong scalars to fine points existing at coarse scale by undoing lifting (BLOCKS OF FIELDS)
     implicit none
     
     type(Domain),                   intent(inout) :: dom
@@ -1196,6 +1267,8 @@ nullify (scalar, wc_s)
     integer, dimension(2,N_BDRY+1), intent(in)    :: dims_par, dims_chd
 
     integer :: id_par, id_chd, idE, idNE, idN2E, id2NE, idN, idW, idNW, idS2W, idSW, idS, id2SW, idSE
+    integer  :: m
+    real(dp) :: hex_inv, wgt(12)
 
     id_par = idx (i_par, j_par, offs_par, dims_par)
     id_chd = idx (i_chd, j_chd, offs_chd, dims_chd)
@@ -1218,32 +1291,48 @@ nullify (scalar, wc_s)
     ! The same 12 update terms as Restrict_scalar, so that Prolong_scalar inverts it. The id2NE slot (i_chd+1, j_chd+2)
     ! lies in the patch or in its NORTH, EAST or NORTHEAST halo (offset <= 2 < BDRY_THICKNESS), which every patch has,
     ! and holds the wavelet of the level l+1 node there, or zero where no patch holds that node (no exchange feeds it)
-    scalar(id_chd+1) = scalar(id_par+1) - ( &
-         wc_s(idE+1)   * dom%overl_areas%elts(idE  +1)%a(1) + &
-         wc_s(idNE+1)  * dom%overl_areas%elts(idNE +1)%a(2) + &
-         wc_s(idN2E+1) * dom%overl_areas%elts(idN2E+1)%a(3) + &
-         wc_s(id2NE+1) * dom%overl_areas%elts(id2NE+1)%a(4) + &
-         wc_s(idN+1)   * dom%overl_areas%elts(idN  +1)%a(1) + &
-         wc_s(idW+1)   * dom%overl_areas%elts(idW  +1)%a(2) + &
-         wc_s(idNW+1)  * dom%overl_areas%elts(idNW +1)%a(3) + &
-         wc_s(idS2W+1) * dom%overl_areas%elts(idS2W+1)%a(4) + &
-         wc_s(idSW+1)  * dom%overl_areas%elts(idSW+ 1)%a(1) + &
-         wc_s(idS+1)   * dom%overl_areas%elts(idS  +1)%a(2) + &
-         wc_s(id2SW+1) * dom%overl_areas%elts(id2SW+1)%a(3) + &
-         wc_s(idSE+1)  * dom%overl_areas%elts(idSE +1)%a(4) &
-         ) * dom%areas%elts(id_par+1)%hex_inv
+    associate (ov => dom%overl_areas%elts)
+      wgt = [ &
+           ov(idE+1)  %a(1), ov(idNE+1) %a(2), ov(idN2E+1)%a(3), ov(id2NE+1)%a(4), &
+           ov(idN+1)  %a(1), ov(idW+1)  %a(2), ov(idNW+1) %a(3), ov(idS2W+1)%a(4), &
+           ov(idSW+1) %a(1), ov(idS+1)  %a(2), ov(id2SW+1)%a(3), ov(idSE+1) %a(4) ]
+    end associate
+    hex_inv = dom%areas%elts(id_par+1)%hex_inv
+
+    do m = 1, n_blk
+       associate (x => blk(m)%x, wc => blk(m)%wc)
+         x(id_chd+1) = x(id_par+1) - ( &
+              wc(idE+1)   * wgt(1) + &
+              wc(idNE+1)  * wgt(2) + &
+              wc(idN2E+1) * wgt(3) + &
+              wc(id2NE+1) * wgt(4) + &
+              wc(idN+1)   * wgt(5) + &
+              wc(idW+1)   * wgt(6) + &
+              wc(idNW+1)  * wgt(7) + &
+              wc(idS2W+1) * wgt(8) + &
+              wc(idSW+1)  * wgt(9) + &
+              wc(idS+1)   * wgt(10) + &
+              wc(id2SW+1) * wgt(11) + &
+              wc(idSE+1)  * wgt(12) &
+              ) * hex_inv
+       end associate
+    end do
 
     ! ZERO-node poison build: nothing may read an even node of mask ZERO (a node the transform reads is a CARRIER at
     ! least, mask_mod mask_carriers)
     if (ZERO_POISON_BUILD) then
-       if (dom%mask_n%elts(id_chd+1) == ZERO) scalar(id_chd+1) = ieee_value (1.0_dp, ieee_quiet_nan)
+       if (dom%mask_n%elts(id_chd+1) == ZERO) then
+          do m = 1, n_blk
+             blk(m)%x(id_chd+1) = ieee_value (1.0_dp, ieee_quiet_nan)
+          end do
+       end if
     end if
   end subroutine Prolong_scalar
   
 
   subroutine extra_row_visits (dom, l, velocity)
-    ! inverse_wavelet_transform: Prolong_scalar (velocity false, on scalar and wc_s) or Reconstruct_outer_velo (velocity
-    ! true, on velo and wc_u) at the visits of the extra row that are needed.
+    ! inverse_wavelet_transform: Prolong_scalar (velocity false) or Reconstruct_outer_velo (velocity true), on the block of
+    ! fields (BLOCKS OF FIELDS), at the visits of the extra row that are needed.
     !
     ! A visit at child node (i_chd, j_chd) writes the scalar at that node, or the six outer edges at that node and its
     ! E, NE and N neighbours. The transform visits i_chd, j_chd = 0, 2, .., PATCH_SIZE-2 of every child patch: the slots
@@ -1309,7 +1398,7 @@ nullify (scalar, wc_s)
       use, intrinsic :: ieee_arithmetic, only : ieee_value, ieee_quiet_nan
       integer, intent(in) :: i_chd, j_chd, zero_e
 
-      integer  :: e, id1
+      integer  :: e, id1, m
       real(dp) :: val
 
       if (ZERO_POISON_BUILD) then
@@ -1320,7 +1409,9 @@ nullify (scalar, wc_s)
       do e = 1, EDGE
          if (.not. btest (zero_e, e-1)) cycle
          id1 = idx (i_chd + end_pt(1,1,e), j_chd + end_pt(2,1,e), offs_chd, dims_chd)
-         velo(EDGE*id1+e) = val
+         do m = 1, n_blk
+            blk(m)%x(EDGE*id1+e) = val
+         end do
       end do
     end subroutine zero_first_halves
   end subroutine extra_row_visits
@@ -1438,7 +1529,7 @@ nullify (scalar, wc_s)
 
 
   subroutine fill_unowned_even (dom, l, count_parents)
-! Prolong_scalar with zero wavelets, for slots outside Prolong_scalar's range that no exchange feeds.
+    ! Prolong_scalar with zero wavelets, for slots outside Prolong_scalar's range that no exchange feeds (BLOCKS OF FIELDS).
     !
     ! Reconstruct_scalar reads the even level l+1 nodes at -2 and PATCH_SIZE around each patch. Prolong_scalar
     ! (range 0..PATCH_SIZE) writes those at PATCH_SIZE, with the update step of this patch's own wavelets. The
@@ -1453,15 +1544,19 @@ nullify (scalar, wc_s)
 
     type(Domain), intent(inout) :: dom
     integer,      intent(in)    :: l
-    logical,      intent(in)    :: count_parents ! add to unfed_odd_parents (once per transform: first field only)
+    logical,      intent(in)    :: count_parents ! add to unfed_odd_parents (once per transform: first block only)
 
-    integer                          :: m
+    integer                          :: m, n
     type(Unowned_Even_List), pointer :: slots
 
     slots => unowned_even_slots (dom, l)
     do m = 1, size (slots%chd)
        if (dom%mask_n%elts(slots%chd(m)+1) == FROZEN) cycle ! as Prolong_scalar
-       if (slots%set(m)) scalar(slots%chd(m)+1) = scalar(slots%par(m)+1)
+       if (slots%set(m)) then
+          do n = 1, n_blk
+             blk(n)%x(slots%chd(m)+1) = blk(n)%x(slots%par(m)+1)
+          end do
+       end if
        if (count_parents .and. slots%odd(m)) unfed_odd_parents = unfed_odd_parents + 1
     end do
   end subroutine fill_unowned_even
@@ -1579,7 +1674,8 @@ nullify (scalar, wc_s)
 
 
   subroutine Reconstruct_scalar (dom, i_par, j_par, i_chd, j_chd, zlev, offs_par, dims_par, offs_chd, dims_chd)
-    ! Prolong scalars to fine nodes not existing at coarse scale by interpolating and adding wavelet coefficients
+    ! Prolong scalars to fine nodes not existing at coarse scale by interpolating and adding wavelet coefficients (BLOCKS
+    ! OF FIELDS)
     implicit none
     
     type(Domain),                   intent(inout) :: dom
@@ -1588,6 +1684,8 @@ nullify (scalar, wc_s)
     integer, dimension(2,N_BDRY+1), intent(in)    :: dims_par, dims_chd
 
     integer :: id_chd, idN_chd, idE_chd, idNE_chd, id2N_chd, id2E_chd, id2S_chd, id2W_chd, id2NE_chd
+    integer  :: m
+    real(dp) :: wgt_E(5), wgt_NE(5), wgt_N(5)
 
     id_chd = idx (i_chd, j_chd, offs_chd, dims_chd)
 
@@ -1601,10 +1699,18 @@ nullify (scalar, wc_s)
     id2W_chd  = idx (i_chd-2, j_chd,   offs_chd, dims_chd)
     id2NE_chd = idx (i_chd+2, j_chd+2, offs_chd, dims_chd)
 
+    wgt_E  = node_weights (dom, idE_chd)
+    wgt_NE = node_weights (dom, idNE_chd)
+    wgt_N  = node_weights (dom, idN_chd)
+
     ! Interpolate scalars and add wavelets to reconstruct values at fine scale
-    scalar(idE_chd+1)  = Interp_node (dom, idE_chd,  id_chd,    id2E_chd, id2NE_chd, id2S_chd)  + wc_s(idE_chd+1)
-    scalar(idNE_chd+1) = Interp_node (dom, idNE_chd, id2NE_chd, id_chd,   id2E_chd,  id2N_chd)  + wc_s(idNE_chd+1)
-    scalar(idN_chd+1)  = Interp_node (dom, idN_chd,  id_chd,    id2N_chd, id2W_chd,  id2NE_chd) + wc_s(idN_chd+1)
+    do m = 1, n_blk
+       associate (x => blk(m)%x, wc => blk(m)%wc)
+         x(idE_chd +1) = Interp_node (wgt_E,  x(id_chd   +1), x(id2E_chd+1), x(id2NE_chd+1), x(id2S_chd +1)) + wc(idE_chd +1)
+         x(idNE_chd+1) = Interp_node (wgt_NE, x(id2NE_chd+1), x(id_chd  +1), x(id2E_chd +1), x(id2N_chd +1)) + wc(idNE_chd+1)
+         x(idN_chd +1) = Interp_node (wgt_N,  x(id_chd   +1), x(id2N_chd+1), x(id2W_chd +1), x(id2NE_chd+1)) + wc(idN_chd +1)
+       end associate
+    end do
   end subroutine Reconstruct_scalar
   
 
@@ -1630,13 +1736,16 @@ nullify (scalar, wc_s)
     id2NE_chd = idx (i_chd+2, j_chd+2, offs_chd, dims_chd)
 
     if (dom%mask_n%elts(idE_chd+1) >= ADJZONE) &
-         wc_s(idE_chd+1) = scalar(idE_chd+1) - Interp_node (dom, idE_chd, id_chd, id2E_chd, id2NE_chd, id2S_chd)
+         wc_s(idE_chd+1) = scalar(idE_chd+1) - Interp_node (node_weights (dom, idE_chd), &
+              scalar(id_chd+1), scalar(id2E_chd+1), scalar(id2NE_chd+1), scalar(id2S_chd+1))
 
     if (dom%mask_n%elts(idNE_chd+1) >= ADJZONE) &
-         wc_s(idNE_chd+1) = scalar(idNE_chd+1) - Interp_node (dom, idNE_chd, id2NE_chd, id_chd, id2E_chd, id2N_chd)
+         wc_s(idNE_chd+1) = scalar(idNE_chd+1) - Interp_node (node_weights (dom, idNE_chd), &
+              scalar(id2NE_chd+1), scalar(id_chd+1), scalar(id2E_chd+1), scalar(id2N_chd+1))
 
     if (dom%mask_n%elts(idN_chd+1) >= ADJZONE) &
-         wc_s(idN_chd+1) = scalar(idN_chd+1) - Interp_node (dom, idN_chd, id_chd, id2N_chd, id2W_chd, id2NE_chd)
+         wc_s(idN_chd+1) = scalar(idN_chd+1) - Interp_node (node_weights (dom, idN_chd), &
+              scalar(id_chd+1), scalar(id2N_chd+1), scalar(id2W_chd+1), scalar(id2NE_chd+1))
   end subroutine Compute_scalar_wavelets
   
 
@@ -1660,7 +1769,7 @@ nullify (scalar, wc_s)
 
        if (dom%mask_e%elts(EDGE*id2+e) < ADJZONE) cycle
 
-       u = Interp_outer_velo (dom, i_par, j_par, id2, e, offs_par, dims_par)
+       u = Interp_outer_velo (outer_velo_stencil (dom, i_par, j_par, id2, e, offs_par, dims_par), velo)
 
        wc_u(EDGE*id2+e) = velo(EDGE*id2+e) - u
        wc_u(EDGE*id1+e) = - wc_u(EDGE*id2+e) ! to ensure Restriction(Prolongation) = Identity
@@ -1676,7 +1785,8 @@ nullify (scalar, wc_s)
          dom%mask_e%elts(EDGE*idN_chd+RT+1), dom%mask_e%elts(EDGE*idN_chd+DG+1), dom%mask_e%elts(EDGE*idNE_chd+UP+1)) &
          < ADJZONE) return
 
-    u_inner = Interp_inner_velo (dom, i_par, j_par, offs_par, dims_par, i_chd, j_chd, offs_chd, dims_chd)
+    u_inner = Interp_inner_velo ( &
+         inner_velo_stencil (dom, i_par, j_par, offs_par, dims_par, i_chd, j_chd, offs_chd, dims_chd), velo)
 
     if (dom%mask_e%elts(EDGE*idE_chd+UP+1)  >= ADJZONE) wc_u(EDGE*idE_chd+UP+1)  = velo(EDGE*idE_chd+UP+1)  - u_inner(1)
     if (dom%mask_e%elts(EDGE*idE_chd+DG+1)  >= ADJZONE) wc_u(EDGE*idE_chd+DG+1)  = velo(EDGE*idE_chd+DG+1)  - u_inner(2)
@@ -2369,84 +2479,85 @@ nullify (scalar, wc_s)
 
   
   subroutine Reconstruct_outer_velo (dom, i_par, j_par, i_chd, j_chd, zlev, offs_par, dims_par, offs_chd, dims_chd)
-    ! Reconstruct velocity at 6 outer fine edges by interpolating and adding wavelet coefficients
+    ! Reconstruct velocity at 6 outer fine edges by interpolating and adding wavelet coefficients (BLOCKS OF FIELDS)
     implicit none
     type(Domain),                   intent(inout) :: dom
     integer,                        intent(in)    :: i_par, j_par, i_chd, j_chd, zlev
     integer, dimension(N_BDRY+1),   intent(in)    :: offs_par, offs_chd
     integer, dimension(2,N_BDRY+1), intent(in)    :: dims_par, dims_chd
 
-    integer  :: e, id_par, id1, id2
-    real(dp) :: u
+    integer             :: e, id_par, id1, id2, m
+    type(Outer_Stencil) :: st
     
     id_par = idx (i_par, j_par, offs_par, dims_par)
 
     do e = 1, EDGE
-       id1    = idx (i_chd + end_pt(1,1,e), j_chd + end_pt(2,1,e), offs_chd, dims_chd)
-       id2    = idx (i_chd + end_pt(1,2,e), j_chd + end_pt(2,2,e), offs_chd, dims_chd)
+       id1 = idx (i_chd + end_pt(1,1,e), j_chd + end_pt(2,1,e), offs_chd, dims_chd)
+       id2 = idx (i_chd + end_pt(1,2,e), j_chd + end_pt(2,2,e), offs_chd, dims_chd)
 
-       u = Interp_outer_velo (dom, i_par, j_par, id2, e, offs_par, dims_par)
-       velo(EDGE*id2+e) = u + wc_u(EDGE*id2+e)
-       
-       velo(EDGE*id1+e) = 2 * velo(EDGE*id_par+e) - velo(EDGE*id2+e)  ! to ensure Restriction(Prolongation) = Identity
+       st = outer_velo_stencil (dom, i_par, j_par, id2, e, offs_par, dims_par)
+
+       do m = 1, n_blk
+          associate (u => blk(m)%x, wc => blk(m)%wc)
+            u(EDGE*id2+e) = Interp_outer_velo (st, u) + wc(EDGE*id2+e)
+            u(EDGE*id1+e) = 2 * u(EDGE*id_par+e) - u(EDGE*id2+e) ! to ensure Restriction(Prolongation) = Identity
+          end associate
+       end do
     end do
   end subroutine Reconstruct_outer_velo
 
   
   subroutine Reconstruct_inner_velo (dom, i_par, j_par, i_chd, j_chd, zlev, offs_par, dims_par, offs_chd, dims_chd)
-    ! Reconstruct velocity at 6 inner fine edges by interpolating and adding wavelet coefficients
+    ! Reconstruct velocity at 6 inner fine edges by interpolating and adding wavelet coefficients (BLOCKS OF FIELDS)
     implicit none
     type(Domain),                   intent(inout) :: dom
     integer,                        intent(in)    :: i_par, j_par, i_chd, j_chd, zlev
     integer, dimension(N_BDRY+1),   intent(in)    :: offs_par, offs_chd
     integer, dimension(2,N_BDRY+1), intent(in)    :: dims_par, dims_chd
 
-    integer                :: id_chd, idN_chd, idE_chd, idNE_chd
-    real(dp), dimension(6) :: u_inner
+    integer             :: m, n
+    real(dp)            :: u_inner(6)
+    type(Inner_Stencil) :: st
 
-    id_chd   = idx (i_chd, j_chd, offs_chd, dims_chd)
+    st = inner_velo_stencil (dom, i_par, j_par, offs_par, dims_par, i_chd, j_chd, offs_chd, dims_chd)
 
-    idE_chd  = idx (i_chd+1, j_chd,   offs_chd, dims_chd)
-    idNE_chd = idx (i_chd+1, j_chd+1, offs_chd, dims_chd)
-    idN_chd  = idx (i_chd,   j_chd+1, offs_chd, dims_chd)
-    
-    u_inner = Interp_inner_velo (dom, i_par, j_par, offs_par, dims_par, i_chd, j_chd, offs_chd, dims_chd)
-
-    velo(EDGE*idE_chd +UP+1) = u_inner(1) + wc_u(EDGE*idE_chd +UP+1)
-    velo(EDGE*idE_chd +DG+1) = u_inner(2) + wc_u(EDGE*idE_chd +DG+1)
-    velo(EDGE*idNE_chd+RT+1) = u_inner(3) + wc_u(EDGE*idNE_chd+RT+1)
-    velo(EDGE*idN_chd +RT+1) = u_inner(4) + wc_u(EDGE*idN_chd +RT+1)
-    velo(EDGE*idN_chd +DG+1) = u_inner(5) + wc_u(EDGE*idN_chd +DG+1)
-    velo(EDGE*idNE_chd+UP+1) = u_inner(6) + wc_u(EDGE*idNE_chd+UP+1)
+    do m = 1, n_blk
+       associate (u => blk(m)%x, wc => blk(m)%wc)
+         u_inner = Interp_inner_velo (st, u)
+         do n = 1, 6
+            u(st%edge(n)) = u_inner(n) + wc(st%edge(n))
+         end do
+       end associate
+    end do
   end subroutine Reconstruct_inner_velo
 
   
-  function Interp_inner_velo (dom, i_par, j_par, offs_par, dims_par, i_chd, j_chd, offs_chd, dims_chd) result(val)
-    ! Interpolate inner velocities to fine edges
-    
+  pure function inner_velo_stencil (dom, i_par, j_par, offs_par, dims_par, i_chd, j_chd, offs_chd, dims_chd) result (st)
+    ! Edges, lengths and areas that interpolate the velocity to the 6 inner fine edges of a parent cell: UP and DG of node
+    ! idE and RT of node idNE (parent triangle LORT), RT and DG of node idN and UP of node idNE (parent triangle UPLT)
     implicit none
     
-    type(Domain), intent (in) :: dom
-    integer,      intent(in)  :: i_par, j_par, i_chd, j_chd
-    integer,      intent(in)  :: offs_par(N_BDRY+1), offs_chd(N_BDRY+1)
-    integer,      intent(in)  :: dims_par(2,N_BDRY+1), dims_chd(2,N_BDRY+1)
-    real(dp)                  :: val(6)
+    type(Domain), intent(in) :: dom
+    integer,      intent(in) :: i_par, j_par, i_chd, j_chd
+    integer,      intent(in) :: offs_par(N_BDRY+1), offs_chd(N_BDRY+1)
+    integer,      intent(in) :: dims_par(2,N_BDRY+1), dims_chd(2,N_BDRY+1)
+    type(Inner_Stencil)      :: st
     
-    integer                        :: id, id_par, id1_par, id2_par, t, idN, idE, idNE, idN2E, id2NE, idN2, idE2
-    real(dp), dimension(LORT:UPLT) :: curl_u
+    integer :: id, id_par, id1_par, id2_par, n, t, idN, idE, idNE, idN2E, id2NE, idN2, idE2
 
-    id_par = idx(i_par, j_par, offs_par, dims_par)
+    id_par = idx (i_par, j_par, offs_par, dims_par)
 
-    curl_u = 0.0_dp
     do t = LORT, UPLT
        id1_par = idx (i_par-t+1, j_par,   offs_par, dims_par)
        id2_par = idx (i_par,     j_par+t, offs_par, dims_par)
-       curl_u(t) = (velo(EDGE*id_par +DG+1)*dom%len%elts(EDGE*id_par+DG+1) &
-                  + velo(EDGE*id1_par+UP+1)*dom%len%elts(EDGE*id1_par+UP+1) &
-                  + velo(EDGE*id2_par+RT+1)*dom%len%elts(EDGE*id2_par+RT+1)) / dom%triarea%elts(TRIAG*id_par+t+1)
+       st%par(:,t) = [EDGE*id_par+DG+1, EDGE*id1_par+UP+1, EDGE*id2_par+RT+1]
+       st%triarea_par(t) = dom%triarea%elts(TRIAG*id_par+t+1)
+       do n = 1, 3
+          st%len_par(n,t) = dom%len%elts(st%par(n,t))
+       end do
     end do
 
-    id = idx (i_chd, j_chd, offs_chd, dims_chd)
+    id    = idx (i_chd,   j_chd,   offs_chd, dims_chd)
     
     idE   = idx (i_chd+1, j_chd,   offs_chd, dims_chd)
     idNE  = idx (i_chd+1, j_chd+1, offs_chd, dims_chd)
@@ -2457,64 +2568,90 @@ nullify (scalar, wc_s)
     idN2  = idx (i_chd,   j_chd+2, offs_chd, dims_chd)
     idE2  = idx (i_chd+2, j_chd,   offs_chd, dims_chd)
 
-    val(1) = (dom%triarea%elts(TRIAG*id+LORT+1) * curl_u(LORT) &
-         - velo(EDGE*id+RT+1) * dom%len%elts(EDGE*id+RT+1) - velo(EDGE*id+DG+1) * dom%len%elts(EDGE*id+DG+1)) &
-         / dom%len%elts(EDGE*idE+UP+1)
+    st%edge = [EDGE*idE+UP+1, EDGE*idE +DG+1, EDGE*idNE +RT+1, EDGE*idN+RT+1, EDGE*idN +DG+1, EDGE*idNE +UP+1]
+    st%a    = [EDGE*id +RT+1, EDGE*idE +RT+1, EDGE*idNE +DG+1, EDGE*id +UP+1, EDGE*idN +UP+1, EDGE*idNE +DG+1]
+    st%b    = [EDGE*id +DG+1, EDGE*idE2+UP+1, EDGE*idN2E+UP+1, EDGE*id +DG+1, EDGE*idN2+RT+1, EDGE*id2NE+RT+1]
 
-    val(2) = (dom%triarea%elts(TRIAG*idE+LORT+1) * curl_u(LORT) &
-         - velo(EDGE*idE+RT+1) * dom%len%elts(EDGE*idE+RT+1) - velo(EDGE*idE2+UP+1) * dom%len%elts(EDGE*idE2+UP+1)) &
-         / dom%len%elts(EDGE*idE+DG+1)
+    associate (area => dom%triarea%elts)
+      st%triarea = [area(TRIAG*id+LORT+1), area(TRIAG*idE+LORT+1), area(TRIAG*idNE+LORT+1), &
+                    area(TRIAG*id+UPLT+1), area(TRIAG*idN+UPLT+1), area(TRIAG*idNE+UPLT+1)]
+    end associate
 
-    val(3) = (dom%triarea%elts(TRIAG*idNE+LORT+1) * curl_u(LORT) &
-         - velo(EDGE*idNE+DG+1) * dom%len%elts(EDGE*idNE+DG+1) - velo(EDGE*idN2E+UP+1) * dom%len%elts(EDGE*idN2E+UP+1)) &
-         / dom%len%elts(EDGE*idNE+RT+1)
+    do n = 1, 6
+       st%len(n)   = dom%len%elts(st%edge(n))
+       st%len_a(n) = dom%len%elts(st%a(n))
+       st%len_b(n) = dom%len%elts(st%b(n))
+    end do
+  end function inner_velo_stencil
 
-    val(4) = (dom%triarea%elts(TRIAG*id+UPLT+1) * curl_u(UPLT) &
-         - velo(EDGE*id+UP+1) * dom%len%elts(EDGE*id+UP+1) - velo(EDGE*id+DG+1) * dom%len%elts(EDGE*id+DG+1)) &
-         / dom%len%elts(EDGE*idN+RT+1)
 
-    val(5) = (dom%triarea%elts(TRIAG*idN+UPLT+1) * curl_u(UPLT) &
-         - velo(EDGE*idN+UP+1) * dom%len%elts(EDGE*idN+UP+1) - velo(EDGE*idN2+RT+1) * dom%len%elts(EDGE*idN2+RT+1)) &
-         / dom%len%elts(EDGE*idN+DG+1)
+  pure function Interp_inner_velo (st, u) result (val)
+    ! Interpolate the velocity u to the 6 inner fine edges of a parent cell
+    implicit none
+    type(Inner_Stencil), intent(in) :: st
+    real(dp),            intent(in) :: u(:)
+    real(dp)                        :: val(6)
 
-    val(6) = (dom%triarea%elts(TRIAG*idNE+UPLT+1) * curl_u(UPLT) &
-         - velo(EDGE*idNE+DG+1) * dom%len%elts(EDGE*idNE+DG+1) - velo(EDGE*id2NE+RT+1) * dom%len%elts(EDGE*id2NE+RT+1)) &
-         / dom%len%elts(EDGE*idNE+UP+1)
+    integer  :: n, t
+    real(dp) :: curl_u(LORT:UPLT)
+
+    do t = LORT, UPLT
+       curl_u(t) = (u(st%par(1,t)) * st%len_par(1,t) &
+                  + u(st%par(2,t)) * st%len_par(2,t) &
+                  + u(st%par(3,t)) * st%len_par(3,t)) / st%triarea_par(t)
+    end do
+
+    do n = 1, 6
+       t = merge (LORT, UPLT, n <= 3)
+       val(n) = (st%triarea(n) * curl_u(t) - u(st%a(n)) * st%len_a(n) - u(st%b(n)) * st%len_b(n)) / st%len(n)
+    end do
   end function Interp_inner_velo
 
   
-  function Interp_outer_velo (dom, i_par, j_par, ide, e, offs, dims) result(val)
-    ! Interpolate outer velocities to fine edge EDGE*ide + e
+  pure function outer_velo_stencil (dom, i_par, j_par, ide, e, offs, dims) result (st)
+    ! Parent edges and weights that interpolate the velocity at the outer fine edge EDGE*ide + e
     implicit none
     
     type(Domain),                   intent(in) :: dom
     integer,                        intent(in) :: i_par, j_par, ide, e
     integer, dimension(N_BDRY+1),   intent(in) :: offs
     integer, dimension(2,N_BDRY+1), intent(in) :: dims
-    real(dp)                                   :: val
+    type(Outer_Stencil)                        :: st
 
-    real(dp), dimension(9) :: wgt
+    st%wgt = Iu_Base_Wgt + real (dom%I_u_wgt%elts(ide+1)%enc, kind=dp)
 
-    wgt = Iu_Base_Wgt + real (dom%I_u_wgt%elts(ide+1)%enc, kind=dp)
+    st%edge(1) = EDGE * idx (i_par, j_par, offs, dims) + e
+    st%edge(2) = ed_idx (i_par + end_pt(1,2,e), j_par + end_pt(2,2,e), hex_sides(:,hex_s_offs(e)+2+1), offs, dims) + 1
+    st%edge(3) = ed_idx (i_par + end_pt(1,1,e), j_par + end_pt(2,1,e), hex_sides(:,hex_s_offs(e)+3+1), offs, dims) + 1
+    st%edge(4) = ed_idx (i_par + end_pt(1,1,e), j_par + end_pt(2,1,e), hex_sides(:,hex_s_offs(e)+5+1), offs, dims) + 1
+    st%edge(5) = ed_idx (i_par + end_pt(1,2,e), j_par + end_pt(2,2,e), hex_sides(:,hex_s_offs(e)+0+1), offs, dims) + 1
+    st%edge(6) = ed_idx (i_par + opp_no(1,1,e), j_par + opp_no(2,1,e), hex_sides(:,hex_s_offs(e)+1+1), offs, dims) + 1
+    st%edge(7) = ed_idx (i_par + end_pt(1,1,e), j_par + end_pt(2,1,e), hex_sides(:,hex_s_offs(e)+2+1), offs, dims) + 1
+    st%edge(8) = ed_idx (i_par + end_pt(1,2,e), j_par + end_pt(2,2,e), hex_sides(:,hex_s_offs(e)+3+1), offs, dims) + 1
+    st%edge(9) = ed_idx (i_par + opp_no(1,1,e), j_par + opp_no(2,1,e), hex_sides(:,hex_s_offs(e)+4+1), offs, dims) + 1
+    st%edge(10)= ed_idx (i_par + opp_no(1,2,e), j_par + opp_no(2,2,e), hex_sides(:,hex_s_offs(e)+4+1), offs, dims) + 1
+    st%edge(11)= ed_idx (i_par + end_pt(1,2,e), j_par + end_pt(2,2,e), hex_sides(:,hex_s_offs(e)+5+1), offs, dims) + 1
+    st%edge(12)= ed_idx (i_par + end_pt(1,1,e), j_par + end_pt(2,1,e), hex_sides(:,hex_s_offs(e)+0+1), offs, dims) + 1
+    st%edge(13)= ed_idx (i_par + opp_no(1,2,e), j_par + opp_no(2,2,e), hex_sides(:,hex_s_offs(e)+1+1), offs, dims) + 1
+  end function outer_velo_stencil
 
-   val = sum (wgt * [ &
-         velo(EDGE * idx(i_par, j_par, offs, dims) + e), &
-         velo(ed_idx(i_par + end_pt(1,2,e), j_par + end_pt(2,2,e), hex_sides(:,hex_s_offs(e)+2+1), offs, dims) + 1), &
-         velo(ed_idx(i_par + end_pt(1,1,e), j_par + end_pt(2,1,e), hex_sides(:,hex_s_offs(e)+3+1), offs, dims) + 1), &
-         velo(ed_idx(i_par + end_pt(1,1,e), j_par + end_pt(2,1,e), hex_sides(:,hex_s_offs(e)+5+1), offs, dims) + 1), &
-         velo(ed_idx(i_par + end_pt(1,2,e), j_par + end_pt(2,2,e), hex_sides(:,hex_s_offs(e)+0+1), offs, dims) + 1), &
-         
-         velo(ed_idx(i_par + opp_no(1,1,e), j_par + opp_no(2,1,e), hex_sides(:,hex_s_offs(e)+1+1), offs, dims) + 1) - &
-         velo(ed_idx(i_par + end_pt(1,1,e), j_par + end_pt(2,1,e), hex_sides(:,hex_s_offs(e)+2+1), offs, dims) + 1), &
-         
-         velo(ed_idx(i_par + end_pt(1,2,e), j_par + end_pt(2,2,e), hex_sides(:,hex_s_offs(e)+3+1), offs, dims) + 1) - &
-         velo(ed_idx(i_par + opp_no(1,1,e), j_par + opp_no(2,1,e), hex_sides(:,hex_s_offs(e)+4+1), offs, dims) + 1), &
-         
-         velo(ed_idx(i_par + opp_no(1,2,e), j_par + opp_no(2,2,e), hex_sides(:,hex_s_offs(e)+4+1), offs, dims) + 1) - &
-         velo(ed_idx(i_par + end_pt(1,2,e), j_par + end_pt(2,2,e), hex_sides(:,hex_s_offs(e)+5+1), offs, dims) + 1), &
-         
-         velo(ed_idx(i_par + end_pt(1,1,e), j_par + end_pt(2,1,e), hex_sides(:,hex_s_offs(e)+0+1), offs, dims) + 1) - &
-         velo(ed_idx(i_par + opp_no(1,2,e), j_par + opp_no(2,2,e), hex_sides(:,hex_s_offs(e)+1+1), offs, dims) + 1) ])
+
+  pure real(dp) function Interp_outer_velo (st, u)
+    ! Interpolate the velocity u to an outer fine edge. The sum starts from zero, which decides the sign of a zero result
+    implicit none
+    type(Outer_Stencil), intent(in) :: st
+    real(dp),            intent(in) :: u(:)
+
+    Interp_outer_velo = 0.0_dp &
+         + st%wgt(1) *  u(st%edge(1)) &
+         + st%wgt(2) *  u(st%edge(2)) &
+         + st%wgt(3) *  u(st%edge(3)) &
+         + st%wgt(4) *  u(st%edge(4)) &
+         + st%wgt(5) *  u(st%edge(5)) &
+         + st%wgt(6) * (u(st%edge(6))  - u(st%edge(7))) &
+         + st%wgt(7) * (u(st%edge(8))  - u(st%edge(9))) &
+         + st%wgt(8) * (u(st%edge(10)) - u(st%edge(11))) &
+         + st%wgt(9) * (u(st%edge(12)) - u(st%edge(13)))
   end function Interp_outer_velo
 
   
@@ -3007,17 +3144,24 @@ nullify (scalar, wc_s)
   end subroutine normalize2
   
 
-  real(dp) function Interp_node (dom, id, id1, id2, id3, id4)
-    ! Interpolation at nodes
+  pure function node_weights (dom, id) result (wgt)
+    ! Weights of Interp_node at node id (from 0)
+    implicit none
     type(Domain), intent(in) :: dom
-    integer,      intent(in) :: id, id1, id2, id3, id4
+    integer,      intent(in) :: id
+    real(dp)                 :: wgt(5)
 
-    Interp_node = ( &
-         dom%overl_areas%elts(id+1)%a(1) * scalar(id1+1) + &
-         dom%overl_areas%elts(id+1)%a(2) * scalar(id2+1) + &
-         dom%overl_areas%elts(id+1)%a(3) * scalar(id3+1) + &
-         dom%overl_areas%elts(id+1)%a(4) * scalar(id4+1) &
-         ) * dom%areas%elts(id+1)%hex_inv
+    wgt(1:4) = dom%overl_areas%elts(id+1)%a(1:4)
+    wgt(5)   = dom%areas%elts(id+1)%hex_inv
+  end function node_weights
+
+
+  pure real(dp) function Interp_node (wgt, x1, x2, x3, x4)
+    ! Interpolation at a node from the values at four nodes, with the weights of node_weights
+    implicit none
+    real(dp), intent(in) :: wgt(5), x1, x2, x3, x4
+
+    Interp_node = (wgt(1) * x1 + wgt(2) * x2 + wgt(3) * x3 + wgt(4) * x4) * wgt(5)
   end function Interp_node
 
   
