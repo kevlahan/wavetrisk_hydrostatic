@@ -27,11 +27,16 @@ module utils_mod
   public :: pressure_i, dA_i, interp, interp_e, interp_latlon_UVW, latlon2uvw
   public :: interp_UVW_latlon, uvw2zonal_merid, vort_triag_to_hex
   public :: hex_pedlen, hex_len, hex_dx, hex_perim, hex2tri, hex2tri2, tri_perim
-  public :: equals_float_field, nu_scale, smoothing_rbf, wrapij, radial_basis_fun
+  public :: equals_float_field, nu_scale, nu_trend, set_nu_trend, smoothing_rbf, wrapij, radial_basis_fun
   public :: cal_rx0_max, cal_rx1_max
 
   real(dp)                                  :: rx0_max_loc, rx1_max_loc
   real(dp), dimension(:), pointer           :: val1, val2
+
+  ! nu_scale (type, zlev) of every type (S_MASS, S_TEMP, S_DIVU, S_ROTU) and layer, for the kernels of the trend: it is the
+  ! same at every node. set_nu_trend sets it at the start of each trend evaluation (multi_level_mod, trend_ml), so it
+  ! always belongs to the present dt
+  real(dp), allocatable                     :: nu_trend(:,:) ! (type, layer)
   
   interface zero_float
      procedure :: zero_float_0, zero_float_1, zero_float_2
@@ -941,6 +946,20 @@ contains
        val = 0.0_dp
     end select
   end function nu_scale
+
+
+  subroutine set_nu_trend
+    ! Sets nu_trend, the viscosities that the kernels of the trend use
+    implicit none
+    integer :: k, type
+
+    if (.not. allocated (nu_trend)) allocate (nu_trend(size (C_visc,1),zlevels))
+    do k = 1, zlevels
+       do type = 1, size (C_visc,1)
+          nu_trend(type,k) = nu_scale (type, k)
+       end do
+    end do
+  end subroutine set_nu_trend
 
   
   subroutine smoothing_rbf (dx, npts, nsmth, data)

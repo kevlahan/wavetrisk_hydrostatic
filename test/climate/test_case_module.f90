@@ -23,7 +23,7 @@ module test_case_mod
   use NCAR_topo_mod,           only : assign_NCAR_topo
   use physics_Held_Suarez_mod, only : cal_theta_eq, delta_T, delta_theta, k_a, k_f, k_s, sigma_b, sigma_t, T_mean, T_tropo
   use sso_mod,                 only : blocking_drag, cal_sso_param, wave_drag
-  use utils_mod,               only : nu_scale
+  use utils_mod,               only : nu_scale, nu_trend
 
   use init_mod,                only : apply_initial_conditions, initialize_a_b_vert, initialize_dt_viscosity,  &
        initialize_thresholds, physics_scalar_flux, physics_velo_source, set_thresholds, surf_geopot, z_coords, update, dump, load
@@ -104,6 +104,7 @@ contains
 
     integer  :: d
     real(dp) :: d_e(EDGE), grad(EDGE), l_e(EDGE)
+    real(dp) :: s(0:EDGE) ! the scalar at nodes id, idE, idNE, idN
     logical  :: local_type
 
     if (present(type)) then
@@ -118,8 +119,8 @@ contains
     
     if (Laplace_sclr /= 0) then
        if (.not.local_type) then ! usual flux at edges E, NE, N
-          l_e =  dom%pedlen%elts(id_edge(id))
-          d_e =  dom%len%elts   (id_edge(id))
+          l_e = dom%pedlen%elts(EDGE*id+RT+1:EDGE*id+UP+1)
+          d_e = dom%len%elts   (EDGE*id+RT+1:EDGE*id+UP+1)
        else ! flux at SW corner
           l_e(RT+1) = dom%pedlen%elts(EDGE*idE +RT+1)
           l_e(DG+1) = dom%pedlen%elts(EDGE*idNE+DG+1)
@@ -129,27 +130,22 @@ contains
           d_e(DG+1) =  - dom%len%elts(EDGE*idNE+DG+1)
           d_e(UP+1) =  - dom%len%elts(EDGE*idN +UP+1)
        end if
-       ! Calculate gradients
+       ! Calculate gradients (here and not in a function of the field, which the compiler does not inline)
        if (Laplace_sclr == 1) then
-          grad = grad_physics (q(v,zlev)%data(d)%elts)
-       elseif (Laplace_sclr == 2) then
-          grad = grad_physics (Laplacian_scalar(v)%data(d)%elts)
+          associate (x => q(v,zlev)%data(d)%elts)
+            s = [x(id+1), x(idE+1), x(idNE+1), x(idN+1)]
+          end associate
+       else
+          associate (x => Laplacian_scalar(v)%data(d)%elts)
+            s = [x(id+1), x(idE+1), x(idNE+1), x(idN+1)]
+          end associate
        end if
-       flux = (-1)**Laplace_sclr * nu_scale (v, zlev) * grad * l_e
+       grad(RT+1) = (s(1) - s(0)) / d_e(RT+1)
+       grad(DG+1) = (s(0) - s(2)) / d_e(DG+1)
+       grad(UP+1) = (s(3) - s(0)) / d_e(UP+1)
+
+       flux = (-1)**Laplace_sclr * nu_trend(v,zlev) * grad * l_e
     end if
-    
-  contains
-    
-    function grad_physics (scalar) result(val)
-      implicit none
-      real(dp), intent(in) :: scalar(:)
-      real(dp)             :: val(EDGE)
-      
-      val(RT+1) = (scalar(idE+1) - scalar(id  +1)) / d_e(RT+1)
-      val(DG+1) = (scalar(id +1) - scalar(idNE+1)) / d_e(DG+1)
-      val(UP+1) = (scalar(idN+1) - scalar(id  +1)) / d_e(UP+1)
-    end function grad_physics
-    
   end function physics_scalar_flux_case
 
   
@@ -180,7 +176,7 @@ contains
     source = 0.0_dp
 
     if (Laplace_divu /= 0) then
-       nu_divu = nu_scale (S_DIVU, zlev)
+       nu_divu = nu_trend(S_DIVU,zlev)
 
        ! Laplace_divu = 1: the diffusion number is C_divu_penta in place of C_visc(S_DIVU,zlev) at the nodes less than
        ! 1.5 dx_avg(min_level) from a pentagon, to avoid spurious vorticity generation there (nu_scale is proportional
@@ -192,7 +188,7 @@ contains
        source = (-1)**(Laplace_divu-1) * nu_divu * grad_divu ()
     end if
 
-    if (Laplace_rotu /= 0) source = source - (-1)**(Laplace_rotu-1) * nu_scale (S_ROTU, zlev) * curl_rotu ()
+    if (Laplace_rotu /= 0) source = source - (-1)**(Laplace_rotu-1) * nu_trend(S_ROTU,zlev) * curl_rotu ()
     
   contains
     

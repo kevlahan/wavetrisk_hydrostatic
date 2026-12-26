@@ -7,7 +7,7 @@ module domain_ops_mod
   use kind_mod,    only : dp
 
   use shared_mod, only : N_BDRY, BDRY_THICKNESS, EDGE, level_start, level_end, IMINUS, IPLUS, JMINUS, JPlUS,  N_CHDRN, &
-       NONE, NORTHEAST, NORTHWEST, POLE, SOUTHEAST, TRSK, ADJZONE
+       NONE, NORTHEAST, NORTHWEST, POLE, SOUTHEAST, TRSK, ADJZONE, RT, DG, UP
 
   use domain_mod, only : chd_offs, Domain, get_offs_Domain, get_offs_Domain5, grid, idx
   use patch_mod,  only : PATCH_SIZE
@@ -414,7 +414,9 @@ contains
     type(Domain), intent(in) :: dom
     integer,      intent(in) :: id
 
-    computed_owner = dom%mask_n%elts(id+1) >= TRSK .or. maxval (dom%mask_e%elts(EDGE*id+1:EDGE*id+EDGE)) >= TRSK
+    ! max of the values: maxval of the section is a loop, and this is called at every node, layer and stage
+    computed_owner = max (dom%mask_n%elts(id+1), &
+         dom%mask_e%elts(EDGE*id+RT+1), dom%mask_e%elts(EDGE*id+DG+1), dom%mask_e%elts(EDGE*id+UP+1)) >= TRSK
   end function computed_owner
 
 
@@ -424,7 +426,8 @@ contains
     type(Domain), intent(in) :: dom
     integer,      intent(in) :: id
 
-    kept_owner = maxval (dom%mask_e%elts(EDGE*id+1:EDGE*id+EDGE)) >= ADJZONE
+    kept_owner = max ( &
+         dom%mask_e%elts(EDGE*id+RT+1), dom%mask_e%elts(EDGE*id+DG+1), dom%mask_e%elts(EDGE*id+UP+1)) >= ADJZONE
   end function kept_owner
 
 

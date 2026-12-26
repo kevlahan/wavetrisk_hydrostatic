@@ -1258,6 +1258,7 @@ contains
 
     integer  :: d
     real(dp) :: d_e(EDGE), grad(EDGE), l_e(EDGE)
+    real(dp) :: s(0:EDGE) ! the scalar at nodes id, idE, idNE, idN
     logical  :: local_type
 
     if (present(type)) then
@@ -1272,8 +1273,8 @@ contains
     
     if (Laplace_sclr /= 0) then
        if (.not.local_type) then ! usual flux at edges E, NE, N
-          l_e =  dom%pedlen%elts(id_edge(id))
-          d_e =  dom%len%elts   (id_edge(id))
+          l_e = dom%pedlen%elts(EDGE*id+RT+1:EDGE*id+UP+1)
+          d_e = dom%len%elts   (EDGE*id+RT+1:EDGE*id+UP+1)
        else ! flux at SW corner
           l_e(RT+1) = dom%pedlen%elts(EDGE*idE +RT+1)
           l_e(DG+1) = dom%pedlen%elts(EDGE*idNE+DG+1)
@@ -1283,27 +1284,22 @@ contains
           d_e(DG+1) =  - dom%len%elts(EDGE*idNE+DG+1)
           d_e(UP+1) =  - dom%len%elts(EDGE*idN +UP+1)
        end if
-       ! Calculate gradients
+       ! Calculate gradients (here and not in a function of the field, which the compiler does not inline)
        if (Laplace_sclr == 1) then
-          grad = grad_physics (q(v,zlev)%data(d)%elts)
-       elseif (Laplace_sclr == 2) then
-          grad = grad_physics (Laplacian_scalar(v)%data(d)%elts)
+          associate (x => q(v,zlev)%data(d)%elts)
+            s = [x(id+1), x(idE+1), x(idNE+1), x(idN+1)]
+          end associate
+       else
+          associate (x => Laplacian_scalar(v)%data(d)%elts)
+            s = [x(id+1), x(idE+1), x(idNE+1), x(idN+1)]
+          end associate
        end if
-       flux = (-1)**Laplace_sclr * nu_scale (v, zlev) * grad * l_e
-    end if
-    
-  contains
-    
-    function grad_physics (scalar) result(val)
-      implicit none
-      real(dp), intent(in) :: scalar(:)
-      real(dp)             :: val(EDGE)
+       grad(RT+1) = (s(1) - s(0)) / d_e(RT+1)
+       grad(DG+1) = (s(0) - s(2)) / d_e(DG+1)
+       grad(UP+1) = (s(3) - s(0)) / d_e(UP+1)
 
-      val(RT+1) = (scalar(idE+1) - scalar(id+1))   / d_e(RT+1)
-      val(DG+1) = (scalar(id+1)  - scalar(idNE+1)) / d_e(DG+1)
-      val(UP+1) = (scalar(idN+1) - scalar(id+1))   / d_e(UP+1)
-    end function grad_physics
-    
+       flux = (-1)**Laplace_sclr * nu_trend(v,zlev) * grad * l_e
+    end if
   end function physics_scalar_flux_case
 
   function physics_velo_source_case (dom, i, j, zlev, offs, dims) result(source)
@@ -1330,10 +1326,10 @@ contains
     horiz_diffusion = 0.0_dp
     
     if (Laplace_divu /= 0) horiz_diffusion = &  
-         + (-1)**(Laplace_divu-1) * nu_scale (S_DIVU, zlev) * grad_divu ()
+         + (-1)**(Laplace_divu-1) * nu_trend(S_DIVU,zlev) * grad_divu ()
 
     if (Laplace_rotu /= 0) horiz_diffusion =  horiz_diffusion  + &
-         - (-1)**(Laplace_rotu-1) * nu_scale (S_ROTU, zlev) * curl_rotu ()
+         - (-1)**(Laplace_rotu-1) * nu_trend(S_ROTU,zlev) * curl_rotu ()
 
     ! Vertical diffusion
     if (vert_diffuse) then ! using vertical diffusion module
@@ -1375,7 +1371,7 @@ contains
     end if
 
     ! Penalization (friction = 1/dt)
-    penal = - penal_edge(zlev)%data(d)%elts(id_edge(id)) / dt * velo(id_edge(id))
+    penal = - penal_edge(zlev)%data(d)%elts(EDGE*id+RT+1:EDGE*id+UP+1) / dt * velo(EDGE*id+RT+1:EDGE*id+UP+1)
 
     source = horiz_diffusion + vert_diffusion + penal
     

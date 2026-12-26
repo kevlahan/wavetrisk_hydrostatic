@@ -18,6 +18,7 @@ module multi_level_mod
   use ops_mod,         only : du_grad, du_source, post_step1, scalar_trend, step1, rskip, rskip_on, &
        RSKIP_STEP1, RSKIP_FLUX, RSKIP_GRAD
   use patch_mod,       only : PATCH_SIZE
+  use utils_mod,       only : set_nu_trend
   use zero_poison_mod, only : poison_trend
   use computed_runs_mod, only : zero_unfed_halo
   
@@ -87,6 +88,8 @@ contains
     ! elsewhere, and nothing reads the trend there (the Runge-Kutta updates of time_integr_mod skip those slots)
     call poison_trend (dq) ! ZERO-node poison build only (zero_poison_mod): NaN in the trend where it is not computed
     call zero_unfed_halo (dq) ! the unfed halo slots that the flux restriction reads hold zero (computed_runs_mod)
+
+    call set_nu_trend ! the viscosities of this evaluation
 
     ! Compute surface pressure on all grids
     call cal_surf_press (q(1:N_VARIABLE,1:zlevels))

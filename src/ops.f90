@@ -15,7 +15,7 @@ module ops_mod
   use init_mod,        only : physics_scalar_flux, physics_velo_source, surf_geopot
   
   use domain_mod, only : bernoulli, Domain, Float_Field, grid, sides_dims, exner, exner_fun, h_flux, h_mflux, horiz_flux, ke, &
-       mass, mean_m, temp, mean_t, dscalar, dvelo, scalar, sol, sol_mean, topography, Laplacian, qe, velo, vort, idx, id_edge
+       mass, mean_m, temp, mean_t, dscalar, dvelo, scalar, sol, sol_mean, topography, Laplacian, qe, velo, vort, idx
   use zero_poison_mod, only : ZERO_POISON_BUILD
   use, intrinsic :: ieee_arithmetic, only : ieee_value, ieee_quiet_nan
 
@@ -223,7 +223,6 @@ contains
       
       integer  :: idE, idN, idNE, idS, idSW, idW
       integer  :: d, id_i, idE_i, idN_i, idNE_i, idS_i, idW_i, k
-      integer  :: id_rhodz(0:NORTHEAST)
       real(dp) :: circ_LORT, circ_UPLT, Phi_k, dz, dz0
       real(dp) :: u_prim_UP_E, u_prim_RT_N
       real(dp) :: csq(0:EDGE) , phi(0:EDGE) 
@@ -351,9 +350,15 @@ contains
          vort(TRIAG*idW+LORT+1) = circ_W_LORT / dom%triarea%elts(TRIAG*idW+LORT+1)
          vort(TRIAG*idS+UPLT+1) = circ_S_UPLT / dom%triarea%elts(TRIAG*idS+UPLT+1)
       elseif (itype == 0) then ! standard
-         id_rhodz = [ id, idN, idE, idS, idW, idNE ]
-         do v = scalars(1), scalars(2)
-            rho_dz(0:NORTHEAST,v) = q(v,zlev)%data(d)%elts(id_rhodz+1) + sol_mean(v,zlev)%data(d)%elts(id_rhodz+1)
+         do v = scalars(1), scalars(2) ! written out node by node: an index array costs more than the sums
+            associate (s_pert => q(v,zlev)%data(d)%elts, s_mean => sol_mean(v,zlev)%data(d)%elts)
+              rho_dz(0,        v) = s_pert(id_i  ) + s_mean(id_i  )
+              rho_dz(NORTH,    v) = s_pert(idN_i ) + s_mean(idN_i )
+              rho_dz(EAST,     v) = s_pert(idE_i ) + s_mean(idE_i )
+              rho_dz(SOUTH,    v) = s_pert(idS_i ) + s_mean(idS_i )
+              rho_dz(WEST,     v) = s_pert(idW_i ) + s_mean(idW_i )
+              rho_dz(NORTHEAST,v) = s_pert(idNE_i) + s_mean(idNE_i)
+            end associate
          end do
 
          u_dual_RT    = velo(EDGE*id+RT+1)   * dom%pedlen%elts(EDGE*id+RT+1)
@@ -899,12 +904,10 @@ contains
     integer,      intent(in)    :: dims(2,N_BDRY+1)
 
     integer  :: id
-    integer  :: id_e(EDGE)
     real(dp) :: Qperp_e(EDGE), physics(EDGE)
     
     id   =  idx (i, j, offs, dims)
     if (.not. kept_owner (dom, id)) return ! KEPT EDGES
-    id_e = id_edge (id)
     
     ! Calculate Q_perp
     Qperp_e = Qperp (dom, i, j, z_null, offs, dims)
@@ -913,7 +916,7 @@ contains
     physics = physics_velo_source (dom, i, j, zlev, offs, dims)
 
     ! Trend
-    dvelo(id_e) = - Qperp_e + physics * dom%len%elts(id_e)
+    dvelo(EDGE*id+RT+1:EDGE*id+UP+1) = - Qperp_e + physics * dom%len%elts(EDGE*id+RT+1:EDGE*id+UP+1)
   end subroutine du_source
 
   
@@ -928,18 +931,16 @@ contains
     integer,      intent(in)    :: dims(2,N_BDRY+1)
 
     integer  :: id, idE, idN, idNE
-    integer  :: id_e(EDGE)
     real(dp) :: gradB(EDGE), gradE(EDGE), theta_e(EDGE)
     real(dp) :: rho_dz(0:NORTHEAST), rho_dz_theta(0:NORTHEAST) , theta(0:NORTHEAST) 
 
     id   = idx (i, j, offs, dims)
     if (.not. kept_owner (dom, id)) return ! KEPT EDGES
-    id_e = id_edge (id)
 
     ! Restricted parent edges (RESTRICTION-COVERED COARSE WORK): restrict_velocity_trend sets the trend
     if (rskip_on) then
        if (btest (rskip(id+1), RSKIP_GRAD)) then
-          if (ZERO_POISON_BUILD) dvelo(id_e) = ieee_value (1.0_dp, ieee_quiet_nan)
+          if (ZERO_POISON_BUILD) dvelo(EDGE*id+RT+1:EDGE*id+UP+1) = ieee_value (1.0_dp, ieee_quiet_nan)
           return
        end if
     end if
@@ -948,8 +949,15 @@ contains
     idN  = idx (i,   j+1, offs, dims)
     idNE = idx (i+1, j+1, offs, dims)
 
-    rho_dz(0:NORTHEAST)       = mean_m([id,idN,idE,id,id,idNE]+1) + mass([id,idN,idE,id,id,idNE]+1)
-    rho_dz_theta(0:NORTHEAST) = mean_t([id,idN,idE,id,id,idNE]+1) + temp([id,idN,idE,id,id,idNE]+1)
+    rho_dz(0)         = mean_m(id  +1) + mass(id  +1)
+    rho_dz(NORTH)     = mean_m(idN +1) + mass(idN +1)
+    rho_dz(EAST)      = mean_m(idE +1) + mass(idE +1)
+    rho_dz(NORTHEAST) = mean_m(idNE+1) + mass(idNE+1)
+
+    rho_dz_theta(0)         = mean_t(id  +1) + temp(id  +1)
+    rho_dz_theta(NORTH)     = mean_t(idN +1) + temp(idN +1)
+    rho_dz_theta(EAST)      = mean_t(idE +1) + temp(idE +1)
+    rho_dz_theta(NORTHEAST) = mean_t(idNE+1) + temp(idNE+1)
 
     ! See DYNAMICO between (23)-(25), geopotential still known from step1_up
     ! the theta multiplying the Exner gradient is the edge-averaged non-mass-weighted potential temperature
@@ -968,7 +976,8 @@ contains
     gradE = gradi_e (exner,     dom, i, j, offs, dims)
 
     ! Trend
-    dvelo(id_e) = dvelo(id_e) / dom%len%elts(id_e) - gradB - theta_e * gradE
+    dvelo(EDGE*id+RT+1:EDGE*id+UP+1) = dvelo(EDGE*id+RT+1:EDGE*id+UP+1) / dom%len%elts(EDGE*id+RT+1:EDGE*id+UP+1) &
+         - gradB - theta_e * gradE
   end subroutine du_grad
 
   
