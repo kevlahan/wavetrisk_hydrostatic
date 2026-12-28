@@ -13,7 +13,7 @@ module mask_mod
   use shared_mod, only : ADJSPACE, ADJZONE, BDRY_THICKNESS, EDGE, N_BDRY, TOLRNZ, RT, DG, UP, TRSK, RESTRCT, ZERO, z_null, &
        CARRIER, IJMINUS, IJPLUS, IMINUS, IMINUSJPLUS, IPLUS, IPLUSJMINUS, JMINUS, JPLUS, &
        min_level, Laplace_rotu, Laplace_sclr, level_fill, S_VELO, FROZEN, NONE, level_start, level_end, max_level, &
-       zlevels, scalars, threshold
+       zlevels, scalars, threshold, radius
 
   
   private
@@ -136,7 +136,7 @@ contains
     do l = level_end-1, level_start+1, -1
        call apply_interscale (mask_edges_consist,  l, z_null, 0, 1) ! adds child/parent edge to adjacent mask if any of neighbour edges in adjacent mask
        call comm_masks_mpi (l+1)
-       call apply_interscale (mask_edges_consist2, l, z_null, 0, 0) ! adds child/parent edge to adjacent mask if any of second neighbour edges in adjacent mask
+       call apply_interscale (mask_edges_consist2, l, z_null, 0, 0) ! adds parent edge to adjacent mask if any of second neighbour child edges in adjacent mask
        call comm_masks_mpi (l)
     end do
 
@@ -736,7 +736,8 @@ contains
 
   
   subroutine mask_nodes_if_all_edges (dom, i, j, zlev, offs, dims)
-    ! Add node to adjacent mask if all 6 neighbouring edges are active
+    ! Add node to adjacent mask if all neighbouring edges are active: 6, or 5 at a pentagon, whose sixth edge slot stands for no
+    ! edge (dual length zero to round-off) and need not be marked
     
     implicit none
 
@@ -753,15 +754,23 @@ contains
     idSW = idx (i-1, j-1, offs, dims)
     idS  = idx (i,   j-1, offs, dims)
 
-    if ( dom%mask_e%elts(EDGE*id  +RT+1) >= ADJZONE .and. &
-         dom%mask_e%elts(EDGE*id  +DG+1) >= ADJZONE .and. &
-         dom%mask_e%elts(EDGE*id  +UP+1) >= ADJZONE .and. &
-         dom%mask_e%elts(EDGE*idW +RT+1) >= ADJZONE .and. &
-         dom%mask_e%elts(EDGE*idSW+DG+1) >= ADJZONE .and. &
-         dom%mask_e%elts(EDGE*idS +UP+1) >= ADJZONE ) then
+    if ( kept_or_null (EDGE*id  +RT+1) .and. &
+         kept_or_null (EDGE*id  +DG+1) .and. &
+         kept_or_null (EDGE*id  +UP+1) .and. &
+         kept_or_null (EDGE*idW +RT+1) .and. &
+         kept_or_null (EDGE*idSW+DG+1) .and. &
+         kept_or_null (EDGE*idS +UP+1) ) then
 
        call set_at_least (dom%mask_n%elts(id+1), ADJZONE)
     end if
+
+  contains
+
+    logical function kept_or_null (e)
+      integer, intent(in) :: e
+
+      kept_or_null = dom%mask_e%elts(e) >= ADJZONE .or. dom%pedlen%elts(e) < 1.0e-9_dp * radius
+    end function kept_or_null
   end subroutine mask_nodes_if_all_edges
 
   
