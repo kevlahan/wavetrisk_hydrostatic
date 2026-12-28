@@ -147,11 +147,9 @@ contains
        call comm_masks_mpi (level_start+1)
     end if
 
-    do l = level_end-1, level_start+1, -1
-       call apply_onescale   (mask_nodes_if_all_edges, l+1, z_null, 0, 1) ! add node to adjacent mask if all neighbour edges in adjacent mask
-       call apply_interscale (prolong_node_adjzone,    l,   z_null, 0, 1) ! add parent to adjacent mask if child is in adjacent mask
+    do l = level_start+1, level_end
+       call apply_onescale (mask_nodes_if_all_edges, l, z_null, 0, 1) ! add node to adjacent mask if all neighbour edges in adjacent mask
     end do
-    if (level_start+1 <= level_end) call apply_onescale (mask_nodes_if_all_edges, level_start+1, z_null, 0, 1)
     call comm_masks_mpi (NONE) 
   end subroutine complete_masks
 
@@ -772,25 +770,6 @@ contains
       kept_or_null = dom%mask_e%elts(e) >= ADJZONE .or. dom%pedlen%elts(e) < 1.0e-9_dp * radius
     end function kept_or_null
   end subroutine mask_nodes_if_all_edges
-
-  
-  subroutine prolong_node_adjzone (dom, i_par, j_par, i_chd, j_chd, zlev, offs_par, dims_par, offs_chd, dims_chd)
-    ! Add parent to adjacent mask if child is in adjacent mask for prolongation of nodal quantities in inverse wavelet transform
-    
-    implicit none
-    
-    type(Domain), intent(inout) :: dom
-    integer,      intent(in)    :: i_par, j_par, i_chd, j_chd, zlev
-    integer,      intent(in)    :: offs_par(N_BDRY+1), offs_chd(N_BDRY+1)
-    integer,      intent(in)    :: dims_par(2,N_BDRY+1), dims_chd(2,N_BDRY+1)
-
-    integer :: id_chd, id_par
-
-    id_par = idx (i_par, j_par, offs_par, dims_par) 
-    id_chd = idx (i_chd, j_chd, offs_chd, dims_chd) 
-
-    if (dom%mask_n%elts(id_chd+1) >= ADJZONE) call set_at_least (dom%mask_n%elts(id_par+1), ADJZONE)
-  end subroutine prolong_node_adjzone
 
   
   subroutine set_masks (dom, p, i, j, zlev, offs, dims, mask)
