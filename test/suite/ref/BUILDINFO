@@ -1,9 +1,11 @@
-tree /1/home/kevlahan/wavetrisk-legacy-reference/perf-check/ut/tree5: 94e8881f6
+tree /mnt/beeond/kevlahan/runs/fcst/srcref: f4c942c469a9
 compiler GNU Fortran (Spack GCC) 16.2.0; mpi /2/sw/spack-1.2/opt/spack/linux-zen3/gcc-16.2.0-sjzaluthoheqri5ep47eoeoxwi2itvrg/bin/gfortran -Wl,-rpath,/2/sw/spack-1.2
-built 2026-12-24 11:42:27 EST on bb01.rhpcs.internal in 12 s
-BUILD climate-J5_640 ok 07ea861b9361
-BUILD climate-J5 ok 2ccbf99942ed
-BUILD climate-J5-poison ok 97af4ba7fd7c
-BUILD drake-J6 ok d40cc2514a57
-BUILD drake-J6-poison ok c5fffc6bb66e
-stored 2026-12-24 12:11:14 EST on bbserv.rhpcs.internal
+built 2026-12-29 10:30:17 EST on bb01.rhpcs.internal in 14 s
+BUILD climate-J5_640 ok b637f838417f
+BUILD climate-J5-halo ok b50ded21bb9d
+BUILD climate-J5 ok a6d02227564d
+BUILD climate-J5-poison ok 89aff0b0b947
+BUILD drake-J6-halo ok a07881ddc960
+BUILD drake-J6 ok 77b1ee0f0683
+BUILD drake-J6-poison ok 45b784cc1334
+stored 2026-12-29 10:34:03 EST on bb01.rhpcs.internal
