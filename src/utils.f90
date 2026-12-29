@@ -2,14 +2,14 @@ module utils_mod
   ! Basic functions and routines for evaluating grid-based properties and variables
   
   use kind_mod,   only : dp
-  use shared_mod, only : ADJZONE, Coord, EDGE, N_BDRY, LORT, UPLT, S_DIVU, S_ROTU, S_MASS, S_TEMP, RT, DG, UP, compressible, &
-       z_null, zlevels, min_level, max_level, grav_accel, MATH_PI, C_visc, radius, dt, Laplace_divu, Laplace_rotu, Laplace_sclr, &
-       r_dif, level_start, level_end, AT_EDGE, AT_NODE, TRIAG, omega, S_VELO, p_0, p_top, kappa, &
-       ref_density, porosity, c_p, a_vert, b_vert, dx_avg, exp__flush
+  use shared_mod, only : ADJZONE, Coord, EDGE, N_BDRY, LORT, UPLT, S_MASS, S_TEMP, RT, DG, UP, compressible, &
+       z_null, zlevels, min_level, max_level, grav_accel, MATH_PI, radius, level_start, level_end, AT_EDGE, AT_NODE, TRIAG, omega, S_VELO, p_0, p_top, kappa, &
+       ref_density, porosity, c_p, a_vert, b_vert, exp__flush
   
   use arch_mod,       only : abort_run, rank
   use comm_mpi_mod,   only : Halo_Rows, sync_max_real, update_bdry1
   use domain_mod,     only : exner_fun, trend
+  use dyn_arrays,     only : Float_Array
   use domain_ops_mod, only : apply_onescale, apply_onescale_to_patch, fun3
   use geom_mod,       only : cart2sph, centroid, direction, inner
 
@@ -27,17 +27,12 @@ module utils_mod
   public :: pressure_i, dA_i, interp, interp_e, interp_latlon_UVW, latlon2uvw
   public :: interp_UVW_latlon, uvw2zonal_merid, vort_triag_to_hex
   public :: hex_pedlen, hex_len, hex_dx, hex_perim, hex2tri, hex2tri2, tri_perim
-  public :: equals_float_field, nu_scale, nu_trend, set_nu_trend, smoothing_rbf, wrapij, radial_basis_fun
+  public :: equals_float_field, fit_scratch, swap_array, smoothing_rbf, wrapij, radial_basis_fun
   public :: cal_rx0_max, cal_rx1_max
 
   real(dp)                                  :: rx0_max_loc, rx1_max_loc
   real(dp), dimension(:), pointer           :: val1, val2
 
-  ! nu_scale (type, zlev) of every type (S_MASS, S_TEMP, S_DIVU, S_ROTU) and layer, for the kernels of the trend: it is the
-  ! same at every node. set_nu_trend sets it at the start of each trend evaluation (multi_level_mod, trend_ml), so it
-  ! always belongs to the present dt
-  real(dp), allocatable                     :: nu_trend(:,:) ! (type, layer)
-  
   interface zero_float
      procedure :: zero_float_0, zero_float_1, zero_float_2
   end interface zero_float
@@ -909,57 +904,47 @@ contains
   end subroutine cal_equals_edge
 
 
-  function nu_scale (type, zlev, dx_loc) result(val)
-    ! Viscosity for diffusion on hexagonal C-grids
-    ! include dom, id for scale-aware viscosity
-    ! (conservative Gershgorin estimate to be consisistent with pentagons and irregular grid
-    ! uses 1/8 factor instead of 1/6 for regular hexagonal grid)
-    implicit none
-    integer,  intent(in)           :: type, zlev
-    real(dp), intent(in), optional :: dx_loc
-    real(dp)                       :: val
+  subroutine fit_scratch (f, template, pos)
+    ! Give scratch field f per-Domain storage of the template's size and length. The number of
+    ! Domains on this rank can change when a restart redistributes them.
+    type(Float_Field), intent(inout) :: f
+    type(Float_Array), intent(in)    :: template(:)
+    integer,           intent(in)    :: pos
+    integer :: d, n
 
-    real(dp) :: dx
-
-    ! Correction factors for irregular grid
-    ! (determined by experiment to satisfy local stability on adaptive grids)
-    real(dp), parameter :: rho_sclr = 1.10_dp
-    real(dp), parameter :: rho_divu = 1.10_dp 
-    real(dp), parameter :: rho_rotu = 1.65_dp 
-
-    if (present(dx_loc)) then
-       dx = dx_loc
-    else
-       dx = dx_avg(max_level)
+    if (allocated(f%data)) then
+       if (size(f%data) /= size(template)) deallocate (f%data)
     end if
-    
-    select case (type)
-    case (S_MASS)
-       val = C_visc(S_MASS,zlev) * r_dif/dt * (dx**2/8  / rho_sclr)**Laplace_sclr
-    case (S_TEMP)
-       val = C_visc(S_TEMP,zlev) * r_dif/dt * (dx**2/8  / rho_sclr)**Laplace_sclr
-    case (S_DIVU)
-       val = C_visc(S_DIVU,zlev) * r_dif/dt * (dx**2/8  / rho_divu)**Laplace_divu
-    case (S_ROTU)
-       val = C_visc(S_ROTU,zlev) * r_dif/dt * (dx**2/24 / rho_rotu)**Laplace_rotu
-    case default
-       val = 0.0_dp
-    end select
-  end function nu_scale
-
-
-  subroutine set_nu_trend
-    ! Sets nu_trend, the viscosities that the kernels of the trend use
-    implicit none
-    integer :: k, type
-
-    if (.not. allocated (nu_trend)) allocate (nu_trend(size (C_visc,1),zlevels))
-    do k = 1, zlevels
-       do type = 1, size (C_visc,1)
-          nu_trend(type,k) = nu_scale (type, k)
-       end do
+    if (.not. allocated(f%data)) then
+       allocate (f%data(size(template)))
+       f%pos = pos
+    end if
+    f%bdry_uptodate = .false.
+    do d = 1, size(template)
+       n = size(template(d)%elts)
+       if (allocated(f%data(d)%elts)) then
+          if (size(f%data(d)%elts) /= n) deallocate (f%data(d)%elts)
+       end if
+       if (.not. allocated(f%data(d)%elts)) then
+          allocate (f%data(d)%elts(n))
+          f%data(d)%elts = 0.0_dp
+       end if
+       f%data(d)%length = template(d)%length
     end do
-  end subroutine set_nu_trend
+  end subroutine fit_scratch
+
+
+  subroutine swap_array (a, b)
+    ! Exchange a and b without copying their elements
+    type(Float_Array), intent(inout) :: a, b
+    real(dp), allocatable :: t(:)
+    integer :: n
+
+    call move_alloc (a%elts, t)
+    call move_alloc (b%elts, a%elts)
+    call move_alloc (t, b%elts)
+    n = a%length; a%length = b%length; b%length = n
+  end subroutine swap_array
 
 
   subroutine smoothing_rbf (dx, npts, nsmth, data)

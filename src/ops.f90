@@ -27,7 +27,7 @@ module ops_mod
   ! RESTRICTION-COVERED COARSE WORK. At a level l < level_end, restriction overwrites the coarse values below a refined region
   ! before anything reads them: the scalar fluxes at the edges of the flux restriction R_F (cpt_or_restr_flux), Bernoulli and
   ! Exner at the nodes of the scalar restriction (cpt_or_restr_scalar) and the velocity trend at the parent edges whose child
-  ! half-edges are kept (restrict_velocity_trend). multi_level_mod (build_rskip) marks, once per trend evaluation, the coarse
+  ! half-edges are kept (restrict_velocity_trend). flux_restriction_mod (build_rskip) marks, once per trend evaluation, the coarse
   ! nodes whose results are all overwritten or unread, and these kernels skip them while rskip_on is set:
   !   RSKIP_STEP1 step1 itype 0: the three owned edges are R_F edges, the node is a scalar-restriction node, and no coarse
   !               velocity source (u_source) within one node reads its qe. Only the vorticity is computed there: the rot

@@ -9,6 +9,7 @@ module test_case_mod
   use domain_mod
   use domain_ops_mod
   use geom_mod
+  use horiz_diffusion_mod
   use init_mod
   use utils_mod
   use vert_diffusion_mod
@@ -684,7 +685,7 @@ contains
     dt_init = cfl_safety * dx_avg(max_level) / (u_wbc + wave_speed)
     dt = dt_init
 
-    ! Diffusion number of one step per type (utils.f90, nu_scale; manual 7.12): accuracy against a run one level finer at
+    ! Diffusion number of one step per type (nu_scale; manual 7.12): accuracy against a run one level finer at
     ! acceptable cost, with a margin below the measured stability ceiling (J6J8, dt_rule "baroclinic"); the same values
     ! without mode_split
     C_visc(S_MASS:S_TEMP,:) = 0.552_dp ! scalars mu and Theta together: a uniform theta stays uniform
@@ -1273,7 +1274,7 @@ contains
 
 
   function physics_scalar_flux_case (q, dom, id, idE, idNE, idN, v, zlev, type) result(flux)
-    ! Scalar diffusion flux
+    ! Additional scalar flux: horizontal diffusion
     !
     ! NOTE: call with arguments (d, id, idW, idSW, idS, type) if type = .true. to compute gradient at soutwest edges W, SW, S
 
@@ -1285,50 +1286,7 @@ contains
     logical,           intent(in), optional :: type
     real(dp)                                :: flux(EDGE)
 
-    integer  :: d
-    real(dp) :: d_e(EDGE), grad(EDGE), l_e(EDGE)
-    real(dp) :: s(0:EDGE) ! the scalar at nodes id, idE, idNE, idN
-    logical  :: local_type
-
-    if (present(type)) then
-       local_type = type
-    else
-       local_type = .false.
-    end if
-
-    d = dom%id + 1
-
-    flux = 0.0_dp
-    
-    if (Laplace_sclr /= 0) then
-       if (.not.local_type) then ! usual flux at edges E, NE, N
-          l_e = dom%pedlen%elts(EDGE*id+RT+1:EDGE*id+UP+1)
-          d_e = dom%len%elts   (EDGE*id+RT+1:EDGE*id+UP+1)
-       else ! flux at SW corner
-          l_e(RT+1) = dom%pedlen%elts(EDGE*idE +RT+1)
-          l_e(DG+1) = dom%pedlen%elts(EDGE*idNE+DG+1)
-          l_e(UP+1) = dom%pedlen%elts(EDGE*idN +UP+1)
-          
-          d_e(RT+1) =  - dom%len%elts(EDGE*idE +RT+1)
-          d_e(DG+1) =  - dom%len%elts(EDGE*idNE+DG+1)
-          d_e(UP+1) =  - dom%len%elts(EDGE*idN +UP+1)
-       end if
-       ! Calculate gradients (here and not in a function of the field, which the compiler does not inline)
-       if (Laplace_sclr == 1) then
-          associate (x => q(v,zlev)%data(d)%elts)
-            s = [x(id+1), x(idE+1), x(idNE+1), x(idN+1)]
-          end associate
-       else
-          associate (x => Laplacian_scalar(v)%data(d)%elts)
-            s = [x(id+1), x(idE+1), x(idNE+1), x(idN+1)]
-          end associate
-       end if
-       grad(RT+1) = (s(1) - s(0)) / d_e(RT+1)
-       grad(DG+1) = (s(0) - s(2)) / d_e(DG+1)
-       grad(UP+1) = (s(3) - s(0)) / d_e(UP+1)
-
-       flux = (-1)**Laplace_sclr * nu_trend(v,zlev) * grad * l_e
-    end if
+    flux = scalar_diffusion_flux (q, dom, id, idE, idNE, idN, v, zlev, type)
   end function physics_scalar_flux_case
 
 
@@ -1353,13 +1311,7 @@ contains
     idNE  = idx (i+1, j+1, offs, dims)
     idN   = idx (i,   j+1, offs, dims)
 
-    horiz_diffusion = 0.0_dp
-    
-    if (Laplace_divu /= 0) horiz_diffusion = &  
-         + (-1)**(Laplace_divu-1) * nu_trend(S_DIVU,zlev) * grad_divu ()
-
-    if (Laplace_rotu /= 0) horiz_diffusion =  horiz_diffusion  + &
-         - (-1)**(Laplace_rotu-1) * nu_trend(S_ROTU,zlev) * curl_rotu ()
+    horiz_diffusion = velo_diffusion (dom, i, j, zlev, offs, dims)
 
     ! Vertical diffusion
     if (vert_diffuse) then ! using vertical diffusion module
@@ -1428,31 +1380,6 @@ contains
      val = phi_edge (d, id, zlevels) * tau_wind / (ref_density * h_top) ! flux phi_edge tau/rho0 over the top layer
     end function wind_drag
 
-
-    function grad_divu () result(val)
-      implicit none
-      real(dp) :: val(EDGE)
-
-      val(RT+1) = (divu(idE+1) - divu(id+1))   / dom%len%elts(EDGE*id+RT+1)
-      val(DG+1) = (divu(id+1)  - divu(idNE+1)) / dom%len%elts(EDGE*id+DG+1)
-      val(UP+1) = (divu(idN+1) - divu(id+1))   / dom%len%elts(EDGE*id+UP+1)
-    end function grad_divu
-
-
-    function curl_rotu () result(val)
-      implicit none
-      real(dp) :: val(EDGE)
-
-      integer :: idS, idW
-
-      idS  = idx (i,   j-1, offs, dims)
-      idW  = idx (i-1, j,   offs, dims)
-
-      val(RT+1) = (vort(TRIAG*id +LORT+1) - vort(TRIAG*idS+UPLT+1)) / dom%pedlen%elts(EDGE*id+RT+1)
-      val(DG+1) = (vort(TRIAG*id +LORT+1) - vort(TRIAG*id +UPLT+1)) / dom%pedlen%elts(EDGE*id+DG+1)
-      val(UP+1) = (vort(TRIAG*idW+LORT+1) - vort(TRIAG*id +UPLT+1)) / dom%pedlen%elts(EDGE*id+UP+1)
-    end function curl_rotu
-    
   end function physics_velo_source_case
 
 

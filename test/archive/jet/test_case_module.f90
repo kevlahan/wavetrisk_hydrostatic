@@ -15,6 +15,7 @@ Module test_case_mod
   use geom_mod
   use init_mod
   use utils_mod
+  use horiz_diffusion_mod, only : nu_scale
   use vert_diffusion_mod
   use equation_of_state_mod
   use projection_mod

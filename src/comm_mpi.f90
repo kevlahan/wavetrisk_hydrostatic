@@ -126,7 +126,7 @@
 !    Because of the marks, a call that asks for fewer rows than a later reader needs costs an exchange, not a wrong result; a
 !    call that asks for fewer rows than its own readers need gives wrong results. After any change of a stencil or of a
 !    range run suite group halo. The calls made in a time step, and the readers that set their rows (s: scalars, u: velocity):
-!      967, 968-971 state before a trend       TREND_ROWS -2..+2  Qperp and both Laplacians of the (0,1) ranges (multi_level)
+!      967, 968-971 state before a trend       TREND_ROWS -2..+2  Qperp and both Laplacians of the (0,1) ranges (trend_ml)
 !      904, 803     state before a transform   s -2..+1           compute_scalar_wavelets: even nodes at i-2, i+2
 !                                              u -1..+1           Interp_outer_velo, Interp_inner_velo
 !                   the same up to level_start -2..+2             the trend, which finds that level current

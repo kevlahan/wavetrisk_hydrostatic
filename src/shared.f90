@@ -391,7 +391,7 @@ module shared_mod
   character(10) :: dt_rule             = "edge"
   real(dp)      :: c_baroclinic        = 0.0_dp                                 ! first baroclinic mode speed (dt_rule "baroclinic")
   real(dp)      :: cfl_baroclinic      = 0.9_dp                                 ! its safety factor
-  ! The viscosities follow the step taken (utils.f90, nu_scale: nu = C_visc r_dif/dt (dx^2/8)^L), so C_visc is the diffusion
+  ! The viscosities follow the step taken (nu_scale: nu = C_visc r_dif/dt (dx^2/8)^L), so C_visc is the diffusion
   ! number of one step, whatever the rule; the test case sets it per type (manual 7.12)
   real(dp)   :: cfl_safety           = 0.9_dp                                   ! safety factor for maximum stable advectice time step
   real(dp)   :: dt_phys              = 30 * MINUTE                              ! interval for physics split step

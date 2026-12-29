@@ -3,7 +3,7 @@ module test_case_mod
   
   use kind_mod,   only : dp
   use shared_mod, only : BDRY_THICKNESS, Coord, CP_EVERY, DEG, DOMAIN_LEVEL, EDGE, HOUR, N_BDRY, N_GLO_DOMAIN, N_VARIABLE, &
-       DAY, KM, METRE, NONE, PATCH_LEVEL, SECOND, RT, DG, UP, LORT, UPLT, TRIAG, &
+       DAY, KM, METRE, NONE, PATCH_LEVEL, SECOND, &
        Laplace_divu, Laplace_rotu, Laplace_sclr, &
        S_DIVU, S_ROTU, S_MASS, S_TEMP, S_VELO, &
        adapt_dt, a_vert, a_vert_mass, b_vert, b_vert_mass, c_p, c_s, c_v, C_visc, &
@@ -20,10 +20,10 @@ module test_case_mod
   use domain_mod,              only : Domain, Float_Field, grid, sol, sol_mean, sso_param, topography, id_edge, idx
   use domain_ops_mod,          only : apply, apply_bdry, apply_onescale_to_patch
   use geom_mod,                only : cart2sph, inner
+  use horiz_diffusion_mod,     only : nu_scale, nu_trend, scalar_diffusion_flux, velo_diffusion
   use NCAR_topo_mod,           only : assign_NCAR_topo
   use physics_Held_Suarez_mod, only : cal_theta_eq, delta_T, delta_theta, k_a, k_f, k_s, sigma_b, sigma_t, T_mean, T_tropo
   use sso_mod,                 only : blocking_drag, cal_sso_param, wave_drag
-  use utils_mod,               only : nu_scale, nu_trend
 
   use init_mod,                only : apply_initial_conditions, initialize_a_b_vert, initialize_dt_viscosity,  &
        initialize_thresholds, physics_scalar_flux, physics_velo_source, set_thresholds, surf_geopot, z_coords, update, dump, load
@@ -89,11 +89,10 @@ contains
 
 
   function physics_scalar_flux_case (q, dom, id, idE, idNE, idN, v, zlev, type) result(flux)
-    ! Scalar diffusion flux
+    ! Additional scalar flux: horizontal diffusion
     !
     ! NOTE: call with arguments (d, id, idW, idSW, idS, type) if type = .true. to compute gradient at soutwest edges W, SW, S
-    use domain_mod
-    
+
     implicit none
 
     type(Float_Field), intent(inout)        :: q(1:N_VARIABLE,1:zlevels)
@@ -102,56 +101,12 @@ contains
     logical,           intent(in), optional :: type
     real(dp)                                :: flux(EDGE)
 
-    integer  :: d
-    real(dp) :: d_e(EDGE), grad(EDGE), l_e(EDGE)
-    real(dp) :: s(0:EDGE) ! the scalar at nodes id, idE, idNE, idN
-    logical  :: local_type
-
-    if (present(type)) then
-       local_type = type
-    else
-       local_type = .false.
-    end if
-
-    d = dom%id + 1
-
-    flux = 0.0_dp
-    
-    if (Laplace_sclr /= 0) then
-       if (.not.local_type) then ! usual flux at edges E, NE, N
-          l_e = dom%pedlen%elts(EDGE*id+RT+1:EDGE*id+UP+1)
-          d_e = dom%len%elts   (EDGE*id+RT+1:EDGE*id+UP+1)
-       else ! flux at SW corner
-          l_e(RT+1) = dom%pedlen%elts(EDGE*idE +RT+1)
-          l_e(DG+1) = dom%pedlen%elts(EDGE*idNE+DG+1)
-          l_e(UP+1) = dom%pedlen%elts(EDGE*idN +UP+1)
-          
-          d_e(RT+1) =  - dom%len%elts(EDGE*idE +RT+1)
-          d_e(DG+1) =  - dom%len%elts(EDGE*idNE+DG+1)
-          d_e(UP+1) =  - dom%len%elts(EDGE*idN +UP+1)
-       end if
-       ! Calculate gradients (here and not in a function of the field, which the compiler does not inline)
-       if (Laplace_sclr == 1) then
-          associate (x => q(v,zlev)%data(d)%elts)
-            s = [x(id+1), x(idE+1), x(idNE+1), x(idN+1)]
-          end associate
-       else
-          associate (x => Laplacian_scalar(v)%data(d)%elts)
-            s = [x(id+1), x(idE+1), x(idNE+1), x(idN+1)]
-          end associate
-       end if
-       grad(RT+1) = (s(1) - s(0)) / d_e(RT+1)
-       grad(DG+1) = (s(0) - s(2)) / d_e(DG+1)
-       grad(UP+1) = (s(3) - s(0)) / d_e(UP+1)
-
-       flux = (-1)**Laplace_sclr * nu_trend(v,zlev) * grad * l_e
-    end if
+    flux = scalar_diffusion_flux (q, dom, id, idE, idNE, idN, v, zlev, type)
   end function physics_scalar_flux_case
 
 
   function physics_velo_source_case (dom, i, j, zlev, offs, dims) result (source)
     ! Additional physics for the source term of the velocity trend
-    use domain_mod
     
     implicit none
 
@@ -162,60 +117,19 @@ contains
     
     real(dp)                    :: source(EDGE)
     
-    integer  :: id, idE, idN, idNE
     real(dp) :: nu_divu
 
     real(dp), parameter :: C_divu_penta = 0.05_dp ! diffusion number of div u near the pentagons with Laplace_divu = 1
-    
-    id = idx (i, j, offs, dims)
 
-    idE  = idx (i+1, j,   offs, dims)
-    idNE = idx (i+1, j+1, offs, dims)
-    idN  = idx (i,   j+1, offs, dims)
-
-    source = 0.0_dp
-
-    if (Laplace_divu /= 0) then
-       nu_divu = nu_trend(S_DIVU,zlev)
-
-       ! Laplace_divu = 1: the diffusion number is C_divu_penta in place of C_visc(S_DIVU,zlev) at the nodes less than
-       ! 1.5 dx_avg(min_level) from a pentagon, to avoid spurious vorticity generation there (nu_scale is proportional
-       ! to the diffusion number)
-       if (Laplace_divu == 1 .and. C_visc(S_DIVU,zlev) > 0.0_dp) then
-          if (near_pentagon (dom%node%elts(id+1))) nu_divu = nu_divu * (C_divu_penta / C_visc(S_DIVU,zlev))
-       end if
-
-       source = (-1)**(Laplace_divu-1) * nu_divu * grad_divu ()
+    ! Laplace_divu = 1: the diffusion number is C_divu_penta in place of C_visc(S_DIVU,zlev) at the nodes less than
+    ! 1.5 dx_avg(min_level) from a pentagon, to avoid spurious vorticity generation there (nu_scale is proportional
+    ! to the diffusion number)
+    nu_divu = nu_trend(S_DIVU,zlev)
+    if (Laplace_divu == 1 .and. C_visc(S_DIVU,zlev) > 0.0_dp) then
+       if (near_pentagon (dom%node%elts(idx (i, j, offs, dims)+1))) nu_divu = nu_divu * (C_divu_penta / C_visc(S_DIVU,zlev))
     end if
 
-    if (Laplace_rotu /= 0) source = source - (-1)**(Laplace_rotu-1) * nu_trend(S_ROTU,zlev) * curl_rotu ()
-    
-  contains
-    
-    function grad_divu () result(val)
-      implicit none
-      real(dp) :: val(EDGE)
-
-      val(RT+1) = (divu(idE+1) - divu(id  +1)) / dom%len%elts(EDGE*id+RT+1)
-      val(DG+1) = (divu(id +1) - divu(idNE+1)) / dom%len%elts(EDGE*id+DG+1)
-      val(UP+1) = (divu(idN+1) - divu(id  +1)) / dom%len%elts(EDGE*id+UP+1)
-    end function grad_divu
-
-
-    function curl_rotu () result(val)
-      implicit none
-      real(dp) :: val(EDGE)
-
-      integer :: idS, idW
-
-      idS  = idx (i,   j-1, offs, dims)
-      idW  = idx (i-1, j,   offs, dims)
-
-      val(RT+1) = (vort(TRIAG*id +LORT+1) - vort(TRIAG*idS+UPLT+1)) / dom%pedlen%elts(EDGE*id+RT+1)
-      val(DG+1) = (vort(TRIAG*id +LORT+1) - vort(TRIAG*id +UPLT+1)) / dom%pedlen%elts(EDGE*id+DG+1)
-      val(UP+1) = (vort(TRIAG*idW+LORT+1) - vort(TRIAG*id +UPLT+1)) / dom%pedlen%elts(EDGE*id+UP+1)
-    end function curl_rotu
-    
+    source = velo_diffusion (dom, i, j, zlev, offs, dims, nu_divu)
   end function physics_velo_source_case
 
 
@@ -751,7 +665,7 @@ contains
     dt_init = cfl_safety * r_adv * dx_avg(max_level)/4 / (u_0 + c_s)  ! precise CFL: 0.9 0.7 dx/U = 0.64 dx/U (207s cw for J6)
     dt = dt_init
 
-    ! Diffusion number of one step per type (utils.f90, nu_scale; manual 7.12): accuracy against a run one level finer at
+    ! Diffusion number of one step per type (nu_scale; manual 7.12): accuracy against a run one level finer at
     ! acceptable cost, with a margin below the measured stability ceiling (J5J7, dt_rule "gershgorin")
     C_visc(S_MASS:S_TEMP,:) = 0.05_dp ! scalars mu and Theta together: a uniform theta stays uniform
     C_visc(S_DIVU,:)        = 0.25_dp

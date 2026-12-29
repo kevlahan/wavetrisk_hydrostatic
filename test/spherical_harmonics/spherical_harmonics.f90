@@ -144,6 +144,7 @@ program spherical_harmonics
   use comm_mpi_mod, only : init_comm_mpi_mod
   use diagnostics_mod
   use domain_ops_mod
+  use horiz_diffusion_mod
   use main_mod
   use multi_level_mod
   use ops_mod

@@ -31,6 +31,7 @@ module main_mod
   use integrate_mod,      only : integrate_hex, integrate_tri
   use checkpoint_mod,     only : CP_VERSION, dump_adapt_mpi, load_adapt_mpi, loaded_version, read_checkpoint_directory
   use io_vtk_mod,         only : write_and_export
+  use horiz_diffusion_mod, only : nu_scale
   use lin_solve_mod,      only : Full_Multigrid, Scheduled_Relaxation_Jacobi
   use lnorms_mod,         only : lnorm
   use mask_mod,           only : init_masks, mask_adj_child
@@ -39,7 +40,7 @@ module main_mod
   use refine_patch_mod,   only : add_second_level, comm_root_areas
   use remap_mod,          only : remap_vertical_coordinates
   use save_index_mod,     only : index_checkpoint
-  use utils_mod,          only : hex_len, hex_pedlen, interp, nu_scale, porous_density, tri_perim
+  use utils_mod,          only : hex_len, hex_pedlen, interp, porous_density, tri_perim
   use vert_diffusion_mod, only : vertical_diffusion
   use wavelet_mod,        only : forward_scalar_transform, forward_wavelet_transform, init_wavelets, inverse_scalar_transform, &
                                  inverse_wavelet_transform

@@ -312,6 +312,8 @@ SRC = kind.f90 \
       coarse_grid.f90 \
       root_startup.f90 \
       ops.f90 \
+      flux_restriction.f90 \
+      horiz_diffusion.f90 \
       multi_level.f90 \
       adapt.f90 \
       lin_solve.f90 \

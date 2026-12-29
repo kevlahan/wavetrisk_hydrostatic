@@ -43,7 +43,7 @@ module mask_mod
 
   ! The flux restriction of an edge (RT, DG, UP) of a parent node reads the scalar trends (divergences) of these N_SUPP
   ! child nodes, as offsets from the child base (i_chd, j_chd): the middle of the edge, RT at (1,0), DG at (1,1), UP at
-  ! (0,1), and the nodes mz, pz, mp, pp, pm, mm, mm2, pm2, pp2, mp2 of multi_level_mod coarse_factors. It also reads 16
+  ! (0,1), and the nodes mz, pz, mp, pp, pm, mm, mm2, pm2, pp2, mp2 of flux_restriction_mod coarse_factors. It also reads 16
   ! fluxes (part_coarse_flux, interp_flux): each has both ends within hex distance 1 of one of these nodes.
   ! A node whose divergence is read needs the operators within hex distance RING_NODE of it (mask_support_ring).
   ! Hex distance: the number of grid steps (E, NE, N and their opposites) between two nodes, max (|di|, |dj|, |di-dj|).
@@ -418,8 +418,8 @@ contains
 
   subroutine restriction_edges (dom, p_par, p_chd, c)
     ! set_restriction, step 4: the edges of parent patch p_par over its child patch p_chd (quadrant c), visited as in
-    ! multi_level_mod build_restriction_plan, with an end in read_n and whose restriction reads need nodes only: the middle of
-    ! the edge, its six neighbours and four second neighbours (multi_level_mod coarse_factors)
+    ! flux_restriction_mod build_restriction_plan, with an end in read_n and whose restriction reads need nodes only: the middle of
+    ! the edge, its six neighbours and four second neighbours (flux_restriction_mod coarse_factors)
     implicit none
     type(Domain), intent(inout) :: dom
     integer,      intent(in)    :: p_par, p_chd, c
@@ -1318,7 +1318,7 @@ contains
     ! so that no computation that reaches the solution reads a ZERO node (the restriction would otherwise read values
     ! that the dynamics does not compute: interpolated values, or a zero trend).
     !
-    ! The flux restriction R_F (multi_level_mod cpt_or_restr_flux, apply_restriction_plan) gives a restricted
+    ! The flux restriction R_F (flux_restriction_mod cpt_or_restr_flux, apply_restriction_plan) gives a restricted
     ! coarse edge the flux that conserves mass with the finer level. It reads, at level l+1, the fluxes of 16 edges
     ! and the scalar trends (divergences) of N_SUPP child nodes (SUPP), within hex distance 4 of the child base
     ! (i_chd, j_chd). Those children are computed values only where the mask is >= TRSK.

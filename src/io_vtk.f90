@@ -21,10 +21,10 @@ module io_vtk_mod
   use domain_ops_mod,     only : apply_bdry,  apply_d, apply_no_bdry_to_patch, apply_onescale_to_patch, apply_to_penta_d, &
        compute_onescale_to_patch
   use diagnostics_mod,    only : cal_div, cal_surf_press, cal_vort, integrate_pressure_up, post_vort
+  use flux_restriction_mod, only : cpt_or_restr_flux, PLUS_DIV
   use integrate_mod,      only : active_level, pre_levelout, post_levelout, save_tri
   use ops_mod,            only : step1
   use save_index_mod,     only : index_export
-  use multi_level_mod,    only : cpt_or_restr_flux, PLUS_DIV
   use utils_mod,          only : interp_UVW_latlon, hex2tri2, interp, phi_node, porous_density, z_i, zero_float
 
   implicit none
