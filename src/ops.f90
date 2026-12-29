@@ -51,6 +51,7 @@ contains
   subroutine step1 (dq, q, dom, p, zlev, itype)
     ! itype = 0 is standard computation of all quantities
     ! itype = 1 computes only scalar flux of pointer scalar
+    ! itype = 9 computes only the vorticity and the potential vorticity (qe) of itype 0, with the same arithmetic
     !
     ! Computes at the computed nodes only (domain_ops_mod, COMPUTED NODES): comput runs at node id where the node or one
     ! of the edges it owns has mask >= TRSK (the owner rule: the values at its edges and triangles); at a node on the south
@@ -281,7 +282,7 @@ contains
          if ((itype == 1 .or. itype == 5) .and. btest (rskip(id+1), RSKIP_FLUX)) then
             if (ZERO_POISON_BUILD) h_flux(EDGE*id+RT+1:EDGE*id+UP+1) = ieee_value (1.0_dp, ieee_quiet_nan)
             return
-         elseif (itype == 0 .and. btest (rskip(id+1), RSKIP_STEP1)) then
+         elseif ((itype == 0 .or. itype == 9) .and. btest (rskip(id+1), RSKIP_STEP1)) then
             call comput_vort_only
             return
          end if
@@ -379,7 +380,7 @@ contains
          vort(TRIAG*id +UPLT+1) = circ_UPLT   / dom%triarea%elts(TRIAG*id +UPLT+1)
          vort(TRIAG*idW+LORT+1) = circ_W_LORT / dom%triarea%elts(TRIAG*idW+LORT+1)
          vort(TRIAG*idS+UPLT+1) = circ_S_UPLT / dom%triarea%elts(TRIAG*idS+UPLT+1)
-      elseif (itype == 0) then ! standard
+      elseif (itype == 0 .or. itype == 9) then ! standard; vorticity and potential vorticity only
          do v = scalars(1), scalars(2) ! written out node by node: an index array costs more than the sums
             associate (s_pert => q(v,zlev)%data(d)%elts, s_mean => sol_mean(v,zlev)%data(d)%elts)
               rho_dz(0,        v) = s_pert(id_i  ) + s_mean(id_i  )
@@ -466,7 +467,9 @@ contains
          qe(EDGE*id+RT+1) = interp (pv_S_UPLT, pv_LORT)
          qe(EDGE*id+DG+1) = interp (pv_UPLT,   pv_LORT)
          qe(EDGE*id+UP+1) = interp (pv_UPLT,   pv_W_LORT)
+      end if
 
+      if (itype == 0) then
          ! Kinetic energy (TRiSK formula) 
          ke(id_i) = (u_prim_UP   * u_dual_UP   + u_prim_DG    * u_dual_DG    + u_prim_RT   * u_dual_RT +  &
                      u_prim_UP_S * u_dual_UP_S + u_prim_DG_SW * u_dual_DG_SW + u_prim_RT_W * u_dual_RT_W) &
@@ -536,6 +539,7 @@ contains
       if (ZERO_POISON_BUILD) then
          nan = ieee_value (1.0_dp, ieee_quiet_nan)
          qe(EDGE*id+RT+1:EDGE*id+UP+1) = nan
+         if (itype == 9) return
          ke(id+1)        = nan
          bernoulli(id+1) = nan
          if (.not. compressible) exner(id+1) = nan
@@ -649,7 +653,7 @@ contains
 
          vort(TRIAG*idSW+LORT+1) = circ_SW_LORT / dom%triarea%elts(TRIAG*idSW+LORT+1)
          vort(TRIAG*idSW+UPLT+1) = circ_SW_UPLT / dom%triarea%elts(TRIAG*idSW+UPLT+1)
-      elseif (itype == 0) then ! standard
+      elseif (itype == 0 .or. itype == 9) then ! standard; vorticity and potential vorticity only
          id_rhodz = [ id, id, id, idS, idW, id, id, idSW ]
          do v = scalars(1), scalars(2)
             rho_dz(0:SOUTHWEST,v) = q(v,zlev)%data(d)%elts(id_rhodz+1) + sol_mean(v,zlev)%data(d)%elts(id_rhodz+1)
@@ -685,7 +689,9 @@ contains
          ! Vorticity (for rotu velocity diffusion)
          vort(TRIAG*idSW+LORT+1) = circ_SW_LORT / dom%triarea%elts(TRIAG*idSW+LORT+1)
          vort(TRIAG*idSW+UPLT+1) = circ_SW_UPLT / dom%triarea%elts(TRIAG*idSW+UPLT+1)
+      end if
 
+      if (itype == 0) then
          ! Scalar fluxes
          do v = scalars(1), scalars(2)
             physics_flux = physics_scalar_flux (q(:,1:zlevels), dom, id, idW, idSW, idS, v, zlev, .true.)

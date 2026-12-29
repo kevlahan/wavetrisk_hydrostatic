@@ -18,7 +18,7 @@ module multi_level_mod
        swap_diffusion_layer, velo_diffusion
   use init_mod,             only : u_source
   use mask_mod,             only : restricted_node
-  use ops_mod,              only : du_grad, du_source, post_step1, scalar_trend, step1, rskip_on
+  use ops_mod,              only : du_grad, du_source, post_step1, Qperp, rskip, RSKIP_GRAD, rskip_on, scalar_trend, step1
   use patch_mod,            only : PATCH_SIZE
   use utils_mod,            only : fit_scratch, swap_array
   use zero_poison_mod,      only : poison_trend
@@ -133,6 +133,7 @@ contains
           end do
           layer_flux%bdry_uptodate = .false.
           call update_bdry (layer_flux, l, 986, rows=[Halo_Rows (2, 1)])
+          call zero_degenerate_fluxes (l)
           do k = 1, zlevels
              do d = 1, size(grid)
                 do v = scalars(1), scalars(2)
@@ -166,7 +167,9 @@ contains
 
 
   subroutine velocity_diffusion_trend (q, dq)
-    ! Diffusion of div u and rot u (velo_diffusion) at every level, then R_u of the finer level where it is kept
+    ! Diffusion of div u and rot u (velo_diffusion), and - Qperp of the diffusive mass flux, which scalar_diffusion_trend left
+    ! in layer_flux at every level: the dynamics has it because the mass flux of its Qperp includes the diffusive flux, and
+    ! without it the diffusion of mass would change the potential vorticity. Then R_u of the finer level where it is kept
     type(Float_Field), target, intent(inout) :: q(1:N_VARIABLE,1:zlevels), dq(1:N_VARIABLE,1:zlevels)
     integer :: d, k, l, p
 
@@ -175,7 +178,7 @@ contains
        do k = 1, zlevels
           call swap_diffusion_layer (k)
           do l = level_end, level_start, -1
-             call cal_vorticity (q(S_VELO,k), l)
+             call cal_vorticities (q, k, l)
              call cal_rot_vorticity (l)
           end do
           call swap_diffusion_layer (k)
@@ -189,18 +192,22 @@ contains
        do l = level_end, level_start, -1
           if (Laplace_rotu == 2) then
              call cal_rot_rot_vorticity (l)
-          elseif (Laplace_rotu == 1) then
-             call cal_vorticity (q(S_VELO,k), l)
+          else
+             call cal_vorticities (q, k, l)
           end if
        end do
        do d = 1, size(grid)
-          dvelo => dq(S_VELO,k)%data(d)%elts
-          vort  => grid(d)%vort%elts
+          dvelo   => dq(S_VELO,k)%data(d)%elts
+          h_mflux => layer_flux(S_MASS,k)%data(d)%elts
+          qe      => layer_qe(k)%data(d)%elts
+          vort    => grid(d)%vort%elts
           call set_divu (d)
+          call rskip_set (d, level_start) ! the flags are zero at level_end
           do p = MIN_LEVEL_PATCH+1, grid(d)%patch%length
              call compute_owned_onescale_to_patch (du_diffusion, grid(d), p-1, k, 0, 0)
           end do
-          nullify (divu, dvelo, vort)
+          rskip_on = .false.
+          nullify (divu, dvelo, h_mflux, qe, vort)
        end do
        call swap_diffusion_layer (k)
     end do
@@ -217,13 +224,50 @@ contains
     integer,      intent(in)    :: offs(N_BDRY+1)
     integer,      intent(in)    :: dims(2,N_BDRY+1)
 
-    integer :: id
+    integer  :: id
+    real(dp) :: nu
 
     id = idx (i, j, offs, dims)
     if (.not. kept_owner (dom, id)) return ! KEPT EDGES
+    if (rskip_on) then
+       if (btest (rskip(id+1), RSKIP_GRAD)) return ! restrict_velocity_trend sets the trend (ops_mod)
+    end if
 
     dvelo(EDGE*id+RT+1:EDGE*id+UP+1) = velo_diffusion (dom, i, j, zlev, offs, dims)
+    if (Laplace_sclr /= 0) then
+       nu = (-1)**Laplace_sclr * nu_trend(S_MASS,zlev)
+       dvelo(EDGE*id+RT+1:EDGE*id+UP+1) = dvelo(EDGE*id+RT+1:EDGE*id+UP+1) &
+            - nu * Qperp (dom, i, j, z_null, offs, dims) / dom%len%elts(EDGE*id+RT+1:EDGE*id+UP+1)
+    end if
   end subroutine du_diffusion
+
+
+  subroutine cal_vorticities (q, k, l)
+    ! Vorticity (grid%vort) and potential vorticity (layer_qe) of layer k at level l, as the dynamics computes them
+    type(Float_Field), target, intent(inout) :: q(1:N_VARIABLE,1:zlevels)
+    integer,                   intent(in)    :: k, l
+    integer :: d, j
+
+    if (Laplace_sclr == 0) then ! no diffusive mass flux
+       if (Laplace_rotu /= 0) call cal_vorticity (q(S_VELO,k), l)
+       return
+    end if
+
+    do d = 1, size(grid)
+       mass   => q(S_MASS,k)%data(d)%elts
+       mean_m => sol_mean(S_MASS,k)%data(d)%elts
+       velo   => q(S_VELO,k)%data(d)%elts
+       qe     => layer_qe(k)%data(d)%elts
+       vort   => grid(d)%vort%elts
+       call rskip_set (d, l)
+       do j = 1, grid(d)%lev(l)%length
+          call step1 (q=q, dom=grid(d), p=grid(d)%lev(l)%elts(j), zlev=k, itype=9)
+       end do
+       rskip_on = .false.
+       call apply_to_penta_d (post_step1, grid(d), l, z_null)
+       nullify (mass, mean_m, velo, qe, vort)
+    end do
+  end subroutine cal_vorticities
 
 
   subroutine layered_trend (q, dq)

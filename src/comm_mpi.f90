@@ -127,6 +127,7 @@
 !    call that asks for fewer rows than its own readers need gives wrong results. After any change of a stencil or of a
 !    range run suite group halo. The calls made in a time step, and the readers that set their rows (s: scalars, u: velocity):
 !      967, 968-971 state before a trend       TREND_ROWS -2..+2  Qperp and both Laplacians of the (0,1) ranges (trend_ml)
+!      985          the same, split diffusion  TREND_ROWS -2..+2  the same, of trend_diffusion (diffusion_scheme "split_step")
 !      904, 803     state before a transform   s -2..+1           compute_scalar_wavelets: even nodes at i-2, i+2
 !                                              u -1..+1           Interp_outer_velo, Interp_inner_velo
 !                   the same up to level_start -2..+2             the trend, which finds that level current
@@ -136,9 +137,9 @@
 !         last exchange of the level, 826 ...  TREND_ROWS         every reader after the transform, so that none exchanges again
 !      1001, 1003   split-step increments      -2..+1             Compute_scalar_wavelets_inc: even nodes at i-2, i+2
 !      1002, 1004   their wavelets             -2..+2             Restrict_scalar_inc
-!      968, 977, 971, 974 fluxes               -2..+1             restriction (cpt_or_restr_flux) and divergence over (0,1)
-!      968          rot(u)                     -1..+1             cal_rot_rot_vorticity
-!      dq, 980, 972, 975 divergences           ALL_ROWS -2..+3    flux restriction of the coarser level
+!      968, 977, 971, 974, 986 fluxes          -2..+1             restriction (cpt_or_restr_flux) and divergence over (0,1)
+!      968, 988     rot(u)                     -1..+1             cal_rot_rot_vorticity
+!      dq, 980, 972, 975, 987 divergences      ALL_ROWS -2..+3    flux restriction of the coarser level
 !      982          state, vertical diffusion  s -1..+2, u -1..+1 Kv over (-1,2); shear
 !      983, 984     tke; Kv                    -1..+2; -1..+1     Kv over (-1,2); both ends of an edge
 !      978          velocity, Simple physics   -1..+1             wind of a column; +1 at the poles
