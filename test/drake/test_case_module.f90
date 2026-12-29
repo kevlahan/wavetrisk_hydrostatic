@@ -198,6 +198,7 @@ contains
        write (6,'(a,a)')      "timeint_type                   = ", trim (timeint_type)
 
        write (6,'(/,3(a,i1))') "Laplace_sclr = ", Laplace_sclr, " Laplace_divu = ", Laplace_divu, " Laplace_rotu = ", Laplace_rotu
+       write (6,'(a,a)') "diffusion_scheme = ", trim (diffusion_scheme)
        if (Laplace_sclr /= 0) &
             write (6,'(3(a,es8.2))') "C_sclr = ",  &
             C_visc(S_MASS,1), " nu_sclr = ", nu_scale (S_MASS,1), " tau_sclr = ", dt_init / C_visc(S_MASS,1) / HOUR

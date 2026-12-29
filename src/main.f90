@@ -7,7 +7,7 @@ module main_mod
   use shared_mod, only : ADJZONE, AT_NODE, AT_EDGE, BDRY_THICKNESS, CP_EVERY, DATA_GRID, DAY, EDGE, MATH_PI, N_BDRY, &
        N_GLO_DOMAIN, N_VARIABLE, NCAR_topo, NONE, &
        S_DIVU, S_ROTU, S_MASS, S_TEMP, S_VELO, TRIAG, XU_GRID, RT, DG, UP, LORT, UPLT, Laplace_divu, Laplace_rotu, Laplace_sclr, &
-       adapt_dt, Area_avg, C_visc, a_vert, a_vert_mass, b_vert, b_vert_mass, cfl_safety, compressible, cp_idx, &
+       adapt_dt, Area_avg, C_visc, diffusion_scheme, a_vert, a_vert_mass, b_vert, b_vert_mass, cfl_safety, compressible, cp_idx, &
        dt, dt_init, dt_write, dx_avg, gamma, grav_accel, iremap, iremap_max, istep, istep_cumul, itime, iwrite, &
        linear_solver, level_start, level_end, log_min_mass, log_total_mass, match_time, &
        min_mass, min_mass_remap, min_level, max_level, mode_split, n_active, n_domain, n_node_old, n_patch_old, optimize_grid, &
@@ -57,7 +57,7 @@ module main_mod
        initialize_a_b_vert, initialize_thresholds, initialize_dt_viscosity, &
        precompute_geometry, set_level, set_thresholds
 
-  use time_integr_mod, only : dt_step, dt_step_split,  init_RK_mem, q1, q2, q3, q4, dq1, &
+  use time_integr_mod, only : dt_step, dt_step_split, horiz_diffusion_step, init_RK_mem, q1, q2, q3, q4, dq1, &
        Euler, Euler_split, Euler_split_step, RK2_split, RK3, RK3_split, RK33_opt, RK34_opt, RK4, RK4_split, RK45_opt
 
   use coord_arithmetic_mod
@@ -287,6 +287,11 @@ contains
   subroutine set_time_integrator
     ! Sets time integration scheme and associated stability factor as specified in test case
     implicit none
+
+    if (all (trim (diffusion_scheme) /= ["dynamics  ", "split_step"])) then
+       if (rank == 0) write (6,'(3a)') 'diffusion_scheme = "', trim (diffusion_scheme), '" is neither "dynamics" nor "split_step"'
+       call abort_run
+    end if
 
     if (mode_split) then 
        select case (timeint_type)
@@ -599,8 +604,8 @@ contains
 
   subroutine split_steps (h)
     ! The split steps of a time step of size h, at the start of the step, before the dynamics: vertical diffusion and the
-    ! TKE closure (ocean) or the physics (atmosphere), then a driver's own split step (split_step_case). They act on the
-    ! grid the last step's adapt set, and do not refine it
+    ! TKE closure (ocean) or the physics (atmosphere), then a driver's own split step (split_step_case), then horizontal
+    ! diffusion (diffusion_scheme "split_step"). They act on the grid the last step's adapt set, and do not refine it
     implicit none
     real(dp), intent(in) :: h
 
@@ -639,6 +644,9 @@ contains
 
     ! The driver's own split step (drake's relaxation, jet's nudging)
     if (associated (split_step_case)) call split_step_case (h)
+
+    ! Horizontal diffusion, if it is not part of the dynamics
+    if (trim (diffusion_scheme) == "split_step") call horiz_diffusion_step (h)
   end subroutine split_steps
 
 
@@ -961,14 +969,17 @@ contains
     ! Example: dt_dif = r_dif / theta_max_sclr ()**Laplace_sclr / nu_scale (S_MASS,1)
 
     function dt_max_diffusive () 
-      ! Maximum diffusive time step
+      ! Maximum diffusive time step: the limit is that of the Runge-Kutta scheme, or of the split step's forward Euler step
       implicit none
       real(dp), dimension(3) :: dt_max_diffusive
+      real(dp)               :: limit
+
+      limit = r_dif; if (trim (diffusion_scheme) == "split_step") limit = 2.0_dp
 
       dt_max_diffusive = [ &
-           r_dif / theta_max_sclr ()**Laplace_sclr / nu_scale (S_MASS,1), &
-           r_dif / theta_max_divu ()**Laplace_divu / nu_scale (S_DIVU,1), &
-           r_dif / theta_max_rotu ()**Laplace_rotu / nu_scale (S_ROTU,1) ]
+           limit / theta_max_sclr ()**Laplace_sclr / nu_scale (S_MASS,1), &
+           limit / theta_max_divu ()**Laplace_divu / nu_scale (S_DIVU,1), &
+           limit / theta_max_rotu ()**Laplace_rotu / nu_scale (S_ROTU,1) ]
     end function dt_max_diffusive
 
 

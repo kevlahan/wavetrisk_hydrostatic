@@ -6,7 +6,7 @@ module test_case_mod
        DAY, KM, METRE, NONE, PATCH_LEVEL, SECOND, &
        Laplace_divu, Laplace_rotu, Laplace_sclr, &
        S_DIVU, S_ROTU, S_MASS, S_TEMP, S_VELO, &
-       adapt_dt, a_vert, a_vert_mass, b_vert, b_vert_mass, c_p, c_s, c_v, C_visc, &
+       adapt_dt, a_vert, a_vert_mass, b_vert, b_vert_mass, c_p, c_s, c_v, C_visc, diffusion_scheme, &
        cfl_safety, compressible, default_thresholds, dt, dt_init, dt_write, dx_avg, exp__flush, gamma, grav_accel, istep, kappa, &
        level_end, min_level, match_time, max_level, min_mass_remap, n_active, n_patch_old, Nsoil, &
        NCAR_TOPO, omega, optimize_grid, p_0, P_top, penta_node, physics_model, physics_type, &
@@ -20,7 +20,7 @@ module test_case_mod
   use domain_mod,              only : Domain, Float_Field, grid, sol, sol_mean, sso_param, topography, id_edge, idx
   use domain_ops_mod,          only : apply, apply_bdry, apply_onescale_to_patch
   use geom_mod,                only : cart2sph, inner
-  use horiz_diffusion_mod,     only : nu_scale, nu_trend, scalar_diffusion_flux, velo_diffusion
+  use horiz_diffusion_mod,     only : nu_divu_case, nu_scale, nu_trend, scalar_diffusion_flux, velo_diffusion
   use NCAR_topo_mod,           only : assign_NCAR_topo
   use physics_Held_Suarez_mod, only : cal_theta_eq, delta_T, delta_theta, k_a, k_f, k_s, sigma_b, sigma_t, T_mean, T_tropo
   use sso_mod,                 only : blocking_drag, cal_sso_param, wave_drag
@@ -80,7 +80,8 @@ contains
     initialize_dt_viscosity  => initialize_dt_viscosity_case
     initialize_thresholds    => initialize_thresholds_case
     physics_scalar_flux      => scalar_diffusion_flux
-    physics_velo_source      => physics_velo_source_case
+    physics_velo_source      => velo_diffusion
+    nu_divu_case             => nu_divu_penta
     set_thresholds           => set_thresholds_case
     surf_geopot              => surf_geopot_case
     update                   => update_case
@@ -88,8 +89,10 @@ contains
   end subroutine assign_functions
 
 
-  function physics_velo_source_case (dom, i, j, zlev, offs, dims) result (source)
-    ! Additional physics for the source term of the velocity trend
+  function nu_divu_penta (dom, i, j, zlev, offs, dims) result (nu)
+    ! Viscosity of div u at a node. Laplace_divu = 1: the diffusion number is C_divu_penta in place of C_visc(S_DIVU,zlev) at
+    ! the nodes less than 1.5 dx_avg(min_level) from a pentagon, to avoid spurious vorticity generation there (nu_scale is
+    ! proportional to the diffusion number)
     
     implicit none
 
@@ -97,23 +100,15 @@ contains
     integer,      intent(in)    :: i, j, zlev
     integer,      intent(in)    :: offs(N_BDRY+1) 
     integer,      intent(in)    :: dims(2,N_BDRY+1)
-    
-    real(dp)                    :: source(EDGE)
-    
-    real(dp) :: nu_divu
+    real(dp)                    :: nu
 
     real(dp), parameter :: C_divu_penta = 0.05_dp ! diffusion number of div u near the pentagons with Laplace_divu = 1
 
-    ! Laplace_divu = 1: the diffusion number is C_divu_penta in place of C_visc(S_DIVU,zlev) at the nodes less than
-    ! 1.5 dx_avg(min_level) from a pentagon, to avoid spurious vorticity generation there (nu_scale is proportional
-    ! to the diffusion number)
-    nu_divu = nu_trend(S_DIVU,zlev)
+    nu = nu_trend(S_DIVU,zlev)
     if (Laplace_divu == 1 .and. C_visc(S_DIVU,zlev) > 0.0_dp) then
-       if (near_pentagon (dom%node%elts(idx (i, j, offs, dims)+1))) nu_divu = nu_divu * (C_divu_penta / C_visc(S_DIVU,zlev))
+       if (near_pentagon (dom%node%elts(idx (i, j, offs, dims)+1))) nu = nu * (C_divu_penta / C_visc(S_DIVU,zlev))
     end if
-
-    source = velo_diffusion (dom, i, j, zlev, offs, dims, nu_divu)
-  end function physics_velo_source_case
+  end function nu_divu_penta
 
 
   function near_pentagon (p) result(val)
@@ -486,6 +481,7 @@ contains
        write (6,'(a,es8.2)')  "cfl_safety              = ", cfl_safety
        write (6,'(a,a)')      "timeint_type            = ", trim (timeint_type)
        write (6,'(/,3(a,i1))') "Laplace_sclr = ", Laplace_sclr, " Laplace_divu = ", Laplace_divu, " Laplace_rotu = ", Laplace_rotu
+       write (6,'(a,a)') "diffusion_scheme = ", trim (diffusion_scheme)
        if (Laplace_sclr /= 0) &
             write (6,'(3(a,es8.2))') "C_sclr = ",  &
             C_visc(S_MASS,1), " nu_sclr = ", nu_scale (S_MASS,1), " tau_sclr = ", dt_init / C_visc(S_MASS,1) / HOUR

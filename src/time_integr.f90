@@ -1,7 +1,7 @@
 module time_integr_mod
 
   use kind_mod,   only : dp
-  use shared_mod, only : N_VARIABLE, NONE, POSIT, S_MASS, S_TEMP, S_VELO, eps, level_start, theta2, zlevels, &
+  use shared_mod, only : N_VARIABLE, NONE, POSIT, S_MASS, S_TEMP, S_VELO, eps, level_start, mode_split, theta2, zlevels, &
        zmax
   
   use adapt_mod,         only : split_step_end, split_step_start, WT_after_step
@@ -10,14 +10,14 @@ module time_integr_mod
   use computed_runs_mod, only : Slot_Runs, computed_runs, set_computed_runs
   use dyn_arrays,        only : extend, init
   use domain_mod,        only : Float_Field, init_Field, grid, sol, trend, wav_coeff
-  use multi_level_mod,   only : trend_ml
+  use multi_level_mod,   only : trend_diffusion, trend_ml
   use zero_poison_mod,   only : poison_trend
 
   implicit none
 
   private
   public :: dt_step, dt_step_split
-  public :: init_RK_mem
+  public :: horiz_diffusion_step, init_RK_mem
   public :: Euler, Euler_split, Euler_split_step, RK2_split, RK3, RK3_split, RK33_opt, RK34_opt, RK4, RK45_opt, RK4_split
   public :: q1, q2, q3, q4, dq1
   
@@ -102,6 +102,28 @@ contains
     call RK_sub_step (q, trend, h, q)
     call split_step_end (q, wav)
   end subroutine Euler_split_step
+
+
+  subroutine horiz_diffusion_step (h)
+    ! Horizontal diffusion as a split step (diffusion_scheme "split_step"): one forward Euler step with the trend of diffusion
+    ! alone. The trend holds its own restriction (R_F, R_u), as the dynamics' does, so the step takes the form of a Runge-Kutta
+    ! stage and not that of split_step_end, whose R_p of the increments would replace the conservative R_F.
+    !
+    ! mode_split: diffusion changes the layer masses, so they no longer add up to the free surface. The layer correction
+    ! restores that here, because the flux divergence at the old time (RK3_split) is taken before the first stage's
+    ! correction. The free surface itself does not change: diffusion moves mass between the columns of a layer, and the free
+    ! surface equation has no such term.
+    !
+    ! The transform is needed: at the rim of the computed nodes (TRSK <= mask < ADJZONE) the trend reads nodes that hold no
+    ! valid value, and only the inverse transform replaces what the update writes there. The first Runge-Kutta stage reads it
+    implicit none
+    real(dp), intent(in) :: h
+
+    call trend_diffusion (sol(1:N_VARIABLE,1:zlevels), trend(1:N_VARIABLE,1:zlevels))
+    call RK_sub_step (sol(1:N_VARIABLE,1:zlevels), trend(1:N_VARIABLE,1:zlevels), h, sol(1:N_VARIABLE,1:zlevels))
+    call WT_after_step (sol(1:N_VARIABLE,1:zlevels), wav_coeff(1:N_VARIABLE,1:zlevels), level_start-1)
+    if (mode_split) call barotropic_correction (sol(1:N_VARIABLE,1:zlevels))
+  end subroutine horiz_diffusion_step
 
 
   subroutine RK3 (q, wav, routine, h, inverse)

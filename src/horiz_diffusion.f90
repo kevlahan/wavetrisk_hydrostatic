@@ -7,7 +7,10 @@ module horiz_diffusion_mod
   !
   !   The viscosities (nu_scale) follow the time step: the diffusion numbers C_visc of one step are set by the test case.
   !
-  !   Diffusion is explicit: it is part of the trend that trend_ml (multi_level_mod) computes at each Runge-Kutta stage.
+  !   Diffusion is explicit. diffusion_scheme (shared_mod) says where it is applied:
+  !          "dynamics"              in the trend that trend_ml (multi_level_mod) computes at each Runge-Kutta stage
+  !          "split_step"            one forward Euler step per time step (time_integr_mod, horiz_diffusion_step), with the
+  !                                  trend of diffusion alone (multi_level_mod, trend_diffusion)
   !          set_nu_trend            the viscosities of this evaluation
   !          laplacian_prepass       div u, and the Laplacians of the scalars and of div u, on all levels and layers
   !          cal_rot_vorticity, cal_rot_rot_vorticity
@@ -18,7 +21,10 @@ module horiz_diffusion_mod
   !
   !   User must set the following procedure pointers in test_case_mod.f90 (called by the kernels of ops_mod):
   !          physics_scalar_flux     additional scalar flux:     => scalar_diffusion_flux for horizontal diffusion
-  !          physics_velo_source     additional velocity source: => a function that calls velo_diffusion
+  !          physics_velo_source     additional velocity source: => velo_diffusion, or a function that calls it
+  !          nu_divu_case            optional: the viscosity of div u at a node, if it is not nu_trend(S_DIVU,zlev)
+  !   scalar_diffusion_flux and velo_diffusion return zero in the trend of the dynamics with "split_step" (diffuse = .false.),
+  !   so the test case sets the same pointers for both schemes.
   !
   !   Every layer has its own storage for the diffusion fields, swapped into the shared fields (Laplacian_scalar,
   !   Laplacian_vector, dom%divu) while the trend works on that layer (swap_diffusion_layer).
@@ -43,13 +49,32 @@ module horiz_diffusion_mod
   implicit none
 
   private
-  public :: cal_divu_ml, cal_rot_rot_vorticity, cal_rot_vorticity, free_diffusion_scratch, laplacian_prepass, layer_rotu
-  public :: nu_scale, nu_trend, scalar_diffusion_flux, set_divu, set_nu_trend, swap_diffusion_layer, velo_diffusion
+  public :: cal_divu_ml, cal_vorticity, cal_rot_rot_vorticity, cal_rot_vorticity, fit_diffusion_scratch, free_diffusion_scratch
+  public :: laplacian_prepass, layer_lap, layer_rotu
+  public :: diffuse, nu_divu_case, nu_scale, nu_trend, scalar_diffusion_flux, set_divu, set_nu_trend, swap_diffusion_layer, velo_diffusion
 
   ! nu_scale (type, zlev) of every type (S_MASS, S_TEMP, S_DIVU, S_ROTU) and layer, for the kernels of the trend: it is the
   ! same at every node. set_nu_trend sets it at the start of each trend evaluation (multi_level_mod, trend_ml), so it
   ! always belongs to the present dt
   real(dp), allocatable :: nu_trend(:,:) ! (type, layer)
+
+  ! Whether scalar_diffusion_flux and velo_diffusion apply diffusion in the present trend evaluation (trend_ml, trend_diffusion)
+  logical :: diffuse = .true.
+
+  abstract interface
+     function nu_node (dom, i, j, zlev, offs, dims) result(val)
+       use kind_mod,   only : dp
+       use shared_mod, only : N_BDRY
+       use domain_mod, only : Domain
+       implicit none
+       type(Domain), intent(inout) :: dom
+       integer,      intent(in)    :: i, j, zlev
+       integer,      intent(in)    :: offs(N_BDRY+1)
+       integer,      intent(in)    :: dims(2,N_BDRY+1)
+       real(dp)                    :: val
+     end function nu_node
+  end interface
+  procedure (nu_node), pointer :: nu_divu_case => null ()
 
   ! Per-layer storage: Laplacian of the scalars, Laplacian of div u, div u, rot(vorticity)
   type(Float_Field), allocatable, target :: layer_lap(:,:), layer_lapdivu(:), layer_divu(:), layer_rotu(:)
@@ -140,7 +165,7 @@ contains
 
     flux = 0.0_dp
     
-    if (Laplace_sclr /= 0) then
+    if (diffuse .and. Laplace_sclr /= 0) then
        if (.not.local_type) then ! usual flux at edges E, NE, N
           l_e = dom%pedlen%elts(EDGE*id+RT+1:EDGE*id+UP+1)
           d_e = dom%len%elts   (EDGE*id+RT+1:EDGE*id+UP+1)
@@ -172,17 +197,16 @@ contains
   end function scalar_diffusion_flux
 
 
-  function velo_diffusion (dom, i, j, zlev, offs, dims, nu_divu) result(source)
+  function velo_diffusion (dom, i, j, zlev, offs, dims) result(source)
     ! Horizontal diffusion of velocity at the three edges of a node, from divu and vort (the Laplacian of div u and
-    ! rot(rot(vorticity)) for second-order diffusion). nu_divu: viscosity of div u at this node, if not nu_trend
+    ! rot(rot(vorticity)) for second-order diffusion). Its interface is that of physics_velo_source
     implicit none
 
-    type(Domain), intent(inout)        :: dom
-    integer,      intent(in)           :: i, j, zlev
-    integer,      intent(in)           :: offs(N_BDRY+1)
-    integer,      intent(in)           :: dims(2,N_BDRY+1)
-    real(dp),     intent(in), optional :: nu_divu
-    real(dp)                           :: source(EDGE)
+    type(Domain), intent(inout) :: dom
+    integer,      intent(in)    :: i, j, zlev
+    integer,      intent(in)    :: offs(N_BDRY+1)
+    integer,      intent(in)    :: dims(2,N_BDRY+1)
+    real(dp)                    :: source(EDGE)
 
     integer  :: id, idE, idN, idNE
     real(dp) :: nu
@@ -193,10 +217,11 @@ contains
     idN  = idx (i,   j+1, offs, dims)
 
     source = 0.0_dp
+    if (.not. diffuse) return
 
     if (Laplace_divu /= 0) then
        nu = nu_trend(S_DIVU,zlev)
-       if (present (nu_divu)) nu = nu_divu
+       if (associated (nu_divu_case)) nu = nu_divu_case (dom, i, j, zlev, offs, dims)
        source = (-1)**(Laplace_divu-1) * nu * grad_divu ()
     end if
 
@@ -392,13 +417,22 @@ contains
 
 
   subroutine cal_rot_rot_vorticity (l)
-    integer, intent(in) :: l
-    integer :: d, j
-
     ! Compute rot(rot(vorticity)) using previous result for rot(vorticity)
     !!! grid(d)%vort is now rot(rot(vorticity)), not vorticity !!!
+    integer, intent(in) :: l
+
+    call cal_vorticity (Laplacian_vector(S_ROTU), l)
+  end subroutine cal_rot_rot_vorticity
+
+
+  subroutine cal_vorticity (u, l)
+    ! Vorticity of the edge field u at level l, in grid(d)%vort
+    type(Float_Field), target, intent(in) :: u
+    integer,                   intent(in) :: l
+    integer :: d, j
+
     do d = 1, size(grid)
-       velo => Laplacian_vector(S_ROTU)%data(d)%elts
+       velo => u%data(d)%elts
        vort => grid(d)%vort%elts
        do j = 1, grid(d)%lev(l)%length
           call step1 (dom=grid(d), p=grid(d)%lev(l)%elts(j), itype=8)
@@ -406,7 +440,7 @@ contains
        call apply_to_penta_d (post_vort, grid(d), l, z_null)
        nullify (velo, vort)
     end do
-  end subroutine cal_rot_rot_vorticity
+  end subroutine cal_vorticity
 
 
   subroutine cal_Laplacian_rotu (dom, i, j, zlev, offs, dims)

@@ -407,6 +407,11 @@ module shared_mod
   integer  :: Laplace_sclr            = 2                                       ! scalars
   integer  :: Laplace_divu            = 2                                       ! div u
   integer  :: Laplace_rotu            = 2                                       ! rot u 
+  ! Where horizontal diffusion is applied (manual 7.12):
+  !   "dynamics":   in the trend of every Runge-Kutta stage
+  !   "split_step": one forward Euler step per time step, the last of the split steps (main_mod, split_steps). C_visc keeps its
+  !                 meaning (nu_scale, r_dif of the Runge-Kutta scheme), so that the viscosity is that of "dynamics"
+  character(10) :: diffusion_scheme   = "dynamics"
   integer  :: n_diffuse               = 1                                       ! include diffusion every n_diffuse steps
 
   character(255) :: remap_type        = "PPR"                                   ! vertical remapping scheme (see remap.f90)

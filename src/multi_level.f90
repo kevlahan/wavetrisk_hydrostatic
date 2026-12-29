@@ -1,10 +1,11 @@
 module multi_level_mod
-  ! Trends of the prognostic variables on the adaptive grid (trend_ml). The flux restriction is in flux_restriction_mod and
+  ! Trends of the prognostic variables on the adaptive grid: of the dynamics (trend_ml) and of horizontal diffusion alone
+  ! (trend_diffusion, for the split step). The flux restriction is in flux_restriction_mod and
   ! horizontal diffusion in horiz_diffusion_mod.
   use kind_mod,   only : dp
   use shared_mod, only : MIN_LEVEL_PATCH ! first patch at MIN_LEVEL
   use shared_mod, only : N_VARIABLE, zlevels, N_BDRY, N_CHDRN, ADJZONE, EDGE, IJPLUS, level_end, level_start, NONE, RT, DG, &
-       UP, z_null, S_MASS, S_TEMP, S_VELO, Laplace_rotu, AT_NODE, scalars
+       UP, z_null, S_MASS, S_TEMP, S_VELO, diffusion_scheme, Laplace_rotu, Laplace_sclr, AT_NODE, scalars
 
   use comm_mpi_mod,         only : ALL_ROWS, Halo_Rows, TREND_ROWS, update_bdry, update_bdry__start, update_bdry__finish
   use computed_runs_mod,    only : zero_unfed_halo
@@ -12,8 +13,9 @@ module multi_level_mod
   use domain_ops_mod,       only : apply_interscale_to_patch, apply_interscale_to_patch3, apply_to_penta_d, apply_interscale_d, &
        compute_onescale_to_patch, compute_owned_onescale_to_patch, kept_owner, compute_patch_and_pole
   use flux_restriction_mod, only : cpt_or_restr_flux, end_flux_restriction, MINUS_DIV, rskip_set, start_flux_restriction
-  use horiz_diffusion_mod,  only : cal_rot_rot_vorticity, cal_rot_vorticity, free_diffusion_scratch, laplacian_prepass, &
-       layer_rotu, set_divu, set_nu_trend, swap_diffusion_layer
+  use horiz_diffusion_mod,  only : cal_rot_rot_vorticity, cal_rot_vorticity, cal_vorticity, diffuse, fit_diffusion_scratch, &
+       free_diffusion_scratch, laplacian_prepass, layer_lap, layer_rotu, nu_trend, set_divu, set_nu_trend, &
+       swap_diffusion_layer, velo_diffusion
   use init_mod,             only : u_source
   use mask_mod,             only : restricted_node
   use ops_mod,              only : du_grad, du_source, post_step1, scalar_trend, step1, rskip_on
@@ -28,7 +30,7 @@ module multi_level_mod
   implicit none
 
   private
-  public :: free_layer_scratch, restrict_edge_field, trend_ml
+  public :: free_layer_scratch, restrict_edge_field, trend_diffusion, trend_ml
 
   ! Per-layer storage for the layer-batched RHS (that of the diffusion fields is in horiz_diffusion_mod)
   type(Float_Field), allocatable, target :: layer_flux(:,:), layer_bern(:), layer_ke(:), layer_vort(:), layer_qe(:)
@@ -51,6 +53,7 @@ contains
     call poison_trend (dq) ! ZERO-node poison build only (zero_poison_mod): NaN in the trend where it is not computed
     call zero_unfed_halo (dq) ! the unfed halo slots that the flux restriction reads hold zero (computed_runs_mod)
 
+    diffuse = trim (diffusion_scheme) == "dynamics" ! else the split step applies it
     call set_nu_trend ! the viscosities of this evaluation
 
     ! Compute surface pressure on all grids
@@ -63,12 +66,164 @@ contains
     ! from fine to coarse. Each layer keeps its own arithmetic, in its own order; the boundary
     ! exchanges are made for all layers at once.
     call fit_layer_scratch
-    call laplacian_prepass (q, layer_flux)
+    if (diffuse) then
+       call laplacian_prepass (q, layer_flux)
+    else
+       call fit_diffusion_scratch ! swap_context swaps it in
+    end if
     call layered_trend (q, dq)
 
     call end_flux_restriction
     dq%bdry_uptodate = .false.
   end subroutine trend_ml
+
+
+  subroutine trend_diffusion (q, dq)
+    ! Trends of horizontal diffusion alone (horiz_diffusion_mod), with the operators, the restriction (R_F of the scalar
+    ! fluxes, R_u of the velocity trend) and the viscosities that trend_ml has with diffusion_scheme "dynamics"
+    implicit none
+
+    type(Float_Field), target, intent(inout) :: q(1:N_VARIABLE,1:zlevels), dq(1:N_VARIABLE,1:zlevels)
+
+    call update_bdry (q, NONE, 985, rows=[TREND_ROWS])
+
+    call poison_trend (dq)
+    call zero_unfed_halo (dq)
+
+    diffuse = .true.
+    call set_nu_trend
+    call start_flux_restriction
+    call fit_layer_scratch
+    call laplacian_prepass (q, layer_flux)
+    if (Laplace_sclr == 2) then
+       call scalar_diffusion_trend (layer_lap, dq)
+    else
+       call scalar_diffusion_trend (q(scalars(1):scalars(2),:), dq)
+    end if
+    call velocity_diffusion_trend (q, dq)
+    call end_flux_restriction
+    dq%bdry_uptodate = .false.
+  end subroutine trend_diffusion
+
+
+  subroutine scalar_diffusion_trend (s, dq)
+    ! dq = (-1)^L nu (-div (grad s)): s is the scalar itself (L = Laplace_sclr = 1) or its Laplacian (L = 2). nu is the same at
+    ! every node of a layer, so it multiplies the trend at the end
+    type(Float_Field), target, intent(in)    :: s(scalars(1):,1:)
+    type(Float_Field), target, intent(inout) :: dq(1:N_VARIABLE,1:zlevels)
+    integer  :: d, j, k, l, v
+    real(dp) :: nu
+
+    if (Laplace_sclr /= 0) then
+       do l = level_end, level_start, -1
+          do k = 1, zlevels
+             do d = 1, size(grid)
+                do v = scalars(1), scalars(2)
+                   scalar => s(v,k)%data(d)%elts
+                   h_flux => layer_flux(v,k)%data(d)%elts
+                   call rskip_set (d, l)
+                   do j = 1, grid(d)%lev(l)%length
+                      call step1 (dom=grid(d), p=grid(d)%lev(l)%elts(j), itype=1)
+                   end do
+                   rskip_on = .false.
+                   if (l < level_end) call cpt_or_restr_flux (grid(d), l, dq(v,k)%data(d)%elts, MINUS_DIV)
+                   nullify (scalar, h_flux)
+                end do
+             end do
+          end do
+          layer_flux%bdry_uptodate = .false.
+          call update_bdry (layer_flux, l, 986, rows=[Halo_Rows (2, 1)])
+          do k = 1, zlevels
+             do d = 1, size(grid)
+                do v = scalars(1), scalars(2)
+                   dscalar => dq(v,k)%data(d)%elts
+                   h_flux  => layer_flux(v,k)%data(d)%elts
+                   do j = 1, grid(d)%lev(l)%length
+                      call compute_patch_and_pole (scalar_trend, grid(d), grid(d)%lev(l)%elts(j), k)
+                   end do
+                   nullify (dscalar, h_flux)
+                end do
+             end do
+          end do
+          dq(scalars(1):scalars(2),:)%bdry_uptodate = .false.
+          if (l > level_start) call update_bdry (dq(scalars(1):scalars(2),:), l, 987, rows=[ALL_ROWS])
+       end do
+    end if
+
+    do k = 1, zlevels
+       do v = scalars(1), scalars(2)
+          nu = 0.0_dp; if (Laplace_sclr /= 0) nu = (-1)**Laplace_sclr * nu_trend(v,k)
+          do d = 1, size(grid)
+             if (Laplace_sclr /= 0) then
+                dq(v,k)%data(d)%elts = nu * dq(v,k)%data(d)%elts
+             else
+                dq(v,k)%data(d)%elts = 0.0_dp
+             end if
+          end do
+       end do
+    end do
+  end subroutine scalar_diffusion_trend
+
+
+  subroutine velocity_diffusion_trend (q, dq)
+    ! Diffusion of div u and rot u (velo_diffusion) at every level, then R_u of the finer level where it is kept
+    type(Float_Field), target, intent(inout) :: q(1:N_VARIABLE,1:zlevels), dq(1:N_VARIABLE,1:zlevels)
+    integer :: d, k, l, p
+
+    ! rot(vorticity): no level reads another's, so one exchange serves all levels
+    if (Laplace_rotu == 2) then
+       do k = 1, zlevels
+          call swap_diffusion_layer (k)
+          do l = level_end, level_start, -1
+             call cal_vorticity (q(S_VELO,k), l)
+             call cal_rot_vorticity (l)
+          end do
+          call swap_diffusion_layer (k)
+       end do
+       layer_rotu%bdry_uptodate = .false.
+       call update_bdry (layer_rotu, NONE, 988, rows=Halo_Rows (1, 1))
+    end if
+
+    do k = 1, zlevels
+       call swap_diffusion_layer (k)
+       do l = level_end, level_start, -1
+          if (Laplace_rotu == 2) then
+             call cal_rot_rot_vorticity (l)
+          elseif (Laplace_rotu == 1) then
+             call cal_vorticity (q(S_VELO,k), l)
+          end if
+       end do
+       do d = 1, size(grid)
+          dvelo => dq(S_VELO,k)%data(d)%elts
+          vort  => grid(d)%vort%elts
+          call set_divu (d)
+          do p = MIN_LEVEL_PATCH+1, grid(d)%patch%length
+             call compute_owned_onescale_to_patch (du_diffusion, grid(d), p-1, k, 0, 0)
+          end do
+          nullify (divu, dvelo, vort)
+       end do
+       call swap_diffusion_layer (k)
+    end do
+    call restrict_velocity_trend (dq)
+  end subroutine velocity_diffusion_trend
+
+
+  subroutine du_diffusion (dom, i, j, zlev, offs, dims)
+    ! Velocity trend of horizontal diffusion at the edges of a node that owns a kept edge
+    implicit none
+
+    type(Domain), intent(inout) :: dom
+    integer,      intent(in)    :: i, j, zlev
+    integer,      intent(in)    :: offs(N_BDRY+1)
+    integer,      intent(in)    :: dims(2,N_BDRY+1)
+
+    integer :: id
+
+    id = idx (i, j, offs, dims)
+    if (.not. kept_owner (dom, id)) return ! KEPT EDGES
+
+    dvelo(EDGE*id+RT+1:EDGE*id+UP+1) = velo_diffusion (dom, i, j, zlev, offs, dims)
+  end subroutine du_diffusion
 
 
   subroutine layered_trend (q, dq)
@@ -84,13 +239,13 @@ contains
        do k = 1, zlevels
           call swap_context (k)
           call basic_compute (q, dq, k, l)
-          if (Laplace_rotu == 2) call cal_rot_vorticity (l)
+          if (diffuse .and. Laplace_rotu == 2) call cal_rot_vorticity (l)
           call swap_context (k)
        end do
        call publish_all_layers (l)
        do k = 1, zlevels
           call swap_context (k)
-          if (Laplace_rotu == 2) call cal_rot_rot_vorticity (l)
+          if (diffuse .and. Laplace_rotu == 2) call cal_rot_rot_vorticity (l)
           call cal_scalar_trend (q, dq, k, l)
           call swap_context (k)
        end do
@@ -179,16 +334,18 @@ contains
     type(Float_Field), allocatable :: pub(:,:)
     type(Halo_Rows),   allocatable :: rows(:)
     integer :: k, v, n, nflux
+    logical :: rotu
 
+    rotu = diffuse .and. Laplace_rotu == 2
     nflux = scalars(2) - scalars(1) + 1
-    n = nflux; if (Laplace_rotu == 2) n = nflux + 1
+    n = nflux; if (rotu) n = nflux + 1
     allocate (pub(n,zlevels))
     do k = 1, zlevels
        do v = scalars(1), scalars(2)
           pub(v-scalars(1)+1,k)%pos = layer_flux(v,k)%pos
           call move_alloc (layer_flux(v,k)%data, pub(v-scalars(1)+1,k)%data)
        end do
-       if (Laplace_rotu == 2) then
+       if (rotu) then
           pub(n,k)%pos = layer_rotu(k)%pos
           call move_alloc (layer_rotu(k)%data, pub(n,k)%data)
        end if
@@ -196,7 +353,7 @@ contains
     pub%bdry_uptodate = .false.
 
     allocate (rows(n))
-    rows          = Halo_Rows (1, 1) ! rot(u)
+    rows          = Halo_Rows (1, 1) ! rot(vorticity)
     rows(1:nflux) = Halo_Rows (2, 1) ! the fluxes
     call update_bdry (pub, l, 968, rows=rows)
 
@@ -204,7 +361,7 @@ contains
        do v = scalars(1), scalars(2)
           call move_alloc (pub(v-scalars(1)+1,k)%data, layer_flux(v,k)%data)
        end do
-       if (Laplace_rotu == 2) call move_alloc (pub(n,k)%data, layer_rotu(k)%data)
+       if (rotu) call move_alloc (pub(n,k)%data, layer_rotu(k)%data)
     end do
     call zero_degenerate_fluxes (l)
     layer_flux%bdry_uptodate = .false.
