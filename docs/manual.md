@@ -1395,7 +1395,16 @@ For computing quantities integrated over the entire adapted grid, you should use
 ### 7.12 Horizontal diffusion
 Although WAVETRISK is stable without horizontal diffusion when run non-adaptively, horizontal diffusion of the prognostic variables is required for adaptive runs for both atmosphere and ocean modes.  It is also recommended for non-adaptive runs to remove grid scale vorticity noise.  
 
-Horizontal diffusion is in the module `horiz_diffusion_mod` (`src/horiz_diffusion.f90`). It is explicit and part of the trend: `trend_ml` computes it at each Runge-Kutta stage. A test case includes it by pointing `physics_scalar_flux` to `scalar_diffusion_flux` and by calling `velo_diffusion` in its `physics_velo_source`, as `climate` and `drake` do. `velo_diffusion` takes an optional viscosity of the divergent part at the node, which `climate` uses near the pentagons (below).
+Horizontal diffusion is in the module `horiz_diffusion_mod` (`src/horiz_diffusion.f90`). It is explicit. A test case includes it by pointing `physics_scalar_flux` to `scalar_diffusion_flux` and `physics_velo_source` to `velo_diffusion`, as `climate` and `drake` do. A test case can set its own viscosity of the divergent part at each node through the pointer `nu_divu_case`, which `climate` uses near the pentagons (below).
+
+`diffusion_scheme` selects where it is applied:
+
+- `"dynamics"` (default): in the trend of every Runge-Kutta stage (`trend_ml`).
+- `"split_step"` (experimental): once per time step, as the last of the split steps ([Section 7.13](#markdown-header-713-split-steps)), by one forward Euler step (`time_integr_mod/horiz_diffusion_step`).
+
+Both have the same operators, restrictions between levels and viscosities: `trend_diffusion` equals, to round-off, the part of the trend of `trend_ml` that is due to diffusion. This includes the Coriolis term `Qperp` of the diffusive mass flux, by which the diffusion of mass also carries potential vorticity. With `"split_step"` the dynamics has no diffusion.
+
+`C_visc` has the same meaning in both schemes, so the same value gives the same viscosity. The forward Euler limit is 2 where that of the Runge-Kutta scheme is r<sub>dif</sub>, so the stability ceilings of the split step are lower than those in the table below, by about 2/r<sub>dif</sub> (0.72 for RK4, 0.80 for RK3). They have not been measured, and the values of `C_visc` have not been tuned for the split step.
 
 The type of diffusion is specified by the parameters `Laplace_sclr` (scalars), `Laplace_divu` (divergent part of velocity) and `Laplace_rotu` (rotational part of velocity) to `0`, `1`, or `2`:
 <pre>
@@ -1491,6 +1500,8 @@ On the adaptive grid each Laplacian, and the divergence of velocity, is computed
 
 Here q<sup>n</sup> is the field before the step and q\* after it.
 
+Horizontal diffusion with `diffusion_scheme = "split_step"` has the form of the dynamics' column although it is applied with the split steps: its trend is computed from the finest level down and restricted with R<sub>F</sub> and R<sub>u</sub>, so it needs no restriction of the increments. `WT_after_step` follows it. With `mode_split`, the layer correction (`barotropic_correction`) follows too, because diffusion changes the layer masses.
+
 **Dynamics.** In each Runge-Kutta stage the trends are computed from the finest level down. At every coarser level the computed trend is replaced by the restriction of the finer level's trend (Dubos & Kevlahan 2013, DK13, Algorithm 2):
 - for μ and Θ, the flux divergence is restricted conservatively (R<sub>F</sub>);
 - for u, the whole velocity trend is restricted (R<sub>u</sub>), including the pressure-gradient term θ∇Exner and, with `mode_split`, the explicit free-surface gradient of the stage.
@@ -1519,7 +1530,7 @@ The two restrictions are those of the dynamics:
 
 **Consecutive split steps.** Each split step ends with coarse = restricted fine, so the next starts from a consistent state. No adapt runs between them, so the masks, and with them R<sub>p</sub> and R<sub>u</sub>, are the same linear operators throughout. The coarse change after several split steps is therefore Σ<sub>i</sub> R(δ<sub>i</sub>) = R(Σ<sub>i</sub> δ<sub>i</sub>): the restriction of the total fine increment. Each split step still closes with its own restriction and transform, because the next one reads values that only the transform makes consistent: the nodes at transitions, and the `TRSK`-only nodes it interpolates. In a time step these are:
 
-- at the step's start (`split_steps`): the column split step, which is vertical diffusion and TKE (ocean) or Simple Physics with its soil, or Held-Suarez forcing (atmosphere); then the test case's own split step (`split_step_case`: drake relaxation, jet nudging);
+- at the step's start (`split_steps`): the column split step, which is vertical diffusion and TKE (ocean) or Simple Physics with its soil, or Held-Suarez forcing (atmosphere); then the test case's own split step (`split_step_case`: drake relaxation, jet nudging); then horizontal diffusion, if `diffusion_scheme` is `"split_step"`;
 - after the dynamics: the vertical remap when due (`remap_step`), a split step of its own. Its inverse transform runs first, because the dynamics' last transform was forward only and the remap reads every level. Its own transform is forward only, because the adapt follows.
 
 **Which columns a split step computes.** The computed nodes have mask ≥ `TRSK`. Nodes with mask from `TRSK` to below `ADJZONE` (the `TRSK`-only nodes) exist so that the dynamics' TRSK operators have complete stencils; their values are normally interpolated. A split step computes every node with mask ≥ `ADJZONE`, and of the `TRSK`-only nodes only those whose value is read before the inverse transform rebuilds them (`set_col` in `wavelet_mod`):
