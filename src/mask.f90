@@ -3,13 +3,15 @@ module mask_mod
   ! (required by adapt_mod and refine_patch_mod)
 
   use kind_mod,       only : dp
+  use comm_mod,       only : halo_slot_fed
   use comm_mpi_mod,   only : comm_masks_mpi, merge_halo_marks, sync_pole_masks
   use dyn_arrays,     only : extend, init, Int_Array
-  use domain_mod,     only : Domain, grid, wav_coeff, idx, id_edge
+  use domain_mod,     only : chd_offs, Domain, get_offs_Domain, grid, wav_coeff, idx, id_edge, is_penta
   use domain_ops_mod, only : apply_bdry, apply_interscale, apply_onescale, apply_onescale__int
   use patch_mod,      only : PATCH_SIZE
   
   use shared_mod, only : ROOT_LEVEL
+  use shared_mod, only : bfly_no2, nghb_pt, N_CHDRN, NORTHEAST, NORTHWEST, SOUTHEAST, SOUTHWEST
   use shared_mod, only : ADJSPACE, ADJZONE, BDRY_THICKNESS, EDGE, N_BDRY, TOLRNZ, RT, DG, UP, TRSK, RESTRCT, ZERO, z_null, &
        CARRIER, IJMINUS, IJPLUS, IMINUS, IMINUSJPLUS, IPLUS, IPLUSJMINUS, JMINUS, JPLUS, &
        min_level, Laplace_rotu, Laplace_sclr, level_fill, S_VELO, FROZEN, NONE, level_start, level_end, max_level, &
@@ -20,6 +22,16 @@ module mask_mod
   public :: init_masks_zero, mask_active, mask_adj_child, mask_adj_same_scale, mask_restrict_same_scale, mask_adj_finer_scale
   public :: init_masks, mask_carriers, mask_second_neighbours, complete_masks, mask_trsk
   public :: N_SUPP, RING_NODE, SUPP, hex_dist, stored ! also refine_patch_mod supp_setup
+  public :: restricted_edge, restricted_edges, restricted_node, set_restriction, unset_restriction
+
+  ! Restriction from kept wavelets (set_restriction), per Domain, at every level, 1 if marked. restr_e, restr_n: the coarse edges
+  ! with restricted scalar fluxes and the coarse nodes with copied Bernoulli and Exner functions, valid while restr_set.
+  ! The others are work arrays of set_restriction; interior: the slots of one Domain that are not halo
+  logical                      :: restr_set = .false.
+  type(Int_Array), allocatable :: restr_e(:), restr_n(:)
+  type(Int_Array), allocatable :: lift_e(:), lift_n(:), need(:), read_n(:)
+  logical,         allocatable :: interior(:)
+  integer, parameter           :: STEPS(2,0:5) = reshape ([1,0, 1,1, 0,1, -1,0, -1,-1, 0,-1], [2,6]) ! to the six neighbours
 
   ! mask_restriction_support, per Domain, at every level: the nodes whose scalar trends a flux restriction reads
   ! (support, 1 if flagged), and the nodes and edges to be labelled TRSK (mark_n, mark_e, 1 if marked)
@@ -29,16 +41,18 @@ module mask_mod
   ! mask_carriers, per Domain, at the level being marked: the nodes to be labelled CARRIER (1 if marked)
   type(Int_Array), allocatable :: carry(:)
 
-  ! The flux restriction of the edges of a parent node reads the scalar trends (divergences) of these N_SUPP child
-  ! nodes, as offsets from the child base (i_chd, j_chd): for each child edge, RT at (1,0), DG at (1,1), UP at (0,1),
-  ! its node and the nodes mz, pz, mp, pp, pm, mm, mm2, pm2, pp2, mp2 of multi_level_mod coarse_factors. It also reads
-  ! the fluxes of the edges of its stencils (get_indices), whose endpoints all lie within hex distance 2 of the child
-  ! base. A node whose divergence is read needs the operators within hex distance RING_NODE of it (mask_support_ring).
+  ! The flux restriction of an edge (RT, DG, UP) of a parent node reads the scalar trends (divergences) of these N_SUPP
+  ! child nodes, as offsets from the child base (i_chd, j_chd): the middle of the edge, RT at (1,0), DG at (1,1), UP at
+  ! (0,1), and the nodes mz, pz, mp, pp, pm, mm, mm2, pm2, pp2, mp2 of multi_level_mod coarse_factors. It also reads 16
+  ! fluxes (part_coarse_flux, interp_flux): each has both ends within hex distance 1 of one of these nodes.
+  ! A node whose divergence is read needs the operators within hex distance RING_NODE of it (mask_support_ring).
   ! Hex distance: the number of grid steps (E, NE, N and their opposites) between two nodes, max (|di|, |dj|, |di-dj|).
   ! It is the same in every Domain's frame; an index box is not (it reaches twice as far along (1,-1))
-  integer, parameter :: N_SUPP = 20, RING_NODE = 2
-  integer, parameter :: SUPP(2,N_SUPP) = reshape ([-2,-2, -2,0, -2,2, -1,0, -1,1, 0,-2, 0,-1, 0,0, 0,1, 0,2, &
-       1,-1, 1,0, 1,1, 1,2, 2,-2, 2,0, 2,1, 2,2, 2,4, 4,2], [2,N_SUPP])
+  integer, parameter :: N_SUPP = 11, RING_NODE = 2
+  integer, parameter :: SUPP(2,N_SUPP,RT:UP) = reshape ([ &
+       -2,-2, 0,-1, 0,0, 0,2, 1,-1, 1,0, 1,1, 2,-2, 2,0, 2,1, 4,2, &
+       -2,0, 0,-2, 0,0, 0,1, 1,0, 1,1, 1,2, 2,1, 2,2, 2,4, 4,2, &
+       -2,-2, -2,2, -1,0, -1,1, 0,0, 0,1, 0,2, 1,1, 1,2, 2,0, 2,4], [2,N_SUPP,3])
   
 contains
 
@@ -152,6 +166,364 @@ contains
     end do
     call comm_masks_mpi (NONE) 
   end subroutine complete_masks
+
+
+  ! !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+  !    Restricted fluxes and scalars
+  ! !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+  subroutine set_restriction
+    ! Sets restr_e and restr_n: the coarse edges whose scalar fluxes, and the coarse nodes whose Bernoulli and Exner functions
+    ! (or free surface), are restricted from the finer level. Changes no mask.
+    !
+    ! A kept wavelet (active or adjacent zone) of level l+1 holds the difference between a value of level l+1 and its
+    ! interpolation from level l. Its trend is that of the finer level only if the trends of the coarse values it reads are
+    ! the restrictions of the trends of level l+1. So, wherever a kept wavelet reads a coarse value,
+    !   scalars:   R_p div F = div R_F F: the coarse trend is the restriction of the fine trend, and mass is conserved;
+    !   velocity:  R_u grad B = grad R_B B: the coarse gradient of a restricted Bernoulli function makes no vorticity.
+    ! The velocity trend is restricted where the two halves of a coarse edge are kept (multi_level_mod du_restr).
+    !
+    ! Scalars. A kept node of level l+1 that is not a coarse node is the middle of a coarse edge P-Q; its wavelet reads the
+    ! coarse nodes P, Q and the two nodes opposite to the edge, O1 and O2 (edge_stencil).
+    !   1. read_n: the coarse nodes read by the kept wavelets.
+    !   2. lift_e: the coarse edges whose middle enters the restriction to a read_n node (one of P, Q, O1, O2 is a read_n
+    !      node); lift_n: the coarse nodes that the wavelets at these middles read.
+    !   3. need (level l+1): the nodes whose trend the restriction to read_n reads (the lift_e middles, the children of
+    !      the lift_n nodes), the kept nodes and the ends of the kept edges.
+    !   4. restr_e: the edges of the read_n nodes; their flux restriction reads the trends of need nodes only (tested: the finer
+    !      nodes must exist).
+    ! The fine points of need that are not kept are computed (TRSK, mask_restriction_support), never kept.
+    ! Bernoulli and Exner functions: restr_n holds the two ends of every coarse edge with a restricted velocity trend.
+    !
+    ! Each owner sets its marks; merge_halo_marks collects those set in halos, exchange_marks returns them to the halos
+    implicit none
+    integer :: c, d, j, l, p, p_chd, p_par
+
+    restr_set = .false.
+    call init_marks (need, 1); call init_marks (read_n, 1); call init_marks (lift_n, 1); call init_marks (restr_n, 1)
+    call init_marks (lift_e, EDGE); call init_marks (restr_e, EDGE)
+
+    do l = level_start, level_end-1
+       call apply_interscale (restriction_read, l, z_null, 0, 0)
+    end do
+    call merge_halo_marks (read_n)
+    call exchange_marks (read_n)
+
+    do l = level_start, level_end-1
+       call apply_onescale (restriction_lift, l, z_null, 0, 0)
+    end do
+    call merge_halo_marks (lift_n, lift_e)
+    call exchange_marks (lift_n, lift_e)
+
+    do d = 1, size (grid)
+       where (grid(d)%mask_n%elts(1:need(d)%length) >= ADJZONE) need(d)%elts(1:need(d)%length) = 1
+    end do
+    do l = level_start+1, level_end
+       call apply_onescale (kept_edge_ends, l, z_null, 0, 0)
+    end do
+    do l = level_start, level_end-1
+       call apply_interscale (restriction_need, l, z_null, 0, 1)
+    end do
+    call merge_halo_marks (need)
+    call exchange_marks (need)
+
+    do d = 1, size (grid)
+       allocate (interior(grid(d)%node%length))
+       interior = .false.
+       do p = 1, grid(d)%patch%length
+          j = grid(d)%patch%elts(p)%elts_start
+          interior(j+1:j+PATCH_SIZE**2) = .true.
+       end do
+
+       do l = level_start, level_end-1
+          do j = 1, grid(d)%lev(l)%length
+             p_par = grid(d)%lev(l)%elts(j)
+             do c = 1, N_CHDRN
+                p_chd = grid(d)%patch%elts(p_par+1)%children(c)
+                if (p_chd > 0) call restriction_edges (grid(d), p_par, p_chd, c)
+             end do
+          end do
+       end do
+       deallocate (interior)
+    end do
+    call merge_halo_marks (restr_n)
+    call exchange_marks (restr_n, restr_e)
+
+    deallocate (lift_e, lift_n, need, read_n)
+    restr_set = .true.
+  end subroutine set_restriction
+
+
+  subroutine unset_restriction
+    ! The masks are about to change: until the next set_restriction the marks of mask >= RESTRCT stand for restr_e and restr_n;
+    ! restr_e holds more edges than these masks (the first refine of adapt then stores part of the patches, the refine after
+    ! set_restriction the rest)
+    implicit none
+
+    restr_set = .false.
+  end subroutine unset_restriction
+
+
+  pure logical function restricted_edge (dom, ide)
+    ! Whether the scalar fluxes of edge ide (counted from 0) are restricted from the finer level
+    implicit none
+    type(Domain), intent(in) :: dom
+    integer,      intent(in) :: ide
+
+    if (restr_set) then
+       restricted_edge = restr_e(dom%id+1)%elts(ide+1) == 1
+    else
+       restricted_edge = dom%mask_e%elts(ide+1) >= RESTRCT
+    end if
+  end function restricted_edge
+
+
+  pure logical function restricted_edges (dom, id)
+    ! Whether the scalar fluxes of one of the edges RT, DG, UP of node id (counted from 0) are restricted from the finer level
+    implicit none
+    type(Domain), intent(in) :: dom
+    integer,      intent(in) :: id
+
+    restricted_edges = restricted_edge (dom, EDGE*id+RT) .or. restricted_edge (dom, EDGE*id+DG) .or. &
+         restricted_edge (dom, EDGE*id+UP)
+  end function restricted_edges
+
+
+  pure logical function restricted_node (dom, id)
+    ! Whether the Bernoulli and Exner functions (or the free surface) of node id (counted from 0) are copied from the finer level
+    implicit none
+    type(Domain), intent(in) :: dom
+    integer,      intent(in) :: id
+
+    if (restr_set) then
+       restricted_node = restr_n(dom%id+1)%elts(id+1) == 1
+    else
+       restricted_node = dom%mask_n%elts(id+1) >= RESTRCT
+    end if
+  end function restricted_node
+
+
+  pure function edge_stencil (e) result (x)
+    ! The four nodes, as steps from its owner, that the scalar wavelet at the middle of edge e (RT, DG, UP) reads: the two
+    ! ends of the edge and the two nodes opposite to it
+    implicit none
+    integer, intent(in) :: e
+    integer             :: x(2,4)
+
+    x = reshape ([0, 0, STEPS(:,e), STEPS(:,modulo (e+1, 6)), STEPS(:,modulo (e-1, 6))], [2,4])
+  end function edge_stencil
+
+
+  subroutine restriction_read (dom, i_par, j_par, i_chd, j_chd, zlev, offs_par, dims_par, offs_chd, dims_chd)
+    ! set_restriction, step 1 (read_n), and the ends of the coarse edges with kept halves (restr_n)
+    implicit none
+    type(Domain), intent(inout) :: dom
+    integer,      intent(in)    :: i_par, j_par, i_chd, j_chd, zlev
+    integer,      intent(in)    :: offs_par(N_BDRY+1), offs_chd(N_BDRY+1)
+    integer,      intent(in)    :: dims_par(2,N_BDRY+1), dims_chd(2,N_BDRY+1)
+
+    integer :: d, e, id_chd, id_mid, k, x(2,4)
+
+    d = dom%id + 1
+    id_chd = idx (i_chd, j_chd, offs_chd, dims_chd)
+    do e = RT, UP
+       x = edge_stencil (e)
+       id_mid = idx (i_chd+x(1,2), j_chd+x(2,2), offs_chd, dims_chd)
+       if (dom%mask_n%elts(id_mid+1) >= ADJZONE) then
+          do k = 1, 4
+             if (stored (i_par+x(1,k), j_par+x(2,k), dims_par)) &
+                  read_n(d)%elts(idx (i_par+x(1,k), j_par+x(2,k), offs_par, dims_par)+1) = 1
+          end do
+       end if
+       ! The two halves hold the same wavelet, with opposite signs: both are kept or none (one is tested,
+       ! as in multi_level_mod du_restr)
+       if (dom%mask_e%elts(EDGE*id_chd+e+1) >= ADJZONE) then
+          do k = 1, 2
+             restr_n(d)%elts(idx (i_par+x(1,k), j_par+x(2,k), offs_par, dims_par)+1) = 1
+          end do
+       end if
+    end do
+  end subroutine restriction_read
+
+
+  subroutine restriction_lift (dom, i, j, zlev, offs, dims)
+    ! set_restriction, step 2 (lift_e, lift_n)
+    implicit none
+    type(Domain), intent(inout) :: dom
+    integer,      intent(in)    :: i, j, zlev
+    integer,      intent(in)    :: offs(N_BDRY+1)
+    integer,      intent(in)    :: dims(2,N_BDRY+1)
+
+    integer :: d, e, id(4), k, x(2,4)
+    logical :: lift
+
+    d = dom%id + 1
+    do e = RT, UP
+       x = edge_stencil (e)
+       lift = .false.
+       do k = 1, 4
+          id(k) = -1
+          if (.not. stored (i+x(1,k), j+x(2,k), dims)) cycle
+          id(k) = idx (i+x(1,k), j+x(2,k), offs, dims)
+          if (read_n(d)%elts(id(k)+1) == 1) lift = .true.
+       end do
+       if (.not. lift) cycle
+       lift_e(d)%elts(EDGE*id(1)+e+1) = 1
+       do k = 1, 4
+          if (id(k) >= 0) lift_n(d)%elts(id(k)+1) = 1
+       end do
+    end do
+  end subroutine restriction_lift
+
+
+  subroutine restriction_need (dom, i_par, j_par, i_chd, j_chd, zlev, offs_par, dims_par, offs_chd, dims_chd)
+    ! set_restriction, step 3: the children of the lift_n nodes (poles included) and the middles of the lift_e edges
+    implicit none
+    type(Domain), intent(inout) :: dom
+    integer,      intent(in)    :: i_par, j_par, i_chd, j_chd, zlev
+    integer,      intent(in)    :: offs_par(N_BDRY+1), offs_chd(N_BDRY+1)
+    integer,      intent(in)    :: dims_par(2,N_BDRY+1), dims_chd(2,N_BDRY+1)
+
+    integer :: d, e, id_par
+
+    d = dom%id + 1
+    id_par = idx (i_par, j_par, offs_par, dims_par)
+    if (lift_n(d)%elts(id_par+1) == 1) need(d)%elts(idx (i_chd, j_chd, offs_chd, dims_chd)+1) = 1
+    if (i_par >= PATCH_SIZE .or. j_par >= PATCH_SIZE) return ! the edges of owned nodes only
+    do e = RT, UP
+       if (lift_e(d)%elts(EDGE*id_par+e+1) == 1) &
+            need(d)%elts(idx (i_chd+STEPS(1,e), j_chd+STEPS(2,e), offs_chd, dims_chd)+1) = 1
+    end do
+  end subroutine restriction_need
+
+
+  subroutine kept_edge_ends (dom, i, j, zlev, offs, dims)
+    ! need: the two ends of every kept edge (set_restriction, step 3)
+    implicit none
+    type(Domain), intent(inout) :: dom
+    integer,      intent(in)    :: i, j, zlev
+    integer,      intent(in)    :: offs(N_BDRY+1)
+    integer,      intent(in)    :: dims(2,N_BDRY+1)
+
+    integer :: d, e, id
+
+    d = dom%id + 1
+    id = idx (i, j, offs, dims)
+    do e = RT, UP
+       if (dom%mask_e%elts(EDGE*id+e+1) < ADJZONE .or. dom%pedlen%elts(EDGE*id+e+1) < 1.0e-9_dp * radius) cycle
+       need(d)%elts(id+1) = 1
+       need(d)%elts(idx (i+STEPS(1,e), j+STEPS(2,e), offs, dims)+1) = 1
+    end do
+  end subroutine kept_edge_ends
+
+
+  subroutine restriction_edges (dom, p_par, p_chd, c)
+    ! set_restriction, step 4: the edges of parent patch p_par over its child patch p_chd (quadrant c), visited as in
+    ! multi_level_mod build_restriction_plan, with an end in read_n and whose restriction reads need nodes only: the middle of
+    ! the edge, its six neighbours and four second neighbours (multi_level_mod coarse_factors)
+    implicit none
+    type(Domain), intent(inout) :: dom
+    integer,      intent(in)    :: p_par, p_chd, c
+
+    integer :: d, e, i, i0, id_par, j, j0, k
+    integer :: offs_par(N_BDRY+1), offs_chd(N_BDRY+1), dims_par(2,N_BDRY+1), dims_chd(2,N_BDRY+1)
+    logical :: penta
+
+    d = dom%id + 1
+    call get_offs_Domain (dom, p_par, offs_par, dims_par)
+    call get_offs_Domain (dom, p_chd, offs_chd, dims_chd)
+    penta = is_penta (dom, p_chd, SOUTHWEST-1) .or. is_penta (dom, p_chd, SOUTHEAST-1) .or. &
+         is_penta (dom, p_chd, NORTHWEST-1) .or. is_penta (dom, p_chd, NORTHEAST-1)
+
+    do j0 = 0, PATCH_SIZE/2-1
+       do i0 = 0, PATCH_SIZE/2-1
+          id_par = idx (i0+chd_offs(1,c), j0+chd_offs(2,c), offs_par, dims_par)
+          do e = RT, UP
+             i = 2*i0 + STEPS(1,e); j = 2*j0 + STEPS(2,e)
+             if (read_n(d)%elts(id_par+1) == 0 .and. &
+                  read_n(d)%elts(idx (i0+chd_offs(1,c)+STEPS(1,e), j0+chd_offs(2,c)+STEPS(2,e), offs_par, dims_par)+1) == 0) cycle
+             if (.not. needed (i, j)) cycle
+             do k = 1, 6
+                if (.not. needed (i+nghb_pt(1,k), j+nghb_pt(2,k))) exit
+             end do
+             if (k <= 6) cycle
+             do k = 1, 4
+                if (.not. needed (i+bfly_no2(1,k,e+1), j+bfly_no2(2,k,e+1))) exit
+             end do
+             if (k > 4) restr_e(d)%elts(EDGE*id_par+e+1) = 1
+          end do
+       end do
+    end do
+  contains
+    logical function needed (ii, jj)
+      ! Beside a pentagon some slots stand for no node (HALO RULES 6 (b)) and ask for nothing; the slot of a pole does
+      integer, intent(in) :: ii, jj
+      integer :: id
+
+      needed = .false.
+      if (.not. stored (ii, jj, dims_chd)) return
+      id = idx (ii, jj, offs_chd, dims_chd)
+      needed = need(d)%elts(id+1) == 1
+      if (needed .or. .not. penta) return
+      if ((ii == PATCH_SIZE .and. jj == 0) .or. (ii == 0 .and. jj == PATCH_SIZE)) return
+      needed = .not. interior(id+1) .and. .not. halo_slot_fed (d, id)
+    end function needed
+  end subroutine restriction_edges
+
+
+  subroutine init_marks (mark, n)
+    ! Zero marks at the nodes (n = 1) or edges (n = EDGE) of every Domain
+    implicit none
+    type(Int_Array), allocatable, intent(inout) :: mark(:)
+    integer,                      intent(in)    :: n
+
+    integer :: d
+
+    if (allocated (mark)) deallocate (mark)
+    allocate (mark(size (grid)))
+    do d = 1, size (grid)
+       if (n == EDGE) then
+          call init (mark(d), grid(d)%mask_e%length)
+       else
+          call init (mark(d), grid(d)%mask_n%length)
+       end if
+       mark(d)%elts = 0
+    end do
+  end subroutine init_marks
+
+
+  subroutine exchange_marks (mark_n, mark_e)
+    ! Sends the owners' marks to the halos and gives the slot of a pole in all five Domains the largest mark: the exchange of
+    ! the masks (comm_masks_mpi, sync_pole_masks), which the marks replace meanwhile. Without mark_e, nodes only.
+    ! The masks do not change, not even those of the edges, whose halo copies may hold marks that their owners lack
+    implicit none
+    type(Int_Array), intent(inout)           :: mark_n(:)
+    type(Int_Array), intent(inout), optional :: mark_e(:)
+
+    integer :: d
+
+    call swap
+    call sync_pole_masks
+    call comm_masks_mpi (NONE, nodes_only = .not. present (mark_e))
+    call sync_pole_masks
+    call swap
+  contains
+    subroutine swap
+      do d = 1, size (grid)
+         call swap_values (grid(d)%mask_n%elts(1:grid(d)%mask_n%length), mark_n(d)%elts(1:grid(d)%mask_n%length))
+         if (present (mark_e)) &
+              call swap_values (grid(d)%mask_e%elts(1:grid(d)%mask_e%length), mark_e(d)%elts(1:grid(d)%mask_e%length))
+      end do
+    end subroutine swap
+
+    subroutine swap_values (a, b)
+      integer, intent(inout) :: a(:), b(:)
+      integer, allocatable   :: tmp(:)
+
+      tmp = a
+      a = b
+      b = tmp
+    end subroutine swap_values
+  end subroutine exchange_marks
 
   
   subroutine mask_tol_vars (dom, i, j, zlev, offs, dims)
@@ -946,14 +1318,13 @@ contains
     ! so that no computation that reaches the solution reads a ZERO node (the restriction would otherwise read values
     ! that the dynamics does not compute: interpolated values, or a zero trend).
     !
-    ! The flux restriction R_F (multi_level_mod cpt_or_restr_flux, apply_restriction_plan) gives a coarse edge with
-    ! mask >= RESTRCT the flux that conserves mass with the finer level. It reads, at level l+1, the fluxes of a 16-edge
-    ! stencil and the scalar trends (divergences) of N_SUPP child nodes (SUPP), within hex distance 4 of the child base
-    ! (i_chd, j_chd). Those children are computed values only where the mask is >= TRSK. TRSK, not RESTRCT:
-    ! RESTRCT means "this flux comes from a finer level", whereas these values are computed at level l+1 itself.
+    ! The flux restriction R_F (multi_level_mod cpt_or_restr_flux, apply_restriction_plan) gives a restricted
+    ! coarse edge the flux that conserves mass with the finer level. It reads, at level l+1, the fluxes of 16 edges
+    ! and the scalar trends (divergences) of N_SUPP child nodes (SUPP), within hex distance 4 of the child base
+    ! (i_chd, j_chd). Those children are computed values only where the mask is >= TRSK.
     !
-    ! 1. Flag the SUPP nodes of every parent node with an edge of mask >= RESTRCT (restriction_flags), halo parents and
-    !    halo children included.
+    ! 1. Flag the SUPP nodes of every restricted edge (restriction_flags), halo parents and halo children
+    !    included. Flag the kept nodes and both ends of every kept edge (kept_flags): their trends are computed as well.
     ! 2. A flagged node's divergence reads the fluxes of its six edges; the scalar flux reads the Laplacian at both
     !    endpoints (Laplace_sclr = 2) and the velocity trend the divergence of the neighbours (lap(divu)). So around
     !    each flagged node, mark the nodes within hex distance RING_NODE and the edges with an endpoint there
@@ -965,7 +1336,8 @@ contains
     ! parents flag nothing, their nodes are not flagged and not labelled. A run that never saves holds such patches that
     ! only its history made, a restart (or regrid) does not; marks inside them would make the TRSK set, and so the
     ! mode_split free-surface solve over it, depend on the history.
-    ! Every mark lies within hex distance 4 + RING_NODE = 6 child cells of the child base of a restricted edge.
+    ! Every mark lies within hex distance RING_NODE of a kept node or an end of a kept edge, or 4 + RING_NODE = 6 child cells
+    ! of the child base of a restricted edge.
     implicit none
     type(Int_Array), intent(in), target :: keep(:)
 
@@ -979,6 +1351,11 @@ contains
        call init (mark_e(d),  grid(d)%mask_e%length)
     end do
 
+    do l = level_start+1, level_end
+       call apply_onescale (kept_flags, l, z_null, 0, 0)
+    end do
+    call merge_halo_marks (support)
+    call exchange_marks (support)
     do l = level_start, level_end-1
        call apply_interscale (restriction_flags, l, z_null, -BDRY_THICKNESS, BDRY_THICKNESS)
     end do
@@ -1007,25 +1384,47 @@ contains
 
 
   subroutine restriction_flags (dom, i_par, j_par, i_chd, j_chd, zlev, offs_par, dims_par, offs_chd, dims_chd)
-    ! Flags the child nodes that the flux restriction of the edges of parent (i_par, j_par) reads, if any of them is
-    ! restricted (mask >= RESTRCT)
+    ! Flags the child nodes that the flux restriction of the restricted edges of parent (i_par, j_par) reads
     implicit none
     type(Domain), intent(inout) :: dom
     integer,      intent(in)    :: i_par, j_par, i_chd, j_chd, zlev
     integer,      intent(in)    :: offs_par(N_BDRY+1), offs_chd(N_BDRY+1)
     integer,      intent(in)    :: dims_par(2,N_BDRY+1), dims_chd(2,N_BDRY+1)
 
-    integer :: id_par, ii, jj, n
+    integer :: e, id_par, ii, jj, n
 
     id_par = idx (i_par, j_par, offs_par, dims_par)
-    if (maxval (dom%mask_e%elts(EDGE*id_par+RT+1:EDGE*id_par+UP+1)) < RESTRCT) return
     if (kept(dom%id+1)%elts(id_par+1) == 1) return
 
-    do n = 1, N_SUPP
-       ii = i_chd + SUPP(1,n); jj = j_chd + SUPP(2,n)
-       if (stored (ii, jj, dims_chd)) support(dom%id+1)%elts(idx (ii, jj, offs_chd, dims_chd)+1) = 1
+    do e = RT, UP
+       if (.not. restricted_edge (dom, EDGE*id_par+e)) cycle
+       do n = 1, N_SUPP
+          ii = i_chd + SUPP(1,n,e); jj = j_chd + SUPP(2,n,e)
+          if (stored (ii, jj, dims_chd)) support(dom%id+1)%elts(idx (ii, jj, offs_chd, dims_chd)+1) = 1
+       end do
     end do
   end subroutine restriction_flags
+
+
+  subroutine kept_flags (dom, i, j, zlev, offs, dims)
+    ! mask_restriction_support: flags a kept node and the two ends of a kept edge
+    implicit none
+    type(Domain), intent(inout) :: dom
+    integer,      intent(in)    :: i, j, zlev
+    integer,      intent(in)    :: offs(N_BDRY+1)
+    integer,      intent(in)    :: dims(2,N_BDRY+1)
+
+    integer :: d, e, id
+
+    d = dom%id + 1
+    id = idx (i, j, offs, dims)
+    if (dom%mask_n%elts(id+1) >= ADJZONE) support(d)%elts(id+1) = 1
+    do e = RT, UP
+       if (dom%mask_e%elts(EDGE*id+e+1) < ADJZONE .or. dom%pedlen%elts(EDGE*id+e+1) < 1.0e-9_dp * radius) cycle
+       support(d)%elts(id+1) = 1
+       support(d)%elts(idx (i+STEPS(1,e), j+STEPS(2,e), offs, dims)+1) = 1
+    end do
+  end subroutine kept_flags
 
 
   subroutine mask_support_ring (dom, i, j, zlev, offs, dims)

@@ -26,7 +26,7 @@ module refine_patch_mod
        topography, trend, wav_coeff, horiz_flux, Laplacian_scalar, Laplacian_vector, &
        find_neigh_patch_Domain, add_bdry_patch_Domain
 
-  use mask_mod,       only : N_SUPP, RING_NODE, SUPP, hex_dist, stored
+  use mask_mod,       only : N_SUPP, RING_NODE, SUPP, hex_dist, restricted_edge, restricted_edges, stored
   use domain_ops_mod, only : apply_onescale_to_patch, apply_onescale_to_patch2, apply_onescale2, apply_interscale_to_patch3, &
        apply_to_penta
 
@@ -58,7 +58,7 @@ module refine_patch_mod
   ! own patches that a save does not keep. supp_flag is valid (supp_valid) from supp_flags_compute until the grid or
   ! the masks change: in refine's first loop, and after kept_storage for the save
   logical                      :: supp_init = .false., supp_valid = .false.
-  logical                      :: supp_reach(-3:3,-3:3)
+  logical                      :: supp_reach(-3:3,-3:3,RT:UP)
   type(Int_Array), allocatable :: supp_flag(:)
   
   
@@ -756,28 +756,30 @@ contains
 
 
   subroutine supp_setup
-    ! Builds supp_reach once: (a, b) is set if a parent node at offset (a, b) from a parent node
-    ! with a restricted edge has a child that the restriction marks (mask_mod mask_support_ring: the nodes within hex
+    ! Builds supp_reach once: (a, b, e) is set if a parent node at offset (a, b) from a parent node
+    ! with a restricted edge e has a child that the restriction marks (mask_mod mask_support_ring: the nodes within hex
     ! distance RING_NODE of a SUPP node, and the owners of edges with an endpoint there, offsets -RING_NODE-1..RING_NODE).
     ! A child at child offset x belongs to the quadrant of parent floor(x/2) in this Domain's frame, but a child at an
     ! edge midpoint may belong to either endpoint's quadrant in another Domain's frame: both are flagged
     implicit none
 
-    integer            :: e, n, ox, oy, x, y, a, b
+    integer            :: e, n, ox, oy, r, x, y, a, b
     integer, parameter :: STEP(2,RT:UP) = reshape ([1,0, 1,1, 0,1], [2,3]) ! the far endpoint of edge RT, DG, UP
 
     if (supp_init) return
     supp_init = .true.
 
     supp_reach = .false.
-    do n = 1, N_SUPP
-       do oy = -RING_NODE-1, RING_NODE
-          do ox = -RING_NODE-1, RING_NODE
-             if (min (hex_dist (ox, oy), minval ([(hex_dist (ox+STEP(1,e), oy+STEP(2,e)), e = RT, UP)])) > RING_NODE) cycle
-             x = SUPP(1,n) + ox; y = SUPP(2,n) + oy
-             do b = floor (y/2.0), ceiling (y/2.0)
-                do a = floor (x/2.0), ceiling (x/2.0)
-                   supp_reach(a,b) = .true.
+    do r = RT, UP
+       do n = 1, N_SUPP
+          do oy = -RING_NODE-1, RING_NODE
+             do ox = -RING_NODE-1, RING_NODE
+                if (min (hex_dist (ox, oy), minval ([(hex_dist (ox+STEP(1,e), oy+STEP(2,e)), e = RT, UP)])) > RING_NODE) cycle
+                x = SUPP(1,n,r) + ox; y = SUPP(2,n,r) + oy
+                do b = floor (y/2.0), ceiling (y/2.0)
+                   do a = floor (x/2.0), ceiling (x/2.0)
+                      supp_reach(a,b,r) = .true.
+                   end do
                 end do
              end do
           end do
@@ -787,7 +789,7 @@ contains
 
 
   subroutine supp_flags_compute (kept_only, keep)
-    ! supp_flag from the restricted parent nodes (an edge with mask_e >= RESTRCT) of every patch below max_level and its
+    ! supp_flag from the restricted parent nodes (mask_mod restricted_edges) of every patch below max_level and its
     ! halo, the sources of mask_mod restriction_flags: a Domain marks the children of halo parents too, and near a Domain
     ! corner only a third Domain holds both the edge and the quadrant. kept_only: not at nodes of own patches that a
     ! save does not keep (keep = 1), as restriction_flags. Then merged to the owners. Collective; sets supp_valid
@@ -795,8 +797,11 @@ contains
     logical,                   intent(in) :: kept_only
     type(Int_Array), optional, intent(in) :: keep(:)
 
-    integer :: a, b, d, i, id, j, p
+    integer, parameter :: B1 = BDRY_THICKNESS, B2 = BDRY_THICKNESS + 3 ! the halo of the sources, and of the flags they set
+    integer :: a, b, d, e, i, id, j, p
     integer :: offs(N_BDRY+1), dims(2,N_BDRY+1)
+    integer :: ids(-B2:PATCH_SIZE-1+B2,-B2:PATCH_SIZE-1+B2) ! the node at (i, j) of the patch, -1 if not stored
+    logical :: ids_set
 
     call supp_setup
     supp_valid = .false.
@@ -808,19 +813,30 @@ contains
        do p = 1, grid(d)%patch%length
           if (grid(d)%patch%elts(p)%level >= max_level) cycle
           call get_offs_Domain (grid(d), p-1, offs, dims)
-          do j = -BDRY_THICKNESS, PATCH_SIZE-1+BDRY_THICKNESS
-             do i = -BDRY_THICKNESS, PATCH_SIZE-1+BDRY_THICKNESS
+          ids_set = .false.
+          do j = -B1, PATCH_SIZE-1+B1
+             do i = -B1, PATCH_SIZE-1+B1
                 if (.not. stored (i, j, dims)) cycle
                 id = idx (i, j, offs, dims)
                 if (kept_only) then
                    if (keep(d)%elts(id+1) == 1) cycle
                 end if
-                if (maxval (grid(d)%mask_e%elts(EDGE*id+RT+1:EDGE*id+UP+1)) < RESTRCT) cycle
-                do b = -3, 3
-                   do a = -3, 3
-                      if (.not. supp_reach(a,b)) cycle
-                      if (.not. stored (i+a, j+b, dims)) cycle
-                      supp_flag(d)%elts(idx (i+a, j+b, offs, dims)+1) = 1
+                if (.not. restricted_edges (grid(d), id)) cycle
+                if (.not. ids_set) then
+                   do b = -B2, PATCH_SIZE-1+B2
+                      do a = -B2, PATCH_SIZE-1+B2
+                         ids(a,b) = -1
+                         if (stored (a, b, dims)) ids(a,b) = idx (a, b, offs, dims)
+                      end do
+                   end do
+                   ids_set = .true.
+                end if
+                do e = RT, UP
+                   if (.not. restricted_edge (grid(d), EDGE*id+e)) cycle
+                   do b = -3, 3
+                      do a = -3, 3
+                         if (supp_reach(a,b,e) .and. ids(i+a,j+b) >= 0) supp_flag(d)%elts(ids(i+a,j+b)+1) = 1
+                      end do
                    end do
                 end do
              end do
@@ -847,7 +863,7 @@ contains
     do j = 0, PATCH_SIZE-1
        do i = 0, PATCH_SIZE-1
           id = idx (i, j, offs, dims)
-          if (maxval (dom%mask_e%elts(EDGE*id+RT+1:EDGE*id+UP+1)) >= RESTRCT) then
+          if (restricted_edges (dom, id)) then
              supp_restricted = .true.
              return
           end if

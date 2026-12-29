@@ -1120,11 +1120,13 @@ contains
   end subroutine create_comm_pole
 
 
-  subroutine comm_masks (l, l_last)
-    ! Copies the masks of levels l .. l_last (every level if l = NONE) between Domains on this rank
+  subroutine comm_masks (l, l_last, edges)
+    ! Copies the masks of levels l .. l_last (every level if l = NONE) between Domains on this rank: those of the nodes and,
+    ! if edges, those of the edges
     implicit none
 
     integer, intent(in) :: l, l_last
+    logical, intent(in) :: edges
 
     integer :: dest_glo, dest_id, dest_loc
     integer :: src_glo, src_id, src_loc
@@ -1151,6 +1153,7 @@ contains
                   grid(src_loc)%mask_n%elts(abs(src_id)+1)
           end do
 
+          if (.not. edges) cycle
           do i = 1, grid(src_loc)%pack(AT_EDGE,dest_glo+1)%length
              src_id = &
                   grid(src_loc)%pack(AT_EDGE,dest_glo+1)%elts(i)

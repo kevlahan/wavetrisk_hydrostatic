@@ -1882,23 +1882,28 @@ contains
   end subroutine sync_pole_masks
 
 
-  subroutine comm_masks_mpi (l, l_last)
+  subroutine comm_masks_mpi (l, l_last, nodes_only)
     ! Communicates the node and edge masks of levels l .. l_last (level l alone if l_last is absent, every level if
     ! l = NONE) between Domains, on other ranks and on this rank, in one collective.
     ! An exchange reads only sent slots and writes only received ones, and no slot is both (HALO RULES 2 and 6 (c)).
     ! So one exchange of several levels gives the same masks as one exchange per level with no pass in between.
+    ! With nodes_only the edge masks are left out (mask_mod exchange_marks).
     implicit none
 
     integer, intent(in)           :: l
     integer, intent(in), optional :: l_last
+    logical, intent(in), optional :: nodes_only
 
     integer :: d_dest, d_src, dest, src
     integer :: i, id, k, kk, l_hi
     integer :: r_dest, r_src
     integer :: ierr
+    logical :: edges
 
     l_hi = l
     if (present (l_last)) l_hi = l_last
+    edges = .true.
+    if (present (nodes_only)) edges = .not. nodes_only
 
     call ensure_domain_pairs ! the loops over Domain pairs visit the pairs with a non-empty list (domain_pairs)
     send_buf_i%length = 0
@@ -1921,6 +1926,7 @@ contains
                    end if
                 end do
 
+                if (.not. edges) cycle
                 do i = 1, grid(d_src)%pack(AT_EDGE,dest)%length
                    id = grid(d_src)%pack(AT_EDGE,dest)%elts(i)
 
@@ -1953,6 +1959,7 @@ contains
                    end if
                 end do
 
+                if (.not. edges) cycle
                 do i = 1, grid(d_dest)%unpk(AT_EDGE,src)%length
                    id = abs(grid(d_dest)%unpk(AT_EDGE,src)%elts(i))
 
@@ -1993,7 +2000,7 @@ contains
     end if
 
     ! Communicate between domains owned by the same process.
-    call comm_masks (l, l_hi) ! Domains on this rank: the same levels as between ranks
+    call comm_masks (l, l_hi, edges) ! Domains on this rank: the same levels as between ranks
 
     ! Unpack data received from remote processes.
     kk = 0
@@ -2021,6 +2028,7 @@ contains
                 end if
              end do
 
+             if (.not. edges) cycle
              do i = 1, grid(d_dest)%unpk(AT_EDGE,src)%length
                 id = grid(d_dest)%unpk(AT_EDGE,src)%elts(i)
 

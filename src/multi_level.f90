@@ -5,7 +5,7 @@ module multi_level_mod
   use shared_mod, only : bfly_no2, nghb_pt, hex_sides, hex_s_offs, N_VARIABLE, zlevels, N_BDRY,  N_CHDRN, &
        LORT, UPLT, TRIAG, &
        ADJZONE, EDGE, MM, MP, PM, PP, UMZ, UPZ, UZM, UZP, VMM, VMPP, VMP, VPM, VPMM, VPP, WMM, WMP, WPM, WPP, WMMM, WPPP, &
-       IJPLUS, level_end, level_start, max_level, min_level, NONE,RT, DG, UP, z_null, RESTRCT, &
+       IJPLUS, level_end, level_start, max_level, min_level, NONE,RT, DG, UP, z_null, &
        S_MASS, S_TEMP, S_VELO, S_DIVU, S_ROTU, &
        Laplace_divu, Laplace_rotu, Laplace_sclr, AT_EDGE, AT_NODE, scalars, eps, radius
 
@@ -15,6 +15,7 @@ module multi_level_mod
        compute_onescale_to_patch, compute_owned_onescale_to_patch, kept_owner, apply_onescale_to_patch, &
        compute_patch_and_pole
   use init_mod,        only : u_source    
+  use mask_mod,        only : restricted_edge, restricted_node
   use ops_mod,         only : du_grad, du_source, post_step1, scalar_trend, step1, rskip, rskip_on, &
        RSKIP_STEP1, RSKIP_FLUX, RSKIP_GRAD
   use patch_mod,       only : PATCH_SIZE
@@ -803,8 +804,8 @@ contains
     id_chd = idx (i_chd, j_chd, offs_chd, dims_chd)
     id_par = idx (i_par, j_par, offs_par, dims_par)
 
-    ! Restriction (mask logic): copy the child value to the parents the restriction sets (RESTRCT)
-    if (dom%mask_n%elts(id_par+1) >= RESTRCT) scalar(id_par+1) = scalar(id_chd+1)
+    ! Copy the child value to the parents that the restriction sets (mask_mod set_restriction)
+    if (restricted_node (dom, id_par)) scalar(id_par+1) = scalar(id_chd+1)
   end subroutine scalar_cpt_restr
 
 
@@ -858,7 +859,7 @@ contains
 
 
   subroutine cpt_or_restr_flux (dom, l, div_fine, div_sign)
-    ! Flux restriction R_F: sets h_flux at the edges of level l with mask >= RESTRCT from level l+1, so that the divergence
+    ! Flux restriction R_F: sets h_flux at the restricted edges of level l (mask_mod) from level l+1, so that the divergence
     ! at level l is the scalar restriction R_p of the divergence at level l+1: div (R_F F) = R_p (div F) at a coarse node
     ! whose edges are all restricted.
     !    R_F F = P(F) + S(F) - C(div F)
@@ -915,8 +916,9 @@ contains
              do j = 0, PATCH_SIZE/2-1
                 do i = 0, PATCH_SIZE/2-1
                    parent = EDGE*idx(i+chd_offs(1,c), j+chd_offs(2,c), offs_par, dims_par)+1
-                   ! Restriction plan (mask logic): the parent edges the restriction sets (RESTRCT)
-                   active = dom%mask_e%elts(parent+RT:parent+UP) >= RESTRCT
+                   ! Restriction plan: the parent edges that the restriction sets (mask_mod set_restriction)
+                   active = [restricted_edge (dom, parent-1+RT), restricted_edge (dom, parent-1+DG), &
+                        restricted_edge (dom, parent-1+UP)]
                    if (.not.any(active)) cycle
                    n = n+1
                    if (pass == 2) call restriction_indices(dom, plan%point(n), parent, active, 2*i, 2*j, offs_chd, dims_chd)
@@ -1003,6 +1005,13 @@ contains
       edge%ol_flux(4) = ol(id_mp+1)%a(3)*ol(id_mp+1)%a(4)*hex(id_mp+1)%hex_inv * 0.5_dp
       edge%ol_flux(5) = ol(id_mm+1)%a(3)*ol(id_mm+1)%a(4)*hex(id_mm+1)%hex_inv * 0.5_dp
     end associate
+
+    ! Beside a pentagon a second neighbour can be a slot that stands for no node: its weight is zero, and its value may be
+    ! invalid (HALO RULES 6 (b)). A term of zero weight reads mz or pz instead
+    if (edge%ol_flux(2) == 0.0_dp) edge%pp2 = edge%mz
+    if (edge%ol_flux(3) == 0.0_dp) edge%pm2 = edge%mz
+    if (edge%ol_flux(4) == 0.0_dp) edge%mp2 = edge%pz
+    if (edge%ol_flux(5) == 0.0_dp) edge%mm2 = edge%pz
   end subroutine coarse_factors
 
 
@@ -1216,7 +1225,7 @@ contains
     ! Mark the restriction-covered coarse nodes (ops_mod, RESTRICTION-COVERED COARSE WORK) of every Domain, at the levels
     ! level_start..level_end-1, from the masks of this trend evaluation. Each mark repeats the gate of the restriction or of
     ! the kernel it stands for, through the same traversal:
-    !   B_A  the R_F edges: build_restriction_plan (mask_e >= RESTRCT at the parent edges of a child patch)
+    !   B_A  the R_F edges: build_restriction_plan (the restricted parent edges of a child patch)
     !   B_NR the nodes cpt_or_restr_scalar sets: scalar_cpt_restr through apply_interscale_to_patch3 (0, 1)
     !   B_V  the parent edges restrict_velocity_trend sets: du_restr through apply_interscale_d (0, 0)
     !   B_S  the nodes where velocity_trend_source calls u_source: once_velocity_sweep and u_source_cpt_restr
@@ -1249,7 +1258,7 @@ contains
                    do i = 0, PATCH_SIZE/2-1
                       id = idx (i+chd_offs(1,c), j+chd_offs(2,c), offs_par, dims_par)
                       do e = RT, UP
-                         if (grid(d)%mask_e%elts(EDGE*id+e+1) >= RESTRCT) fl(id+1) = ibset (fl(id+1), B_A+e)
+                         if (restricted_edge (grid(d), EDGE*id+e)) fl(id+1) = ibset (fl(id+1), B_A+e)
                       end do
                    end do
                 end do
@@ -1280,7 +1289,7 @@ contains
     integer :: id_par
 
     id_par = idx (i_par, j_par, offs_par, dims_par)
-    if (dom%mask_n%elts(id_par+1) >= RESTRCT) fl(id_par+1) = ibset (fl(id_par+1), B_NR)
+    if (restricted_node (dom, id_par)) fl(id_par+1) = ibset (fl(id_par+1), B_NR)
   end subroutine mark_nr
 
 

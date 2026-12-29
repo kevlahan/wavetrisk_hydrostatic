@@ -19,7 +19,7 @@ module adapt_mod
        wav_coeff, wc_s, wc_u, wav_tke
 
   use mask_mod,    only : complete_masks, init_masks_zero, mask_active, mask_adj_finer_scale, mask_adj_same_scale, &
-       mask_restrict_same_scale, mask_second_neighbours, mask_carriers
+       mask_restrict_same_scale, mask_second_neighbours, mask_carriers, set_restriction, unset_restriction
 
   use wavelet_mod, only : compute_scalar_wavelets, compute_velo_wavelets, compute_velo_wavelets_penta, zero_penta_corners, &
        inverse_scalar_transform, inverse_velo_transform, inverse_wavelet_transform, restrict_velo, &
@@ -77,6 +77,9 @@ contains
 
     if (local_type) call set_thresholds
 
+    ! The restriction marks of the last grid no longer hold
+    call unset_restriction
+
     ! Initialize all masks to ZERO at scales > level_start
     call init_masks_zero
     
@@ -103,6 +106,14 @@ contains
 
     ! Ensure consistency between node and edge masks
     call complete_masks
+
+    ! The coarse values restricted from the kept wavelets, and the missing patches in the surroundings of the restricted edges
+    call set_restriction
+    do while (refine ())
+       call post_refine
+       call comm_masks_mpi (NONE)
+       call set_restriction
+    end do
 
     ! Label ZERO mask nodes/edges that are second nearest neighbours of nodes in adjacent zone mask where trends are be computed
     allocate (keep(size(grid)))

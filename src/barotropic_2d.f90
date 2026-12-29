@@ -3,7 +3,7 @@ module barotropic_2d_mod
   ! Files needed to solve barotropic free surface
   
   use kind_mod,   only : dp
-  use shared_mod, only : AT_NODE, EDGE, N_BDRY, N_CHDRN, N_VARIABLE, NONE, POSIT, RESTRCT, S_MASS, S_TEMP, S_VELO, RT, DG, UP, &
+  use shared_mod, only : AT_NODE, EDGE, N_BDRY, N_CHDRN, N_VARIABLE, NONE, POSIT, S_MASS, S_TEMP, S_VELO, RT, DG, UP, &
        dt, grav_accel, level_start, level_end, ref_density, scalars, theta1, theta2, z_null, zlevels, zmax
 
   use comm_mpi_mod,    only : Halo_Rows, update_bdry
@@ -11,6 +11,7 @@ module barotropic_2d_mod
   use diagnostics_mod, only : cal_div
   use domain_ops_mod,  only : apply_interscale_to_patch3, compute_onescale_and_pole, compute_patch_and_pole
   use init_mod,        only : elliptic_solver
+  use mask_mod,        only : restricted_node
   use multi_level_mod, only : restrict_edge_field
   use ops_mod,         only : step1
   use utils_mod,       only : equals_float_field, interp, phi_node, porous_density
@@ -562,8 +563,8 @@ contains
     id_chd = idx (i_chd, j_chd, offs_chd, dims_chd) + 1
     id_par = idx (i_par, j_par, offs_par, dims_par) + 1
 
-    ! Restriction (mask logic): copy the child value to the parents the restriction sets (RESTRCT)
-    if (dom%mask_n%elts(id_par) >= RESTRCT) scalar(id_par) = scalar(id_chd)
+    ! Copy the child value to the parents that the restriction sets (mask_mod set_restriction)
+    if (restricted_node (dom, id_par-1)) scalar(id_par) = scalar(id_chd)
   end subroutine eta_cpt_restr
 
 
