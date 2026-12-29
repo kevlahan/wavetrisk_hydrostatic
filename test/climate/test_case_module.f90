@@ -79,30 +79,13 @@ contains
     initialize_a_b_vert      => initialize_a_b_vert_case
     initialize_dt_viscosity  => initialize_dt_viscosity_case
     initialize_thresholds    => initialize_thresholds_case
-    physics_scalar_flux      => physics_scalar_flux_case
+    physics_scalar_flux      => scalar_diffusion_flux
     physics_velo_source      => physics_velo_source_case
     set_thresholds           => set_thresholds_case
     surf_geopot              => surf_geopot_case
     update                   => update_case
     z_coords                 => z_coords_case
   end subroutine assign_functions
-
-
-  function physics_scalar_flux_case (q, dom, id, idE, idNE, idN, v, zlev, type) result(flux)
-    ! Additional scalar flux: horizontal diffusion
-    !
-    ! NOTE: call with arguments (d, id, idW, idSW, idS, type) if type = .true. to compute gradient at soutwest edges W, SW, S
-
-    implicit none
-
-    type(Float_Field), intent(inout)        :: q(1:N_VARIABLE,1:zlevels)
-    type(domain),      intent(inout)        :: dom
-    integer,           intent(in)           :: id, idE, idNE, idN, v, zlev
-    logical,           intent(in), optional :: type
-    real(dp)                                :: flux(EDGE)
-
-    flux = scalar_diffusion_flux (q, dom, id, idE, idNE, idN, v, zlev, type)
-  end function physics_scalar_flux_case
 
 
   function physics_velo_source_case (dom, i, j, zlev, offs, dims) result (source)

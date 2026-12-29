@@ -16,9 +16,9 @@ module horiz_diffusion_mod
   !          scalar_diffusion_flux, velo_diffusion
   !                                  the diffusive flux and velocity trend at a node, from these fields
   !
-  !   User must supply the following functions in test_case_mod.f90 (called by the kernels of ops_mod):
-  !          physics_scalar_flux     additional scalar flux:     scalar_diffusion_flux for horizontal diffusion
-  !          physics_velo_source     additional velocity source: velo_diffusion for horizontal diffusion
+  !   User must set the following procedure pointers in test_case_mod.f90 (called by the kernels of ops_mod):
+  !          physics_scalar_flux     additional scalar flux:     => scalar_diffusion_flux for horizontal diffusion
+  !          physics_velo_source     additional velocity source: => a function that calls velo_diffusion
   !
   !   Every layer has its own storage for the diffusion fields, swapped into the shared fields (Laplacian_scalar,
   !   Laplacian_vector, dom%divu) while the trend works on that layer (swap_diffusion_layer).
@@ -112,7 +112,8 @@ contains
 
 
   function scalar_diffusion_flux (q, dom, id, idE, idNE, idN, v, zlev, type) result(flux)
-    ! Scalar diffusion flux
+    ! Scalar diffusion flux. Its interface is that of physics_scalar_flux, which can point to it directly (a function in
+    ! between would copy the result once more)
     !
     ! NOTE: call with arguments (d, id, idW, idSW, idS, type) if type = .true. to compute gradient at soutwest edges W, SW, S
     
