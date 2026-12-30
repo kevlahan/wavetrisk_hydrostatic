@@ -22,7 +22,6 @@ module horiz_diffusion_mod
   !   User must set the following procedure pointers in test_case_mod.f90 (called by the kernels of ops_mod):
   !          physics_scalar_flux     additional scalar flux:     => scalar_diffusion_flux for horizontal diffusion
   !          physics_velo_source     additional velocity source: => velo_diffusion, or a function that calls it
-  !          nu_divu_case            optional: the viscosity of div u at a node, if it is not nu_trend(S_DIVU,zlev)
   !   scalar_diffusion_flux and velo_diffusion return zero in the trend of the dynamics with "split_step" (diffuse = .false.),
   !   so the test case sets the same pointers for both schemes.
   !
@@ -51,7 +50,7 @@ module horiz_diffusion_mod
   private
   public :: cal_divu_ml, cal_vorticity, cal_rot_rot_vorticity, cal_rot_vorticity, fit_diffusion_scratch, free_diffusion_scratch
   public :: laplacian_prepass, layer_lap, layer_rotu
-  public :: diffuse, nu_divu_case, nu_scale, nu_trend, scalar_diffusion_flux, set_divu, set_nu_trend, swap_diffusion_layer, velo_diffusion
+  public :: diffuse, nu_scale, nu_trend, scalar_diffusion_flux, set_divu, set_nu_trend, swap_diffusion_layer, velo_diffusion
 
   ! nu_scale (type, zlev) of every type (S_MASS, S_TEMP, S_DIVU, S_ROTU) and layer, for the kernels of the trend: it is the
   ! same at every node. set_nu_trend sets it at the start of each trend evaluation (multi_level_mod, trend_ml), so it
@@ -60,21 +59,6 @@ module horiz_diffusion_mod
 
   ! Whether scalar_diffusion_flux and velo_diffusion apply diffusion in the present trend evaluation (trend_ml, trend_diffusion)
   logical :: diffuse = .true.
-
-  abstract interface
-     function nu_node (dom, i, j, zlev, offs, dims) result(val)
-       use kind_mod,   only : dp
-       use shared_mod, only : N_BDRY
-       use domain_mod, only : Domain
-       implicit none
-       type(Domain), intent(inout) :: dom
-       integer,      intent(in)    :: i, j, zlev
-       integer,      intent(in)    :: offs(N_BDRY+1)
-       integer,      intent(in)    :: dims(2,N_BDRY+1)
-       real(dp)                    :: val
-     end function nu_node
-  end interface
-  procedure (nu_node), pointer :: nu_divu_case => null ()
 
   ! Per-layer storage: Laplacian of the scalars, Laplacian of div u, div u, rot(vorticity)
   type(Float_Field), allocatable, target :: layer_lap(:,:), layer_lapdivu(:), layer_divu(:), layer_rotu(:)
@@ -208,8 +192,7 @@ contains
     integer,      intent(in)    :: dims(2,N_BDRY+1)
     real(dp)                    :: source(EDGE)
 
-    integer  :: id, idE, idN, idNE
-    real(dp) :: nu
+    integer :: id, idE, idN, idNE
 
     id   = idx (i,   j,   offs, dims)
     idE  = idx (i+1, j,   offs, dims)
@@ -219,12 +202,7 @@ contains
     source = 0.0_dp
     if (.not. diffuse) return
 
-    if (Laplace_divu /= 0) then
-       nu = nu_trend(S_DIVU,zlev)
-       if (associated (nu_divu_case)) nu = nu_divu_case (dom, i, j, zlev, offs, dims)
-       source = (-1)**(Laplace_divu-1) * nu * grad_divu ()
-    end if
-
+    if (Laplace_divu /= 0) source =          (-1)**(Laplace_divu-1) * nu_trend(S_DIVU,zlev) * grad_divu ()
     if (Laplace_rotu /= 0) source = source - (-1)**(Laplace_rotu-1) * nu_trend(S_ROTU,zlev) * curl_rotu ()
 
   contains

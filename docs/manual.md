@@ -1395,7 +1395,7 @@ For computing quantities integrated over the entire adapted grid, you should use
 ### 7.12 Horizontal diffusion
 Although WAVETRISK is stable without horizontal diffusion when run non-adaptively, horizontal diffusion of the prognostic variables is required for adaptive runs for both atmosphere and ocean modes.  It is also recommended for non-adaptive runs to remove grid scale vorticity noise.  
 
-Horizontal diffusion is in the module `horiz_diffusion_mod` (`src/horiz_diffusion.f90`). It is explicit. A test case includes it by pointing `physics_scalar_flux` to `scalar_diffusion_flux` and `physics_velo_source` to `velo_diffusion`, as `climate` and `drake` do. A test case can set its own viscosity of the divergent part at each node through the pointer `nu_divu_case`, which `climate` uses near the pentagons (below).
+Horizontal diffusion is in the module `horiz_diffusion_mod` (`src/horiz_diffusion.f90`). It is explicit. A test case includes it by pointing `physics_scalar_flux` to `scalar_diffusion_flux` and `physics_velo_source` to `velo_diffusion`, as `climate` and `drake` do.
 
 `diffusion_scheme` selects where it is applied:
 
@@ -1481,9 +1481,6 @@ With these values:
 - `climate` J5-J7: velocity error against the J5-J8 truth 2.4 × 10<sup>-2</sup>, potential temperature
   1.8 × 10<sup>-2</sup> (8.7 h from day 30).
 - `drake` J6-J8: velocity 1.25 × 10<sup>-2</sup> against J6-J9 (day 32).
-
-`climate`'s pentagon reduction of `S_DIVU` (`C_visc(S_DIVU)` 0.05 within 1.5 `dx_avg(min_level)` of a pentagon) applies
-only with `Laplace_divu = 1`.
 
 On the adaptive grid each Laplacian, and the divergence of velocity, is computed from the finest level down (`horiz_diffusion_mod/laplacian_prepass`). Where a coarse edge has a finer level the flux is the restricted one ([Section 7.10](#markdown-header-710-calculations-on-adapted-grid)), so the coarse divergence and Laplacians of the scalars are the scalar restriction of the finer ones, as the trends are.
 
