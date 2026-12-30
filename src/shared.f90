@@ -248,7 +248,7 @@ module shared_mod
        [2,4,3])
 
   ! nghb_pt are offsets of neighbours of a node (i,j)
-  !                 E    NE   N    W    SW   S    E    NE   N    S
+  !                 E    NE   N    W    SW   S    E    NE   N    W
   !   offset in i   1    1    0   -1   -1    0    1    1    0   -1
   !   offset in j   0    1    1    0   -1   -1    0    1    1    0
   integer, parameter :: nghb_pt(2,10) = reshape( &
@@ -330,16 +330,16 @@ module shared_mod
   integer :: resume                  = NONE
   integer :: cp_every                = 1
   integer :: cp_idx                  = NONE
-  integer :: cp_init                 = 0
-  integer :: err_restart             = 0
+  integer :: cp_init                 = 0                                        ! not used
+  integer :: err_restart             = 0                                        ! not used
   integer :: istep                   = 0
   integer :: istep_cumul             = 0
   integer :: iwrite                  = 0
-  integer :: iwrite_init             = 0
+  integer :: iwrite_init             = 0                                        ! not used
   integer :: max_level               = MIN_LEVEL                                ! maximum grid refinement levels in pseudo-horizontal directions
   integer :: level_start             = MIN_LEVEL
   integer :: level_end               = MIN_LEVEL
-  integer :: level_fill              = MIN_LEVEL                                ! make all grid points active for scales l <= level_fill
+  integer :: level_fill              = MIN_LEVEL                                ! make all grid points active for scales l < level_fill
   integer :: topo_min_level          = MIN_LEVEL                                ! minimum level of NCAR topography data 
   integer :: topo_max_level          = MIN_LEVEL                                ! maximum level of NCAR topography data 
   
@@ -347,7 +347,7 @@ module shared_mod
   logical :: adapt_dt                = .false.                                  ! dynamically adapt time step (T) or use time step based on initial conditions (F) 
   logical :: compressible            = .true.                                   ! compressible equations (T) or Boussinesq incompressible (F)
   logical :: default_thresholds      = .true.                                   ! use default thresholds (T) or calculate dynamically (F)
-  logical :: fill                    = .false.                                  ! fill up grid to level j_fill if true (T)
+  logical :: fill                    = .false.                                  ! not used: fill up grid to level j_fill if true (T)
   logical :: log_iter                = .false.                                  ! print residual error in elliptic solver (T)
   logical :: log_min_mass            = .false.                                  ! compute minimum mass, relatively expensive (T)
   logical :: init_checkpoint         = .true.                                   ! checkpoint/restart after initial adaptation (T)
@@ -367,9 +367,9 @@ module shared_mod
   
   ! Numerical method
   integer(8) :: itime                = 0
-  integer    :: nstep_init           = -1                                       ! nstep_init gradually increasing small time steps after restart
-  integer    :: iadapt               = 1                                        ! adapt horizontal grid every iadapt time step
-  integer    :: irebalance           = 5                                        ! interval for checking rebalance (only active if using AMPI)
+  integer    :: nstep_init           = -1                                       ! not used: nstep_init gradually increasing small time steps after restart
+  integer    :: iadapt               = 1                                        ! not used: adapt horizontal grid every iadapt time step
+  integer    :: irebalance           = 5                                        ! not used: interval for checking rebalance (only active if using AMPI)
   integer    :: iremap               = 1                                        ! remap counter
   integer    :: iremap_max           = 5                                        ! maximum remap interval (every iremap_max dt)
   real(dp)   :: time                 = 0   * DAY
@@ -391,10 +391,12 @@ module shared_mod
   character(10) :: dt_rule             = "edge"
   real(dp)      :: c_baroclinic        = 0.0_dp                                 ! first baroclinic mode speed (dt_rule "baroclinic")
   real(dp)      :: cfl_baroclinic      = 0.9_dp                                 ! its safety factor
-  ! The viscosities follow the step taken (nu_scale: nu = C_visc r_dif/dt (dx^2/8)^L), so C_visc is the diffusion
-  ! number of one step, whatever the rule; the test case sets it per type (manual 7.12)
+  ! The viscosities follow the step taken, so C_visc is the diffusion number of one step, whatever the rule; the test case
+  ! sets it per type (manual 7.12). nu_scale (horiz_diffusion_mod), with L the order of the Laplacian:
+  !   scalars and div u: nu = C_visc r_dif/dt (dx^2/(8 rho))^L,  rho = 1.10 (factor for the irregular grid)
+  !   rot u:             nu = C_visc r_dif/dt (dx^2/(24 rho))^L, rho = 1.65
   real(dp)   :: cfl_safety           = 0.9_dp                                   ! safety factor for maximum stable advectice time step
-  real(dp)   :: dt_phys              = 30 * MINUTE                              ! interval for physics split step
+  real(dp)   :: dt_phys              = 30 * MINUTE                              ! not used: interval for physics split step
   real(dp)   :: dt_write             = 5  * DAY                                 ! interval for writing data
   ! Regrid (main.f90, regrid_due): rebuild the grid in memory, which frees the patches the adapt no longer needs and
   ! rebalances the Domains over the ranks; the results are unchanged. regrid_ratio <= 0: never
@@ -412,7 +414,7 @@ module shared_mod
   !   "split_step": one forward Euler step per time step, the last of the split steps (main_mod, split_steps). C_visc keeps its
   !                 meaning (nu_scale, r_dif of the Runge-Kutta scheme), so that the viscosity is that of "dynamics"
   character(10) :: diffusion_scheme   = "dynamics"
-  integer  :: n_diffuse               = 1                                       ! include diffusion every n_diffuse steps
+  integer  :: n_diffuse               = 1                                       ! not used: include diffusion every n_diffuse steps
 
   character(255) :: remap_type        = "PPR"                                   ! vertical remapping scheme (see remap.f90)
 
@@ -433,12 +435,12 @@ module shared_mod
 
   ! Physical parameters
   real(dp) :: c_p                     = 1004.64      * JOULE / (KG*KELVIN)      ! specific heat at constant pressure for air (= 3991.87 for seawater)
-  real(dp) :: c_v                     = 717.6        * JOULE / (KG*KELVIN)      ! specific heat at constant volume c_v = R_d - c_p
+  real(dp) :: c_v                     = 717.6        * JOULE / (KG*KELVIN)      ! specific heat at constant volume c_v = c_p - R_d
   real(dp) :: gamma                   = 1004.64_dp / 717.6_dp                   ! heat capacity ratio
   real(dp) :: grav_accel              = 9.80616      * METRE / SECOND**2        ! gravitational acceleration
   real(dp) :: p_top                   = 0            * hPa                      ! pressure at upper interface of top vertical layer (should be non-zero for Lin remapping)
   real(dp) :: R_d                     = 287          * JOULE / (KG*KELVIN)      ! ideal gas constant for dry air in joules per kilogram Kelvin
-  real(dp) :: kappa                   = 287.0_dp/1004.64_dp                     ! heat capacity ratio
+  real(dp) :: kappa                   = 287.0_dp/1004.64_dp                     ! kappa = R_d / c_p
   real(dp) :: ref_density             = 0            * KG / METRE**3            ! set ref_density to correct default value below if not set in test case
   real(dp) :: ref_density_air         = 1.225        * KG / METRE**3            ! reference density (compressible case: atmosphere)
   real(dp) :: ref_density_water       = 1028.0       * KG / METRE**3            ! reference density (incompressible case: seawater)
@@ -453,13 +455,13 @@ module shared_mod
   ! Parameters for atmosphere (compressible) model
   real(dp) :: c_g                     = 287          * METRE / SECOND           ! gravity wave speed for atmosphere ( 198 m/s for ocean)
   real(dp) :: c_s                     = 340          * METRE / SECOND           ! sound speed for atmosphere        (1500 m/s for ocean)
-  real(dp) :: wave_speed              = 340          * METRE / SECOND           ! wave speed used for CFL number (use c_g for ocean)
+  real(dp) :: wave_speed              = 340          * METRE / SECOND           ! external wave speed in the time step rule (incompressible only; compressible uses sqrt (gamma R_d T))
 
   ! Parameters for ocean (incompressible) model
   real(dp) :: c1                      = 1e-16        * METRE / SECOND           ! value for internal wave speed (used for incompressible cases)
   real(dp) :: max_depth               = 4            * KM                       ! maximum depth 
   real(dp) :: min_depth               = 4            * KM                       ! minimum depth 
-  real(dp) :: H_rho                   = 340.0/ 9.80616                          ! density scale height
+  real(dp) :: H_rho                   = 1500.0_dp**2 / 9.80616_dp               ! density scale height c_s^2 / grav_accel for seawater (c_s = 1500 m/s)
 
   ! Equation of state parameters for ocean model
   logical  :: eos_nl                  = .false.                                 ! nonlinear equation of state if true
