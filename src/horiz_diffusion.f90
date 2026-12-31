@@ -41,12 +41,12 @@ module horiz_diffusion_mod
   use diagnostics_mod,      only : cal_div, post_vort
   use domain_ops_mod,       only : apply_to_penta_d, compute_onescale_to_patch, compute_owned_onescale_to_patch
   use flux_restriction_mod, only : cpt_or_restr_flux, PLUS_DIV, rskip_set
-  use ops_mod,              only : flux_div, MAX_FLUX_BLOCK, rskip_on, set_flux_block, step1
+  use ops_mod,              only : flux_blk, flux_div, MAX_FLUX_BLOCK, n_flux_blk, rskip_on, set_flux_block, step1
   use utils_mod,            only : fit_scratch, swap_array
   use velo_projection_mod,  only : own_triangle, project_velo, rotu_weight
 
   use dyn_arrays, only : Float_Array
-  use domain_mod, only : Domain, Float_Field, grid, divu, dscalar, h_flux, horiz_flux, Laplacian, Laplacian_scalar, &
+  use domain_mod, only : Domain, Float_Field, grid, divu, dscalar, h_flux, horiz_flux, Laplacian_scalar, &
        Laplacian_vector, velo, vort, idx
 
   implicit none
@@ -67,9 +67,9 @@ module horiz_diffusion_mod
   ! Per-layer storage: Laplacian of the scalars, Laplacian of div u, div u, trend of the diffusion of rot u
   type(Float_Field), allocatable, target :: layer_lap(:,:), layer_lapdivu(:), layer_divu(:), layer_rotu(:)
 
-  ! cal_curl: the weights of the edges and the factor of the result
-  real(dp), pointer :: weight(:)
-  real(dp)          :: factor
+  ! curl: the weights of the edges (none if not associated), and the factor of the result for each field of flux_blk
+  real(dp), pointer :: weight(:) => null ()
+  real(dp)          :: factor(MAX_FLUX_BLOCK)
 
 
 contains
@@ -333,21 +333,19 @@ contains
 
     if (Laplace_rotu == 2) then
        ! The Laplacian times the weights, and its vorticity. No level reads another's, so one exchange serves all levels
-       do k = 1, zlevels
-          call cal_curl (layer_rotu(k), vorticity(k), 1.0_dp, weighted = .true.)
-       end do
+       call cal_curl (layer_rotu, vorticity, [(1.0_dp, k = 1, zlevels)], weighted = .true.)
        layer_rotu%bdry_uptodate = .false.
        call update_bdry (layer_rotu, NONE, 988, rows=Halo_Rows (1, 1))
+       ! The triangles that are not computed have no edge with a weight: their vorticity is zero
        do k = 1, zlevels
-          ! The triangles that are not computed have no edge with a weight: their vorticity is zero
           do d = 1, size (grid)
              vorticity(k)%data(d)%elts = 0.0_dp
           end do
-          do l = level_start, level_end
-             call cal_vorticity (layer_rotu(k), vorticity(k), l)
-          end do
-          call cal_curl (layer_rotu(k), vorticity(k), - nu_trend(S_ROTU,k), weighted = .false.)
        end do
+       do l = level_start, level_end
+          call cal_vorticity (layer_rotu, vorticity, l)
+       end do
+       call cal_curl (layer_rotu, vorticity, - nu_trend(S_ROTU,:), weighted = .false.)
     else
        call cal_curl_own (vorticity)
     end if
@@ -358,107 +356,94 @@ contains
 
 
   subroutine cal_curl (f, vorticity, c, weighted)
-    ! f = - c curl (vorticity) at the computed edges of all levels, times their weights in the norm if weighted
+    ! f = - c curl (vorticity), for each layer, at the computed edges of all levels, times their weights in the norm if weighted
     implicit none
-    type(Float_Field), target, intent(inout) :: f
-    type(Float_Field), target, intent(in)    :: vorticity
-    real(dp),                  intent(in)    :: c
-    logical,                   intent(in)    :: weighted
+    type(Float_Field), intent(inout) :: f(:)
+    type(Float_Field), intent(in)    :: vorticity(:)
+    real(dp),          intent(in)    :: c(:)
+    logical,           intent(in)    :: weighted
 
-    integer :: d, p
+    integer :: d, k, m, p
 
-    factor = c
     do d = 1, size (grid)
-       Laplacian => f%data(d)%elts
-       vort      => vorticity%data(d)%elts
        if (weighted) call rotu_weight (d, weight)
-       Laplacian = 0.0_dp
-       do p = MIN_LEVEL_PATCH+1, grid(d)%patch%length
-          if (weighted) then
-             call compute_owned_onescale_to_patch (weighted_curl, grid(d), p-1, z_null, 0, 0)
-          else
+       do k = 1, size (f), MAX_FLUX_BLOCK
+          call set_flux_block (f, k, d, vorticity)
+          do m = 1, n_flux_blk
+             factor(m) = c(k+m-1)
+             flux_blk(m)%flux = 0.0_dp
+          end do
+          do p = MIN_LEVEL_PATCH+1, grid(d)%patch%length
              call compute_owned_onescale_to_patch (curl, grid(d), p-1, z_null, 0, 0)
-          end if
+          end do
        end do
-       nullify (Laplacian, vort, weight)
+       nullify (weight)
     end do
   end subroutine cal_curl
 
 
   subroutine curl (dom, i, j, zlev, offs, dims)
-    ! Laplacian = - factor x the curl of the vorticity, given at the triangles, at the three edges of a node: the rotational part
-    ! of the vector Laplacian if factor = 1
+    ! flux = - factor x the curl of the vorticity x, given at the triangles, at the three edges of a node, times the weights of
+    ! the edges, for the layers of flux_blk (ops_mod, BLOCKS OF FIELDS): the rotational part of the vector Laplacian if factor = 1.
+    ! An edge without weight may lie at a triangle that is not computed
     implicit none
     type(Domain), intent(inout) :: dom
     integer,      intent(in)    :: i, j, zlev
     integer,      intent(in)    :: offs(N_BDRY+1)
     integer,      intent(in)    :: dims(2,N_BDRY+1)
 
-    integer :: id, idS, idW
+    integer  :: id, idS, idW, m
+    real(dp) :: pe(EDGE), val(EDGE), w(EDGE)
 
     id  = idx (i,   j,   offs, dims)
     idS = idx (i,   j-1, offs, dims)
     idW = idx (i-1, j,   offs, dims)
-    Laplacian(EDGE*id+RT+1) = - factor * ((vort(TRIAG*id+LORT+1)  - vort(TRIAG*idS+UPLT+1)) / dom%pedlen%elts(EDGE*id+RT+1))
-    Laplacian(EDGE*id+DG+1) = - factor * ((vort(TRIAG*id+LORT+1)  - vort(TRIAG*id +UPLT+1)) / dom%pedlen%elts(EDGE*id+DG+1))
-    Laplacian(EDGE*id+UP+1) = - factor * ((vort(TRIAG*idW+LORT+1) - vort(TRIAG*id +UPLT+1)) / dom%pedlen%elts(EDGE*id+UP+1))
-  end subroutine curl
+    pe  = dom%pedlen%elts(EDGE*id+RT+1:EDGE*id+UP+1)
+    w   = 1.0_dp
+    if (associated (weight)) w = weight(EDGE*id+RT+1:EDGE*id+UP+1)
 
-
-  subroutine weighted_curl (dom, i, j, zlev, offs, dims)
-    ! curl times the weights of the edges. An edge without weight may lie at a triangle that is not computed
-    implicit none
-    type(Domain), intent(inout) :: dom
-    integer,      intent(in)    :: i, j, zlev
-    integer,      intent(in)    :: offs(N_BDRY+1)
-    integer,      intent(in)    :: dims(2,N_BDRY+1)
-
-    integer :: e, id
-
-    call curl (dom, i, j, zlev, offs, dims)
-    id = idx (i, j, offs, dims)
-    do e = EDGE*id+RT+1, EDGE*id+UP+1
-       if (weight(e) == 0.0_dp) then
-          Laplacian(e) = 0.0_dp
-       else
-          Laplacian(e) = weight(e) * Laplacian(e)
-       end if
+    do m = 1, n_flux_blk
+       associate (vort => flux_blk(m)%x)
+         val(RT+1) = - factor(m) * ((vort(TRIAG*id+LORT+1)  - vort(TRIAG*idS+UPLT+1)) / pe(RT+1))
+         val(DG+1) = - factor(m) * ((vort(TRIAG*id+LORT+1)  - vort(TRIAG*id +UPLT+1)) / pe(DG+1))
+         val(UP+1) = - factor(m) * ((vort(TRIAG*idW+LORT+1) - vort(TRIAG*id +UPLT+1)) / pe(UP+1))
+       end associate
+       flux_blk(m)%flux(EDGE*id+RT+1:EDGE*id+UP+1) = merge (0.0_dp, w * val, w == 0.0_dp)
     end do
-  end subroutine weighted_curl
+  end subroutine curl
 
 
   subroutine cal_curl_own (vorticity)
     ! layer_rotu = - nu curl (vorticity), where only the triangles at their own level count. The owner of a triangle knows its
     ! level: it adds the vorticity to the three edges, and add_halo takes the terms to the owners of the edges
     implicit none
-    type(Float_Field), target, intent(in) :: vorticity(:)
+    type(Float_Field), intent(in) :: vorticity(:)
 
-    integer :: d, j, k, l
+    integer :: d, j, k, l, m
 
-    do k = 1, zlevels
-       do d = 1, size (grid)
-          Laplacian => layer_rotu(k)%data(d)%elts
-          vort      => vorticity(k)%data(d)%elts
-          Laplacian = 0.0_dp
+    do d = 1, size (grid)
+       do k = 1, zlevels, MAX_FLUX_BLOCK
+          call set_flux_block (layer_rotu, k, d, vorticity)
+          do m = 1, n_flux_blk
+             flux_blk(m)%flux = 0.0_dp
+          end do
           do l = level_start, level_end
              do j = 1, grid(d)%lev(l)%length
                 call compute_owned_onescale_to_patch (add_vorticity, grid(d), grid(d)%lev(l)%elts(j), l, 0, 0)
              end do
           end do
-          nullify (Laplacian, vort)
        end do
     end do
     do l = level_start, level_end
        call add_halo (layer_rotu, l, Halo_Rows (1, 1))
     end do
-    do k = 1, zlevels
-       factor = - nu_trend(S_ROTU,k)
-       do d = 1, size (grid)
-          Laplacian => layer_rotu(k)%data(d)%elts
+    do d = 1, size (grid)
+       do k = 1, zlevels, MAX_FLUX_BLOCK
+          call set_flux_block (layer_rotu, k, d, vorticity)
+          factor(1:n_flux_blk) = - nu_trend(S_ROTU,k:k+n_flux_blk-1)
           do j = MIN_LEVEL_PATCH+1, grid(d)%patch%length
              call compute_owned_onescale_to_patch (divide_pedlen, grid(d), j-1, z_null, 0, 0)
           end do
-          nullify (Laplacian)
        end do
     end do
   end subroutine cal_curl_own
@@ -472,16 +457,20 @@ contains
     integer,      intent(in)    :: offs(N_BDRY+1)
     integer,      intent(in)    :: dims(2,N_BDRY+1)
 
-    integer :: e(EDGE), id
+    integer :: e(EDGE), id, m
 
     id = idx (i, j, offs, dims)
     if (own_triangle (dom%id+1, TRIAG*id+LORT+1, l)) then
        e = [EDGE*id+RT, EDGE*id+DG, EDGE*idx (i+1, j, offs, dims)+UP] + 1
-       Laplacian(e) = Laplacian(e) + vort(TRIAG*id+LORT+1)
+       do m = 1, n_flux_blk
+          flux_blk(m)%flux(e) = flux_blk(m)%flux(e) + flux_blk(m)%x(TRIAG*id+LORT+1)
+       end do
     end if
     if (own_triangle (dom%id+1, TRIAG*id+UPLT+1, l)) then
        e = [EDGE*id+UP, EDGE*id+DG, EDGE*idx (i, j+1, offs, dims)+RT] + 1
-       Laplacian(e) = Laplacian(e) - vort(TRIAG*id+UPLT+1)
+       do m = 1, n_flux_blk
+          flux_blk(m)%flux(e) = flux_blk(m)%flux(e) - flux_blk(m)%x(TRIAG*id+UPLT+1)
+       end do
     end if
   end subroutine add_vorticity
 
@@ -494,29 +483,36 @@ contains
     integer,      intent(in)    :: offs(N_BDRY+1)
     integer,      intent(in)    :: dims(2,N_BDRY+1)
 
-    integer :: e, id
+    integer :: e, id, m
 
     id = idx (i, j, offs, dims)
-    do e = EDGE*id+RT+1, EDGE*id+UP+1
-       Laplacian(e) = factor * (Laplacian(e) / dom%pedlen%elts(e))
+    do m = 1, n_flux_blk
+       do e = EDGE*id+RT+1, EDGE*id+UP+1
+          flux_blk(m)%flux(e) = factor(m) * (flux_blk(m)%flux(e) / dom%pedlen%elts(e))
+       end do
     end do
   end subroutine divide_pedlen
 
 
   subroutine cal_vorticity (u, vorticity, l)
-    ! Vorticity of the edge field u at level l
-    type(Float_Field), target, intent(in)    :: u
-    type(Float_Field), target, intent(inout) :: vorticity
+    ! Vorticity of the edge field u of each layer at level l
+    type(Float_Field), target, intent(in)    :: u(:)
+    type(Float_Field), target, intent(inout) :: vorticity(:)
     integer,                   intent(in)    :: l
-    integer :: d, j
+    integer :: d, j, k
 
-    do d = 1, size(grid)
-       velo => u%data(d)%elts
-       vort => vorticity%data(d)%elts
-       do j = 1, grid(d)%lev(l)%length
-          call step1 (dom=grid(d), p=grid(d)%lev(l)%elts(j), itype=8)
+    do d = 1, size (grid)
+       do k = 1, size (u), MAX_FLUX_BLOCK
+          call set_flux_block (vorticity, k, d, u)
+          do j = 1, grid(d)%lev(l)%length
+             call step1 (dom=grid(d), p=grid(d)%lev(l)%elts(j), itype=8)
+          end do
        end do
-       call apply_to_penta_d (post_vort, grid(d), l, z_null)
+       do k = 1, size (u)
+          velo => u(k)%data(d)%elts
+          vort => vorticity(k)%data(d)%elts
+          call apply_to_penta_d (post_vort, grid(d), l, z_null)
+       end do
        nullify (velo, vort)
     end do
   end subroutine cal_vorticity

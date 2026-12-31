@@ -26,17 +26,17 @@ module ops_mod
   public :: MAX_FLUX_BLOCK, set_flux_block
 
   ! BLOCKS OF FIELDS (as in wavelet_mod). The neighbours, lengths and area of a node are the same for every layer and variable, so
-  ! step1 (itype 1 and 5), flux_div and scalar_trend visit a node once for the fields flux_blk(1:n_flux_blk): every variable of a
-  ! block of layers, which set_flux_block chooses (one Domain's part of them). No field reads another, so the results do not
-  ! depend on the block
+  ! step1 (itype 1, 5 and 8), flux_div and scalar_trend, and the curls of horiz_diffusion_mod, visit a node once for the fields
+  ! flux_blk(1:n_flux_blk): every variable of a block of layers, which set_flux_block chooses (one Domain's part of them). No
+  ! field reads another, so the results do not depend on the block
   type :: Flux_Field
-     real(dp), pointer, contiguous :: flux(:) => null () ! horizontal flux
-     real(dp), pointer, contiguous :: x(:)    => null () ! the scalar (step1 itype 1) or velocity (itype 5) of the flux
+     real(dp), pointer, contiguous :: flux(:) => null () ! horizontal flux, or vorticity (itype 8), or curl of a vorticity
+     real(dp), pointer, contiguous :: x(:)    => null () ! its source: scalar (step1 itype 1), velocity (5, 8) or vorticity
      real(dp), pointer, contiguous :: div(:)  => null () ! + div (flux) (flux_div) or - div (flux) (scalar_trend)
   end type Flux_Field
-  integer, parameter :: MAX_FLUX_BLOCK = 16
-  type(Flux_Field)   :: flux_blk(MAX_FLUX_BLOCK)
-  integer            :: n_flux_blk = 0
+  integer, parameter       :: MAX_FLUX_BLOCK = 16
+  type(Flux_Field), public :: flux_blk(MAX_FLUX_BLOCK)
+  integer,          public :: n_flux_blk = 0
 
   ! The same for the kernels of the velocity trend (du_trend, and in multi_level_mod du_restr, scalar_cpt_restr and
   ! du_mass_diffusion): one Domain's part of the layers velo_blk(1:n_velo_blk), set by the caller
@@ -56,7 +56,7 @@ module ops_mod
   end type Qperp_Stencil
 
   interface set_flux_block
-     procedure :: set_flux_block_0, set_flux_block_2
+     procedure :: set_flux_block_0, set_flux_block_1, set_flux_block_2
   end interface set_flux_block
 
   ! RESTRICTION-COVERED COARSE WORK. At a level l < level_end, restriction overwrites the coarse values below a refined region
@@ -85,7 +85,8 @@ contains
   
   subroutine step1 (dq, q, dom, p, zlev, itype)
     ! itype = 0 is standard computation of all quantities
-    ! itype = 1 computes only the gradient flux of the scalars of flux_blk, itype = 5 the flux of its velocities (BLOCKS OF FIELDS)
+    ! itype = 1 computes only the gradient flux of the scalars of flux_blk, itype = 5 the flux of its velocities,
+    ! itype = 8 the vorticity of its velocities (BLOCKS OF FIELDS)
     ! itype = 9 computes only the vorticity and the potential vorticity (qe) of itype 0, with the same arithmetic
     !
     ! Computes at the computed nodes only (domain_ops_mod, COMPUTED NODES): comput runs at node id where the node or one
@@ -293,6 +294,7 @@ contains
       real(dp) :: u_prim_UP_E, u_prim_RT_N
       real(dp) :: csq(0:EDGE) , phi(0:EDGE) 
       real(dp) :: le(EDGE), pe(EDGE) ! primal and dual lengths of the node's edges
+      real(dp) :: le_vort(9)         ! lengths of the edges of the node's four triangles
       real(dp) :: pv_mass(4)
       logical  :: do_SW
 
@@ -410,27 +412,33 @@ contains
          h_flux(EDGE*id+UP+1) = velo(EDGE*id+UP+1) * dom%pedlen%elts(EDGE*id+UP+1) * dz
 
       elseif (itype == 8) then ! vorticity
-         u_prim_RT    = velo(EDGE*id  +RT+1) * dom%len%elts(EDGE*id  +RT+1)
-         u_prim_RT_N  = velo(EDGE*idN +RT+1) * dom%len%elts(EDGE*idN +RT+1)
-         u_prim_RT_W  = velo(EDGE*idW +RT+1) * dom%len%elts(EDGE*idW +RT+1)
-         u_prim_DG    = velo(EDGE*id  +DG+1) * dom%len%elts(EDGE*id  +DG+1)
-         u_prim_DG_S  = velo(EDGE*idS +DG+1) * dom%len%elts(EDGE*idS +DG+1)
-         u_prim_DG_W  = velo(EDGE*idW +DG+1) * dom%len%elts(EDGE*idW +DG+1)
-         u_prim_UP    = velo(EDGE*id  +UP+1) * dom%len%elts(EDGE*id  +UP+1)
-         u_prim_UP_E  = velo(EDGE*idE +UP+1) * dom%len%elts(EDGE*idE +UP+1)
-         u_prim_UP_S  = velo(EDGE*idS +UP+1) * dom%len%elts(EDGE*idS +UP+1)
+         le_vort = dom%len%elts([EDGE*id+RT, EDGE*idN+RT, EDGE*idW+RT, EDGE*id+DG, EDGE*idS+DG, EDGE*idW+DG, EDGE*id+UP, &
+              EDGE*idE+UP, EDGE*idS+UP] + 1)
+         do m = 1, n_flux_blk
+            associate (u => flux_blk(m)%x, vort => flux_blk(m)%flux)
+              u_prim_RT    = u(EDGE*id  +RT+1) * le_vort(1)
+              u_prim_RT_N  = u(EDGE*idN +RT+1) * le_vort(2)
+              u_prim_RT_W  = u(EDGE*idW +RT+1) * le_vort(3)
+              u_prim_DG    = u(EDGE*id  +DG+1) * le_vort(4)
+              u_prim_DG_S  = u(EDGE*idS +DG+1) * le_vort(5)
+              u_prim_DG_W  = u(EDGE*idW +DG+1) * le_vort(6)
+              u_prim_UP    = u(EDGE*id  +UP+1) * le_vort(7)
+              u_prim_UP_E  = u(EDGE*idE +UP+1) * le_vort(8)
+              u_prim_UP_S  = u(EDGE*idS +UP+1) * le_vort(9)
 
-         circ_LORT   =   u_prim_RT   + u_prim_UP_E + u_prim_DG 
-         ! Summed in the order of every other writer of this triangle (circ_S_UPLT at the node above and comp_SW), so its
-         ! vorticity, PV and qe have the same bits whatever the writer, patch order or Domain layout
-         circ_UPLT   = -(u_prim_RT_N + u_prim_DG   + u_prim_UP)
-         circ_W_LORT =   u_prim_RT_W + u_prim_UP   + u_prim_DG_W
-         circ_S_UPLT = -(u_prim_RT   + u_prim_DG_S + u_prim_UP_S)
+              circ_LORT   =   u_prim_RT   + u_prim_UP_E + u_prim_DG 
+              ! Summed in the order of every other writer of this triangle (circ_S_UPLT at the node above and comp_SW), so its
+              ! vorticity, PV and qe have the same bits whatever the writer, patch order or Domain layout
+              circ_UPLT   = -(u_prim_RT_N + u_prim_DG   + u_prim_UP)
+              circ_W_LORT =   u_prim_RT_W + u_prim_UP   + u_prim_DG_W
+              circ_S_UPLT = -(u_prim_RT   + u_prim_DG_S + u_prim_UP_S)
 
-         vort(TRIAG*id +LORT+1) = circ_LORT   / dom%triarea%elts(TRIAG*id +LORT+1) 
-         vort(TRIAG*id +UPLT+1) = circ_UPLT   / dom%triarea%elts(TRIAG*id +UPLT+1)
-         vort(TRIAG*idW+LORT+1) = circ_W_LORT / dom%triarea%elts(TRIAG*idW+LORT+1)
-         vort(TRIAG*idS+UPLT+1) = circ_S_UPLT / dom%triarea%elts(TRIAG*idS+UPLT+1)
+              vort(TRIAG*id +LORT+1) = circ_LORT   / dom%triarea%elts(TRIAG*id +LORT+1) 
+              vort(TRIAG*id +UPLT+1) = circ_UPLT   / dom%triarea%elts(TRIAG*id +UPLT+1)
+              vort(TRIAG*idW+LORT+1) = circ_W_LORT / dom%triarea%elts(TRIAG*idW+LORT+1)
+              vort(TRIAG*idS+UPLT+1) = circ_S_UPLT / dom%triarea%elts(TRIAG*idS+UPLT+1)
+            end associate
+         end do
       elseif (itype == 0 .or. itype == 9) then ! standard; vorticity and potential vorticity only
          do v = scalars(1), scalars(2) ! written out node by node: an index array costs more than the sums
             associate (s_pert => q(v,zlev)%data(d)%elts, s_mean => sol_mean(v,zlev)%data(d)%elts)
@@ -701,17 +709,21 @@ contains
          dz = interp (dz0, mass(idS+1) + mean_m(idS+1))
          h_flux(EDGE*idS+UP+1) = velo(EDGE*idS+UP+1) * dom%pedlen%elts(EDGE*idS+UP+1) * dz
       elseif (itype == 8) then ! vorticity
-         u_prim_RT_W  = velo(EDGE*idW +RT+1) * dom%len%elts(EDGE*idW +RT+1)
-         u_prim_RT_SW = velo(EDGE*idSW+RT+1) * dom%len%elts(EDGE*idSW+RT+1)
-         u_prim_DG_SW = velo(EDGE*idSW+DG+1) * dom%len%elts(EDGE*idSW+DG+1)
-         u_prim_UP_S  = velo(EDGE*idS +UP+1) * dom%len%elts(EDGE*idS +UP+1)
-         u_prim_UP_SW = velo(EDGE*idSW+UP+1) * dom%len%elts(EDGE*idSW+UP+1)
+         do m = 1, n_flux_blk
+            associate (u => flux_blk(m)%x, vort => flux_blk(m)%flux)
+              u_prim_RT_W  = u(EDGE*idW +RT+1) * dom%len%elts(EDGE*idW +RT+1)
+              u_prim_RT_SW = u(EDGE*idSW+RT+1) * dom%len%elts(EDGE*idSW+RT+1)
+              u_prim_DG_SW = u(EDGE*idSW+DG+1) * dom%len%elts(EDGE*idSW+DG+1)
+              u_prim_UP_S  = u(EDGE*idS +UP+1) * dom%len%elts(EDGE*idS +UP+1)
+              u_prim_UP_SW = u(EDGE*idSW+UP+1) * dom%len%elts(EDGE*idSW+UP+1)
 
-         circ_SW_LORT =   u_prim_RT_SW + u_prim_UP_S  + u_prim_DG_SW
-         circ_SW_UPLT = -(u_prim_RT_W  + u_prim_DG_SW + u_prim_UP_SW)
+              circ_SW_LORT =   u_prim_RT_SW + u_prim_UP_S  + u_prim_DG_SW
+              circ_SW_UPLT = -(u_prim_RT_W  + u_prim_DG_SW + u_prim_UP_SW)
 
-         vort(TRIAG*idSW+LORT+1) = circ_SW_LORT / dom%triarea%elts(TRIAG*idSW+LORT+1)
-         vort(TRIAG*idSW+UPLT+1) = circ_SW_UPLT / dom%triarea%elts(TRIAG*idSW+UPLT+1)
+              vort(TRIAG*idSW+LORT+1) = circ_SW_LORT / dom%triarea%elts(TRIAG*idSW+LORT+1)
+              vort(TRIAG*idSW+UPLT+1) = circ_SW_UPLT / dom%triarea%elts(TRIAG*idSW+UPLT+1)
+            end associate
+         end do
       elseif (itype == 0 .or. itype == 9) then ! standard; vorticity and potential vorticity only
          id_rhodz = [ id, id, id, idS, idW, id, id, idSW ]
          do v = scalars(1), scalars(2)
@@ -1041,6 +1053,22 @@ contains
     flux_blk(1)%flux => flux%data(d)%elts
     flux_blk(1)%x    => x%data(d)%elts
   end subroutine set_flux_block_0
+
+
+  subroutine set_flux_block_1 (flux, k1, d, x)
+    ! The block of fields is layers k1, k1+1, .. (at most MAX_FLUX_BLOCK) of flux and x on Domain d
+    implicit none
+    type(Float_Field), intent(in), target :: flux(:), x(:)
+    integer,           intent(in)         :: d, k1
+
+    integer :: m
+
+    n_flux_blk = min (MAX_FLUX_BLOCK, size (flux)-k1+1)
+    do m = 1, n_flux_blk
+       flux_blk(m)%flux => flux(k1+m-1)%data(d)%elts
+       flux_blk(m)%x    => x(k1+m-1)%data(d)%elts
+    end do
+  end subroutine set_flux_block_1
 
 
   subroutine set_flux_block_2 (flux, k1, d, x, div)

@@ -45,7 +45,7 @@ contains
     implicit none
     
     type(Float_Field), intent(inout), target :: q(1:N_VARIABLE,1:zlevels), dq(1:N_VARIABLE,1:zlevels)
-    integer :: k, l
+    integer :: l
 
     call update_bdry (q, NONE, 967, rows=[TREND_ROWS])
 
@@ -70,10 +70,8 @@ contains
     if (diffuse) then
        call laplacian_prepass (q, layer_flux)
        if (Laplace_rotu /= 0) then
-          do k = 1, zlevels
-             do l = level_start, level_end
-                call cal_vorticity (q(S_VELO,k), layer_vort(k), l)
-             end do
+          do l = level_start, level_end
+             call cal_vorticity (q(S_VELO,:), layer_vort, l)
           end do
           call rotational_diffusion (q(S_VELO,:), layer_vort)
        end if
@@ -156,10 +154,8 @@ contains
     type(Float_Field), target, intent(inout) :: q(1:N_VARIABLE,1:zlevels), dq(1:N_VARIABLE,1:zlevels)
     integer :: d, k, l, p
 
-    do k = 1, zlevels
-       do l = level_end, level_start, -1
-          call cal_vorticities (q, k, l)
-       end do
+    do l = level_end, level_start, -1
+       call cal_vorticities (q, l)
     end do
     call rotational_diffusion (q(S_VELO,:), layer_vort)
 
@@ -239,30 +235,32 @@ contains
   end subroutine du_mass_diffusion
 
 
-  subroutine cal_vorticities (q, k, l)
-    ! Vorticity (layer_vort) and potential vorticity (layer_qe) of layer k at level l, as the dynamics computes them
+  subroutine cal_vorticities (q, l)
+    ! Vorticity (layer_vort) and potential vorticity (layer_qe) of every layer at level l, as the dynamics computes them
     type(Float_Field), target, intent(inout) :: q(1:N_VARIABLE,1:zlevels)
-    integer,                   intent(in)    :: k, l
-    integer :: d, j
+    integer,                   intent(in)    :: l
+    integer :: d, j, k
 
     if (Laplace_sclr == 0) then ! no diffusive mass flux
-       if (Laplace_rotu /= 0) call cal_vorticity (q(S_VELO,k), layer_vort(k), l)
+       if (Laplace_rotu /= 0) call cal_vorticity (q(S_VELO,:), layer_vort, l)
        return
     end if
 
-    do d = 1, size(grid)
-       mass   => q(S_MASS,k)%data(d)%elts
-       mean_m => sol_mean(S_MASS,k)%data(d)%elts
-       velo   => q(S_VELO,k)%data(d)%elts
-       qe     => layer_qe(k)%data(d)%elts
-       vort   => layer_vort(k)%data(d)%elts
-       call rskip_set (d, l)
-       do j = 1, grid(d)%lev(l)%length
-          call step1 (q=q, dom=grid(d), p=grid(d)%lev(l)%elts(j), zlev=k, itype=9)
+    do k = 1, zlevels
+       do d = 1, size(grid)
+          mass   => q(S_MASS,k)%data(d)%elts
+          mean_m => sol_mean(S_MASS,k)%data(d)%elts
+          velo   => q(S_VELO,k)%data(d)%elts
+          qe     => layer_qe(k)%data(d)%elts
+          vort   => layer_vort(k)%data(d)%elts
+          call rskip_set (d, l)
+          do j = 1, grid(d)%lev(l)%length
+             call step1 (q=q, dom=grid(d), p=grid(d)%lev(l)%elts(j), zlev=k, itype=9)
+          end do
+          rskip_on = .false.
+          call apply_to_penta_d (post_step1, grid(d), l, z_null)
+          nullify (mass, mean_m, velo, qe, vort)
        end do
-       rskip_on = .false.
-       call apply_to_penta_d (post_step1, grid(d), l, z_null)
-       nullify (mass, mean_m, velo, qe, vort)
     end do
   end subroutine cal_vorticities
 

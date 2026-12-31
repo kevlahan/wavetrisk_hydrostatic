@@ -46,9 +46,10 @@ module velo_projection_mod
   use arch_mod,       only : rank
   use comm_mpi_mod,   only : add_edge_exchange, add_halo, ALL_ROWS, Edge_Exchange, exchange_edges, Halo_Rows, &
        list_edge_exchange, sum_int, sync_max_real, update_bdry, xsum_add, xsum_global_n, XSUM_LIMBS
-  use domain_mod,     only : Domain, ed_idx, Float_Field, get_offs_Domain, grid, idx, velo, wav_coeff
+  use domain_mod,     only : Domain, ed_idx, Float_Field, get_offs_Domain, grid, idx, wav_coeff
   use domain_ops_mod, only : apply_interscale_d, apply_onescale_d, apply_to_penta_d
   use dyn_arrays,     only : Int_Array
+  use ops_mod,        only : MAX_VELO_BLOCK, n_velo_blk, velo_blk
   use patch_mod,      only : LAST, PATCH_SIZE
   use utils_mod,      only : fit_scratch
   use wavelet_mod,    only : Inner_Stencil, inner_velo_stencil, inverse_velo_transform, Iu_Base_Wgt, Outer_Stencil, &
@@ -235,13 +236,15 @@ contains
        ! The velocity at the coarse edges with kept halves, then the wavelets
        do l = level_end-1, level_start, -1
           do d = 1, size (grid)
-             do k = 1, size (wav)
-                velo => velo_drop(k)%data(d)%elts
+             do k = 1, size (wav), MAX_VELO_BLOCK
+                n_velo_blk = min (MAX_VELO_BLOCK, size (wav)-k+1)
+                do i = 1, n_velo_blk
+                   velo_blk(i)%dvelo => velo_drop(k+i-1)%data(d)%elts
+                end do
                 call apply_interscale_d (mean_of_halves, grid(d), l, z_null, 0, 0)
              end do
           end do
        end do
-       nullify (velo)
        velo_drop%bdry_uptodate = .false.
        call update_bdry (velo_drop, NONE, 1011, rows=NEAR)
        do l = level_start, level_end-1
@@ -271,19 +274,22 @@ contains
 
 
   subroutine mean_of_halves (dom, i_par, j_par, i_chd, j_chd, zlev, offs_par, dims_par, offs_chd, dims_chd)
-    ! project_drop: velo at a coarse edge is the mean of its two halves, where these are kept
+    ! project_drop: the velocities dvelo of velo_blk (ops_mod) at a coarse edge are the mean of its two halves, where these are kept
     implicit none
     type(Domain), intent(inout) :: dom
     integer,      intent(in)    :: i_par, j_par, i_chd, j_chd, zlev
     integer,      intent(in)    :: offs_par(N_BDRY+1), offs_chd(N_BDRY+1)
     integer,      intent(in)    :: dims_par(2,N_BDRY+1), dims_chd(2,N_BDRY+1)
 
-    integer :: e, h(2), id_par
+    integer :: e, h(2), id_par, m
 
     id_par = idx (i_par, j_par, offs_par, dims_par)
     do e = 1, EDGE
        h = halves (i_chd, j_chd, e, offs_chd, dims_chd)
-       if (dom%mask_e%elts(h(1)) >= ADJZONE) velo(EDGE*id_par+e) = 0.5_dp * (velo(h(1)) + velo(h(2)))
+       if (dom%mask_e%elts(h(1)) < ADJZONE) cycle
+       do m = 1, n_velo_blk
+          velo_blk(m)%dvelo(EDGE*id_par+e) = 0.5_dp * (velo_blk(m)%dvelo(h(1)) + velo_blk(m)%dvelo(h(2)))
+       end do
     end do
   end subroutine mean_of_halves
 
