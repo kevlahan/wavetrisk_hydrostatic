@@ -1,11 +1,11 @@
-tree /mnt/beeond/kevlahan/runs/fcst/srcref: f4c942c469a9
+tree /mnt/beeond/kevlahan/runs/hd11/new: 2bc9e1938
 compiler GNU Fortran (Spack GCC) 16.2.0; mpi /2/sw/spack-1.2/opt/spack/linux-zen3/gcc-16.2.0-sjzaluthoheqri5ep47eoeoxwi2itvrg/bin/gfortran -Wl,-rpath,/2/sw/spack-1.2
-built 2026-12-29 10:30:17 EST on bb01.rhpcs.internal in 14 s
-BUILD climate-J5_640 ok b637f838417f
-BUILD climate-J5-halo ok b50ded21bb9d
-BUILD climate-J5 ok a6d02227564d
-BUILD climate-J5-poison ok 89aff0b0b947
-BUILD drake-J6-halo ok a07881ddc960
-BUILD drake-J6 ok 77b1ee0f0683
-BUILD drake-J6-poison ok 45b784cc1334
-stored 2026-12-29 10:34:03 EST on bb01.rhpcs.internal
+built 2026-12-30 21:54:58 EST on bb09.rhpcs.internal in 149 s
+BUILD climate-J5_640 ok 3619e34d4c8a
+BUILD climate-J5-halo ok a85ddd669568
+BUILD climate-J5 ok c802821bf3b9
+BUILD climate-J5-poison ok ae953230d8e4
+BUILD drake-J6-halo ok b9269e81a92d
+BUILD drake-J6 ok 97b13adbcf86
+BUILD drake-J6-poison ok 3dc808a6981c
+stored 2026-12-30 23:06:12 EST on bbserv.rhpcs.internal
