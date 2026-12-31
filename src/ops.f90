@@ -8,14 +8,14 @@ module ops_mod
        compressible, zlevels, zmax, c_p, eps, grav_accel, &
        kappa, p_0, p_top, ref_density, radius, RT, DG, UP, S_TEMP, TRIAG, LORT, UPLT, TRSK, mode_split, scalars, z_null
 
-  use diagnostics_mod, only : cal_surf_press, cal_vort, div, gradi_e, integrate_pressure_up
+  use diagnostics_mod, only : cal_surf_press, cal_vort, div_at, gradi_e, integrate_pressure_up
   use domain_ops_mod,  only : apply, apply_onescale_to_patch, computed_owner, computed_patch, kept_owner
   use patch_mod,       only : LAST, PATCH_SIZE
   use utils_mod,       only : interp, phi_node, porous_density
   use init_mod,        only : physics_scalar_flux, physics_velo_source, surf_geopot
   
   use domain_mod, only : bernoulli, Domain, Float_Field, grid, sides_dims, exner, exner_fun, h_flux, h_mflux, horiz_flux, ke, &
-       mass, mean_m, temp, mean_t, dscalar, dvelo, scalar, sol, sol_mean, topography, Laplacian, qe, velo, vort, idx
+       mass, mean_m, temp, mean_t, dvelo, scalar, sol, sol_mean, topography, Laplacian, qe, velo, vort, idx
   use zero_poison_mod, only : ZERO_POISON_BUILD
   use, intrinsic :: ieee_arithmetic, only : ieee_value, ieee_quiet_nan
 
@@ -23,6 +23,18 @@ module ops_mod
 
   private
   public :: post_step1, step1, scalar_trend, du_grad, du_source, Qperp
+  public :: MAX_FLUX_BLOCK, set_flux_block
+
+  ! BLOCKS OF FIELDS (as in wavelet_mod). The neighbours and the area of a node are the same for every layer and variable, so
+  ! scalar_trend visits a node once for the fields flux_blk(1:n_flux_blk): every scalar of a block of layers, which
+  ! set_flux_block chooses (one Domain's part of them). No field reads another, so the results do not depend on the block
+  type :: Flux_Field
+     real(dp), pointer, contiguous :: flux(:)  => null () ! horizontal flux of a scalar in a layer
+     real(dp), pointer, contiguous :: trend(:) => null () ! the scalar's trend
+  end type Flux_Field
+  integer, parameter :: MAX_FLUX_BLOCK = 16
+  type(Flux_Field)   :: flux_blk(MAX_FLUX_BLOCK)
+  integer            :: n_flux_blk = 0
 
   ! RESTRICTION-COVERED COARSE WORK. At a level l < level_end, restriction overwrites the coarse values below a refined region
   ! before anything reads them: the scalar fluxes at the edges of the flux restriction R_F (cpt_or_restr_flux), Bernoulli and
@@ -928,7 +940,7 @@ contains
 
 
   subroutine scalar_trend (dom, i, j, zlev, offs, dims)
-    ! Tendency of a scalar from its flux: writes dscalar = - div (h_flux) (MINUS_DIV of cpt_or_restr_flux)
+    ! Tendencies of scalars from their fluxes: trend = - div (flux) (MINUS_DIV of cpt_or_restr_flux) (BLOCKS OF FIELDS)
     
     implicit none
     
@@ -937,12 +949,38 @@ contains
     integer,      intent(in)    :: offs(N_BDRY+1)
     integer,      intent(in)    :: dims(2,N_BDRY+1)
 
-    integer :: id_i
+    integer  :: id, idS, idSW, idW, m
+    real(dp) :: hex_inv
 
-    id_i = idx (i, j, offs, dims) + 1
+    id   = idx (i,   j,   offs, dims)
+    idS  = idx (i,   j-1, offs, dims)
+    idW  = idx (i-1, j,   offs, dims)
+    idSW = idx (i-1, j-1, offs, dims)
+    hex_inv = dom%areas%elts(id+1)%hex_inv
 
-    dscalar(id_i) = - div (h_flux, dom, i, j, offs, dims)
+    do m = 1, n_flux_blk
+       flux_blk(m)%trend(id+1) = - div_at (flux_blk(m)%flux, id, idW, idS, idSW, hex_inv)
+    end do
   end subroutine scalar_trend
+
+
+  subroutine set_flux_block (flux, trend, k1, d)
+    ! The block of fields is every scalar of layers k1, k1+1, .. on Domain d (at most MAX_FLUX_BLOCK/number of scalars layers)
+    implicit none
+    type(Float_Field), intent(in), target :: flux(:,:), trend(:,:)
+    integer,           intent(in)         :: d, k1
+
+    integer :: k, v
+
+    n_flux_blk = 0
+    do k = k1, min (k1 + MAX_FLUX_BLOCK/size (flux,1) - 1, size (flux,2))
+       do v = 1, size (flux,1)
+          n_flux_blk = n_flux_blk + 1
+          flux_blk(n_flux_blk)%flux  => flux(v,k)%data(d)%elts
+          flux_blk(n_flux_blk)%trend => trend(v,k)%data(d)%elts
+       end do
+    end do
+  end subroutine set_flux_block
 
 
   subroutine du_source (dom, i, j, zlev, offs, dims)

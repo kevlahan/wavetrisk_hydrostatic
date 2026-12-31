@@ -17,14 +17,15 @@ module multi_level_mod
        layer_lap, nu_trend, rotational_diffusion, set_divu, set_nu_trend, swap_diffusion_layer, velo_diffusion
   use init_mod,             only : u_source
   use mask_mod,             only : restricted_node
-  use ops_mod,              only : du_grad, du_source, post_step1, Qperp, rskip, RSKIP_GRAD, rskip_on, scalar_trend, step1
+  use ops_mod,              only : du_grad, du_source, MAX_FLUX_BLOCK, post_step1, Qperp, rskip, RSKIP_GRAD, rskip_on, &
+       scalar_trend, set_flux_block, step1
   use patch_mod,            only : PATCH_SIZE
   use utils_mod,            only : fit_scratch, swap_array
   use zero_poison_mod,      only : poison_trend
 
   use dyn_arrays, only : Float_Array
   use domain_mod, only : Domain, Float_Field, grid, bernoulli, exner, exner_fun, ke, qe, mean_m, mean_t, sol_mean, &
-       horiz_flux, h_mflux, h_flux, divu, dvelo, mass, temp, velo, scalar, vort, dscalar, idx
+       horiz_flux, h_mflux, h_flux, divu, dvelo, mass, temp, velo, scalar, vort, idx
 
   implicit none
 
@@ -142,19 +143,7 @@ contains
           layer_flux%bdry_uptodate = .false.
           call update_bdry (layer_flux, l, 986, rows=[Halo_Rows (2, 1)])
           call zero_degenerate_fluxes (l)
-          do k = 1, zlevels
-             do d = 1, size(grid)
-                do v = scalars(1), scalars(2)
-                   dscalar => dq(v,k)%data(d)%elts
-                   h_flux  => layer_flux(v,k)%data(d)%elts
-                   do j = 1, grid(d)%lev(l)%length
-                      call compute_patch_and_pole (scalar_trend, grid(d), grid(d)%lev(l)%elts(j), k)
-                   end do
-                   nullify (dscalar, h_flux)
-                end do
-             end do
-          end do
-          dq(scalars(1):scalars(2),:)%bdry_uptodate = .false.
+          call scalar_trends (dq(scalars(1):scalars(2),:), l)
           if (l > level_start) call update_bdry (dq(scalars(1):scalars(2),:), l, 987, rows=[ALL_ROWS])
        end do
     end if
@@ -279,11 +268,7 @@ contains
           call swap_context (k)
        end do
        call publish_all_layers (l)
-       do k = 1, zlevels
-          call swap_context (k)
-          call cal_scalar_trend (q, dq, k, l)
-          call swap_context (k)
-       end do
+       call scalar_trends (dq(scalars(1):scalars(2),:), l)
        if (l > level_start) call update_bdry__start (dq(scalars(1):scalars(2),:), l, rows=[ALL_ROWS])
        do k = 1, zlevels
           call swap_context (k)
@@ -510,29 +495,27 @@ contains
   end subroutine basic_compute
 
 
-  subroutine cal_scalar_trend (q, dq, k, l)
-    ! Evaluate scalar trends at level l (the fluxes were exchanged by publish_all_layers)
-    
+  subroutine scalar_trends (ds, l)
+    ! Trends ds of the scalars of every layer at level l, from the fluxes in layer_flux (exchanged by the caller). Each node
+    ! is visited once for a block of layers (ops_mod, BLOCKS OF FIELDS)
     implicit none
-    
-    type(Float_Field), target, intent(inout) :: q(1:N_VARIABLE,1:zlevels), dq(1:N_VARIABLE,1:zlevels)
-    integer,                   intent(in)    :: k, l
 
-    integer :: d, j, v
+    type(Float_Field), target, intent(inout) :: ds(:,:) ! (scalar, layer)
+    integer,                   intent(in)    :: l
+
+    integer :: d, j, k
 
     do d = 1, size(grid)
-       do v = scalars(1), scalars(2)
-          dscalar => dq(v,k)%data(d)%elts
-          h_flux  => horiz_flux(v)%data(d)%elts
+       do k = 1, zlevels, MAX_FLUX_BLOCK/size (ds,1)
+          call set_flux_block (layer_flux, ds, k, d)
           do j = 1, grid(d)%lev(l)%length
              ! The patch nodes and the poles: no trend at the first north/east halo row (computed_runs_mod, zero_unfed_halo)
-             call compute_patch_and_pole (scalar_trend, grid(d), grid(d)%lev(l)%elts(j), k)
+             call compute_patch_and_pole (scalar_trend, grid(d), grid(d)%lev(l)%elts(j), z_null)
           end do
-          nullify (dscalar, h_flux)
        end do
     end do
-    dq(S_MASS:S_TEMP,k)%bdry_uptodate = .false.
-  end subroutine cal_scalar_trend
+    ds%bdry_uptodate = .false.
+  end subroutine scalar_trends
 
 
   subroutine velocity_trend_source (q, dq, k, l)

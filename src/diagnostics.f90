@@ -28,7 +28,7 @@ module diagnostics_mod
   public :: buoyancy, cal_buoyancy, density_i, density_e, potential_density, potential_buoyancy, theta_i
   public :: f_coriolis_edge, f_coriolis_node
   public :: cal_density, cal_div, cal_geopot, cal_surf_press, cal_temp, cal_vort, post_vort, integrate_pressure_up
-  public :: curlv_e, div, gradi_e
+  public :: curlv_e, div_at, gradi_e
   public :: kinetic_energy, layer_ke, pot_energy, pot_enstrophy, topo, total_ke, u_mag, umag
   public :: layer1_ke, layer2_ke, one_layer_ke, barotropic_ke, baroclinic_velocity, barotropic_velocity
 
@@ -704,9 +704,21 @@ contains
     idW  = idx (i-1, j,   offs, dims)
     idSW = idx (i-1, j-1, offs, dims)
 
-    val = (hflux(EDGE*id+RT+1)-hflux(EDGE*idW+RT+1) + hflux(EDGE*idSW+DG+1)-hflux(EDGE*id+DG+1) &
-         + hflux(EDGE*id+UP+1)-hflux(EDGE*idS+UP+1)) * dom%areas%elts(id+1)%hex_inv
+    val = div_at (hflux, id, idW, idS, idSW, dom%areas%elts(id+1)%hex_inv)
   end function div
+
+
+  pure real(dp) function div_at (hflux, id, idW, idS, idSW, hex_inv)
+    ! Divergence at node id (from 0) of the fluxes hflux, from the fluxes at its edges and those of its neighbours W, S, SW
+    implicit none
+
+    real(dp), intent(in) :: hflux(:)
+    integer,  intent(in) :: id, idW, idS, idSW
+    real(dp), intent(in) :: hex_inv ! inverse of the area of the hexagon
+
+    div_at = (hflux(EDGE*id+RT+1)-hflux(EDGE*idW+RT+1) + hflux(EDGE*idSW+DG+1)-hflux(EDGE*id+DG+1) &
+         + hflux(EDGE*id+UP+1)-hflux(EDGE*idS+UP+1)) * hex_inv
+  end function div_at
 
 
   function eta_e (dom, i, j, zlev, offs, dims, q) result(val)

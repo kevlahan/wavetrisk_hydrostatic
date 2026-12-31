@@ -7,7 +7,7 @@ module adapt_mod
   
   use arch_mod,         only : rank
   use comm_mpi_mod,     only : comm_masks_mpi, FORWARD_SCALAR, FORWARD_VELO, state_rows, update_bdry
-  use domain_ops_mod,   only : apply_interscale_d, apply_onescale_d, apply_to_penta_d
+  use domain_ops_mod,   only : apply_interscale_d, apply_onescale_d
   use init_mod,         only : update
   use dyn_arrays,       only : Int_Array
   use refine_patch_mod, only : fill_up_level, kept_storage, max_level_exceeded, post_refine, refine
@@ -22,7 +22,7 @@ module adapt_mod
   use mask_mod,    only : complete_masks, init_masks_zero, mask_active, mask_adjacent, mask_second_neighbours, mask_carriers, &
        set_restriction, unset_restriction
 
-  use wavelet_mod, only : compute_scalar_wavelets, compute_velo_wavelets, compute_velo_wavelets_penta, zero_penta_corners, &
+  use wavelet_mod, only : compute_scalar_wavelets, velo_wavelets, &
        inverse_scalar_transform, inverse_velo_transform, inverse_wavelet_transform, restrict_velo, &
        root_scalar_wavelets, root_velo_wavelets, prepare_root_corner_velo, restrict_increment, split_increment, &
        split_interp_init
@@ -365,7 +365,8 @@ contains
     call update_bdry (scaling, NONE, 904, rows=state_rows (FORWARD_SCALAR, FORWARD_VELO))
     if (root_details) call prepare_root_corner_velo (scaling(S_VELO,:))
 
-    ! One layer at a time, so that a layer's wavelets stay in the cache throughout. Layers are independent of each other.
+    ! Scalars one layer at a time, so that a layer's wavelets stay in the cache throughout, then the velocity of every layer
+    ! (velo_wavelets: blocks of layers). Layers and variables are independent of each other.
     !
     ! No compress_wavelets afterwards: it would find nothing to set to zero. zero_float clears every wavelet, and the
     ! kernels below write a wavelet only where the mask is >= ADJZONE: each scalar and inner-edge wavelet under its own
@@ -373,7 +374,7 @@ contains
     ! has the same mask: mask_mod marks the two halves of a parent edge together, and their wavelets are opposite, so
     ! the tolerance test marks both or neither.
     do k = 1, size(scaling,2)
-       call zero_float (wavelet(:,k))
+       call zero_float (wavelet(scalars(1):scalars(2),k))
 
        if (root_details) then
           do d = 1, size(grid)
@@ -383,12 +384,7 @@ contains
                 call root_scalar_wavelets (grid(d))
                 nullify (scalar, wc_s)
              end do
-             velo => scaling(S_VELO,k)%data(d)%elts
-             wc_u => wavelet(S_VELO,k)%data(d)%elts
-             call root_velo_wavelets (grid(d), d, k)
-             nullify (velo, wc_u)
           end do
-          wavelet(:,k)%bdry_uptodate = .false.
        end if
        do l = l_start, level_end-1
           do d = 1, size(grid)
@@ -398,18 +394,27 @@ contains
                 call apply_interscale_d (compute_scalar_wavelets, grid(d), l, z_null, 0, 0)
                 nullify (scalar, wc_s)
              end do
+          end do
+       end do
+    end do
+
+    call zero_float (wavelet(S_VELO,:))
+    if (root_details) then
+       do k = 1, size(scaling,2)
+          do d = 1, size(grid)
              velo => scaling(S_VELO,k)%data(d)%elts
              wc_u => wavelet(S_VELO,k)%data(d)%elts
-             call apply_to_penta_d (zero_penta_corners, grid(d), l, z_null) ! Interp_outer_velo reads them at level l
-             call apply_interscale_d (compute_velo_wavelets, grid(d), l, z_null, 0, 0)
-             call apply_to_penta_d (compute_velo_wavelets_penta, grid(d), l, z_null)
+             call root_velo_wavelets (grid(d), d, k)
              nullify (velo, wc_u)
           end do
-          wavelet(:,k)%bdry_uptodate = .false.
        end do
-
-       wavelet(:,k)%bdry_uptodate = .false. ! zero_float wrote the layer (HALO RULES 2)
+    end if
+    do l = l_start, level_end-1
+       do d = 1, size(grid)
+          call velo_wavelets (scaling(S_VELO,:), wavelet(S_VELO,:), d, l)
+       end do
     end do
+    wavelet%bdry_uptodate = .false. ! every wavelet was written (HALO RULES 2)
     if (present (inverse)) then
        if (.not. inverse) then
           call poison_zero (scaling) ! ZERO-node poison build only (zero_poison_mod)
@@ -687,19 +692,12 @@ contains
 
     call update_bdry (scaling, NONE, 907, rows=FORWARD_VELO)
 
-    do k = 1, size(scaling)
-       do l = l_start, level_end-1
-          do d = 1, size(grid)
-             velo => scaling(k)%data(d)%elts
-             wc_u => wavelet(k)%data(d)%elts
-             call apply_to_penta_d (zero_penta_corners, grid(d), l, z_null) ! Interp_outer_velo reads them at level l
-             call apply_interscale_d (compute_velo_wavelets, grid(d), l, z_null, 0, 0)
-             call apply_to_penta_d (compute_velo_wavelets_penta, grid(d), l, z_null)
-             nullify (velo, wc_u)
-          end do
-          wavelet(k)%bdry_uptodate = .false.
+    do l = l_start, level_end-1
+       do d = 1, size(grid)
+          call velo_wavelets (scaling, wavelet, d, l)
        end do
     end do
+    wavelet%bdry_uptodate = .false.
     call compress_wavelets_velo (wavelet)
     call inverse_velo_transform (wavelet, scaling)
   end subroutine WT_after_velo

@@ -35,7 +35,7 @@ module wavelet_mod
   private
   public :: forward_wavelet_transform, forward_scalar_transform
   public :: inverse_wavelet_transform, inverse_scalar_transform, inverse_velo_transform
-  public :: Compute_scalar_wavelets, Compute_velo_wavelets, Compute_velo_wavelets_penta, Restrict_velo, zero_penta_corners
+  public :: Compute_scalar_wavelets, Restrict_velo, velo_wavelets
   public :: Restrict_scalar, scalar_restriction, init_wavelets, set_RF_wgts, set_WT_wgts
   public :: check_m, Prolong_full_weighting, Iu_Base_Wgt
   public :: root_scalar_wavelets, root_velo_wavelets, prepare_root_corner_velo
@@ -52,9 +52,10 @@ module wavelet_mod
 
   ! BLOCKS OF FIELDS. The neighbours and the interpolation weights of a cell are the same for every layer and variable, and
   ! finding them costs as much as the arithmetic. So the kernels of the inverse transforms (Prolong_scalar,
-  ! Reconstruct_scalar, Reconstruct_outer_velo, Reconstruct_inner_velo) visit a cell once for a block of fields: they find
-  ! the indices and weights, then do the arithmetic of the fields blk(1:n_blk), one after the other. set_block chooses the
-  ! fields (one Domain's part of them). No field reads another, so the results do not depend on the size of the block.
+  ! Reconstruct_scalar, Reconstruct_outer_velo, Reconstruct_inner_velo) and of the forward velocity transform
+  ! (Compute_velo_wavelets) visit a cell once for a block of fields: they find the indices and weights, then do the
+  ! arithmetic of the fields blk(1:n_blk), one after the other. set_block chooses the fields (one Domain's part of them).
+  ! No field reads another, so the results do not depend on the size of the block.
   type :: Block_Field
      real(dp), pointer, contiguous :: x(:)  => null () ! values (scalar or velocity)
      real(dp), pointer, contiguous :: wc(:) => null () ! their wavelets
@@ -261,15 +262,8 @@ contains
 
     ! Compute vector wavelet coefficients
     do l = jmax-1, max (jmin-1, ROOT_LEVEL), -1
-       do k = 1, size(scaling,2)
-          do d = 1, size(grid)
-             wc_u => wavelet(S_VELO,k)%data(d)%elts
-             velo => scaling(S_VELO,k)%data(d)%elts
-             call apply_to_penta_d (zero_penta_corners, grid(d), l, z_null) ! Interp_outer_velo reads them at level l
-             call apply_interscale_d (Compute_velo_wavelets, grid(d), l, z_null, 0, 0)
-             call apply_to_penta_d (Compute_velo_wavelets_penta, grid(d), l, z_null)
-             nullify (wc_u, velo)
-          end do
+       do d = 1, size(grid)
+          call velo_wavelets (scaling(S_VELO,:), wavelet(S_VELO,:), d, l)
        end do
     end do
 
@@ -787,7 +781,7 @@ contains
 
 
   subroutine block_to_penta (routine, d, l)
-    ! Applies a routine that works on velo to the level l pentagon patches of Domain d, for each field of the block
+    ! Applies a routine that works on velo and wc_u to the level l pentagon patches of Domain d, for each field of the block
     implicit none
     procedure(zero_penta_corners) :: routine
     integer, intent(in)           :: d, l
@@ -796,10 +790,28 @@ contains
 
     do m = 1, n_blk
        velo => blk(m)%x
+       wc_u => blk(m)%wc
        call apply_to_penta_d (routine, grid(d), l, z_null)
     end do
-    nullify (velo)
+    nullify (velo, wc_u)
   end subroutine block_to_penta
+
+
+  subroutine velo_wavelets (scaling, wavelet, d, l)
+    ! Velocity wavelets of level l+1 on Domain d, for every layer of the field
+    implicit none
+    type(Float_Field), intent(in), target :: scaling(:), wavelet(:)
+    integer,           intent(in)         :: d, l
+
+    integer :: k
+
+    do k = 1, size(scaling), MAX_BLOCK
+       call set_block (scaling, wavelet, k, d)
+       call block_to_penta (zero_penta_corners, d, l) ! Compute_velo_wavelets reads them at level l
+       call apply_interscale_d (Compute_velo_wavelets, grid(d), l, z_null, 0, 0)
+       call block_to_penta (Compute_velo_wavelets_penta, d, l)
+    end do
+  end subroutine velo_wavelets
 
 
   subroutine inverse_wavelet_transform (wavelet, scaling, jmin_in, jmax_in)
@@ -1750,7 +1762,7 @@ contains
 
 
   subroutine Compute_velo_wavelets (dom, i_par, j_par, i_chd, j_chd, zlev, offs_par, dims_par, offs_chd, dims_chd)
-    ! Compute velocity wavelet coefficients (except at pentagons)
+    ! Compute velocity wavelet coefficients (except at pentagons) (BLOCKS OF FIELDS)
     implicit none
 
     type(Domain),                   intent(inout) :: dom
@@ -1758,9 +1770,12 @@ contains
     integer, dimension(N_BDRY+1),   intent(in)    :: offs_par, offs_chd
     integer, dimension(2,N_BDRY+1), intent(in)    :: dims_par, dims_chd
 
-    integer                :: e, idN_chd, idE_chd, idNE_chd, id1, id2
-    real(dp)               :: u
-    real(dp), dimension(6) :: u_inner
+    integer             :: e, idN_chd, idE_chd, idNE_chd, id1, id2, m, n
+    integer             :: id_in(6) ! the 6 inner child edges (from 1)
+    logical             :: kept(6)
+    real(dp)            :: u_inner(6)
+    type(Inner_Stencil) :: st_inner
+    type(Outer_Stencil) :: st_outer
 
     ! Velocity wavelets at 6 outer child edges
     do e = 1, EDGE
@@ -1769,10 +1784,14 @@ contains
 
        if (dom%mask_e%elts(EDGE*id2+e) < ADJZONE) cycle
 
-       u = Interp_outer_velo (outer_velo_stencil (dom, i_par, j_par, id2, e, offs_par, dims_par), velo)
+       st_outer = outer_velo_stencil (dom, i_par, j_par, id2, e, offs_par, dims_par)
 
-       wc_u(EDGE*id2+e) = velo(EDGE*id2+e) - u
-       wc_u(EDGE*id1+e) = - wc_u(EDGE*id2+e) ! to ensure Restriction(Prolongation) = Identity
+       do m = 1, n_blk
+          associate (u => blk(m)%x, wc => blk(m)%wc)
+            wc(EDGE*id2+e) = u(EDGE*id2+e) - Interp_outer_velo (st_outer, u)
+            wc(EDGE*id1+e) = - wc(EDGE*id2+e) ! to ensure Restriction(Prolongation) = Identity
+          end associate
+       end do
     end do
 
     ! Velocity wavelets at 6 inner child edges. Interp_inner_velo has no side effect and its values are used only at
@@ -1781,19 +1800,23 @@ contains
     idNE_chd = idx (i_chd+1, j_chd+1, offs_chd, dims_chd)
     idN_chd  = idx (i_chd,   j_chd+1, offs_chd, dims_chd)
 
-    if (max (dom%mask_e%elts(EDGE*idE_chd+UP+1), dom%mask_e%elts(EDGE*idE_chd+DG+1), dom%mask_e%elts(EDGE*idNE_chd+RT+1), &
-         dom%mask_e%elts(EDGE*idN_chd+RT+1), dom%mask_e%elts(EDGE*idN_chd+DG+1), dom%mask_e%elts(EDGE*idNE_chd+UP+1)) &
-         < ADJZONE) return
+    id_in = [EDGE*idE_chd+UP+1, EDGE*idE_chd+DG+1, EDGE*idNE_chd+RT+1, &
+         EDGE*idN_chd+RT+1, EDGE*idN_chd+DG+1, EDGE*idNE_chd+UP+1]
+    do n = 1, 6
+       kept(n) = dom%mask_e%elts(id_in(n)) >= ADJZONE
+    end do
+    if (.not. any (kept)) return
 
-    u_inner = Interp_inner_velo ( &
-         inner_velo_stencil (dom, i_par, j_par, offs_par, dims_par, i_chd, j_chd, offs_chd, dims_chd), velo)
+    st_inner = inner_velo_stencil (dom, i_par, j_par, offs_par, dims_par, i_chd, j_chd, offs_chd, dims_chd) ! same edges
 
-    if (dom%mask_e%elts(EDGE*idE_chd+UP+1)  >= ADJZONE) wc_u(EDGE*idE_chd+UP+1)  = velo(EDGE*idE_chd+UP+1)  - u_inner(1)
-    if (dom%mask_e%elts(EDGE*idE_chd+DG+1)  >= ADJZONE) wc_u(EDGE*idE_chd+DG+1)  = velo(EDGE*idE_chd+DG+1)  - u_inner(2)
-    if (dom%mask_e%elts(EDGE*idNE_chd+RT+1) >= ADJZONE) wc_u(EDGE*idNE_chd+RT+1) = velo(EDGE*idNE_chd+RT+1) - u_inner(3)
-    if (dom%mask_e%elts(EDGE*idN_chd+RT+1)  >= ADJZONE) wc_u(EDGE*idN_chd+RT+1)  = velo(EDGE*idN_chd+RT+1)  - u_inner(4)
-    if (dom%mask_e%elts(EDGE*idN_chd+DG+1)  >= ADJZONE) wc_u(EDGE*idN_chd+DG+1)  = velo(EDGE*idN_chd+DG+1)  - u_inner(5)
-    if (dom%mask_e%elts(EDGE*idNE_chd+UP+1) >= ADJZONE) wc_u(EDGE*idNE_chd+UP+1) = velo(EDGE*idNE_chd+UP+1) - u_inner(6)
+    do m = 1, n_blk
+       associate (u => blk(m)%x, wc => blk(m)%wc)
+         u_inner = Interp_inner_velo (st_inner, u)
+         do n = 1, 6
+            if (kept(n)) wc(id_in(n)) = u(id_in(n)) - u_inner(n)
+         end do
+       end associate
+    end do
   end subroutine Compute_velo_wavelets
 
 

@@ -46,13 +46,13 @@ module velo_projection_mod
   use arch_mod,       only : rank
   use comm_mpi_mod,   only : add_edge_exchange, add_halo, ALL_ROWS, Edge_Exchange, exchange_edges, Halo_Rows, &
        list_edge_exchange, sum_int, sync_max_real, update_bdry, xsum_add, xsum_global_n, XSUM_LIMBS
-  use domain_mod,     only : Domain, ed_idx, Float_Field, get_offs_Domain, grid, idx, velo, wav_coeff, wc_u
+  use domain_mod,     only : Domain, ed_idx, Float_Field, get_offs_Domain, grid, idx, velo, wav_coeff
   use domain_ops_mod, only : apply_interscale_d, apply_onescale_d, apply_to_penta_d
   use dyn_arrays,     only : Int_Array
   use patch_mod,      only : LAST, PATCH_SIZE
   use utils_mod,      only : fit_scratch
-  use wavelet_mod,    only : Compute_velo_wavelets, Compute_velo_wavelets_penta, Inner_Stencil, inner_velo_stencil, &
-       inverse_velo_transform, Iu_Base_Wgt, Outer_Stencil, outer_velo_stencil, zero_penta_corners
+  use wavelet_mod,    only : Inner_Stencil, inner_velo_stencil, inverse_velo_transform, Iu_Base_Wgt, Outer_Stencil, &
+       outer_velo_stencil, velo_wavelets
 
   implicit none
 
@@ -244,17 +244,13 @@ contains
        nullify (velo)
        velo_drop%bdry_uptodate = .false.
        call update_bdry (velo_drop, NONE, 1011, rows=NEAR)
+       do l = level_start, level_end-1
+          do d = 1, size (grid)
+             call velo_wavelets (velo_drop, wav_drop, d, l)
+          end do
+       end do
        do k = 1, size (wav)
           do d = 1, size (grid)
-             velo => velo_drop(k)%data(d)%elts
-             wc_u => wav_drop(k)%data(d)%elts
-             do l = level_start, level_end-1
-                call apply_to_penta_d (zero_penta_corners, grid(d), l, z_null)
-                call apply_interscale_d (Compute_velo_wavelets, grid(d), l, z_null, 0, 0)
-                call apply_to_penta_d (Compute_velo_wavelets_penta, grid(d), l, z_null)
-             end do
-             nullify (velo, wc_u)
-
              do p = 2, grid(d)%patch%length
                 l = grid(d)%patch%elts(p)%level
                 if (l < level_start) cycle
