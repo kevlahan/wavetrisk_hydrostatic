@@ -32,10 +32,10 @@ module velo_projection_mod
   !   Projection, set_lists). The solver works on vectors over this list, with all layers of an edge together, and exchanges
   !   only the halo edges in it (comm_mpi_mod, HALO RULES 16).
   !
-  !   SAME RESULT ON ANY NUMBER OF TASKS and after a restart. The terms of E^T are added in an order that depends on the numbering
-  !   of the patches and on the exchange (comm_mpi_mod, add_edge_exchange). Each term is therefore rounded to a multiple of one unit, 2^-38
-  !   times the largest term of the right side in the layer: sums of such numbers are exact, so that their order does not matter
-  !   (round_to_unit). The scalar products are exact sums (xsum_add).
+  !   SAME RESULT ON ANY NUMBER OF TASKS and after a restart. The terms of E^T are added in an order that depends on the
+  !   numbering of the patches and on the exchange (comm_mpi_mod, add_edge_exchange). Each term is therefore rounded to a
+  !   multiple of one unit, 2^-38 times the largest term of the right side in the layer: sums of such numbers are exact, so that
+  !   their order does not matter (round_to_unit). The scalar products are exact sums (xsum_add).
   !
   ! !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
   use kind_mod,       only : dp
