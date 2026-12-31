@@ -41,6 +41,7 @@ module wavelet_mod
   public :: root_scalar_wavelets, root_velo_wavelets, prepare_root_corner_velo
   public :: split_increment, restrict_increment
   public :: split_col, split_interp_init
+  public :: Inner_Stencil, inner_velo_stencil, Outer_Stencil, outer_velo_stencil ! also velo_projection_mod
   type :: col_flags
      logical, allocatable :: v(:)
   end type col_flags

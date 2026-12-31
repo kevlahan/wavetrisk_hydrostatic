@@ -138,7 +138,8 @@
 !      1001, 1003   split-step increments      -2..+1             Compute_scalar_wavelets_inc: even nodes at i-2, i+2
 !      1002, 1004   their wavelets             -2..+2             Restrict_scalar_inc
 !      968, 977, 971, 974, 986 fluxes          -2..+1             restriction (cpt_or_restr_flux) and divergence over (0,1)
-!      968, 988     rot(u)                     -1..+1             cal_rot_rot_vorticity
+!      988          Laplacian of rot u         -1..+1             its vorticity (rotational_diffusion)
+!      1010-1014    velocity projection        -1..+1             Interp_outer_velo, Interp_inner_velo, triangles; 1013 (marks) all
 !      dq, 980, 972, 975, 987 divergences      ALL_ROWS -2..+3    flux restriction of the coarser level
 !      982          state, vertical diffusion  s -1..+2, u -1..+1 Kv over (-1,2); shear
 !      983, 984     tke; Kv                    -1..+2; -1..+1     Kv over (-1,2); both ends of an edge
@@ -147,6 +148,12 @@
 !      829, 830, 910, 932-940 2D fields        -1..+1             two ends of an edge; divergence at the poles
 !    At the extra-row visits of the inverse transform (parent in row +1) Interp_outer_velo reads the parent velocity at row
 !    +2: TREND_ROWS and the rows up to level_start of FORWARD_VELO include it.
+! 15. The transposed exchange. add_halo (f, l, rows) is the transpose of the exchange of level l: it adds the value of every fed
+!    halo slot within rows to its owner's value, with the sign of the exchange, and sets the slot to zero. The transpose of a
+!    routine that reads halo values adds to those slots; add_halo then takes the terms to the owners (velo_projection_mod).
+!    The order of the terms depends on the Domains and ranks: a sum that must not depend on it needs terms whose sums are
+!    exact. A slot outside rows keeps its value, so rows must hold every slot that was added to. add_halo is a writer (rule 2).
+!    Its calls: velo_projection_mod, -1..+1 (Interp_outer_velo, Interp_inner_velo and the edges of a triangle).
 
 module comm_mpi_mod
 
@@ -180,6 +187,7 @@ module comm_mpi_mod
   public :: recv_lengths, send_lengths,recv_offsets, send_offsets, req
   public :: gather_int, gather_vec, sum_int, sync_array, sync_max_real, sync_max_int, sync_min_int, sync_min_real, sum_real
   public :: XSUM_LIMBS, xsum_add, xsum_global, xsum_global_n
+  public :: add_halo
   public :: update_bdry, update_bdry1, update_bdry__finish, update_bdry__start
   public :: Halo_Free_Runs, get_halo_free_runs, halo_current, halo_epoch, keep_halo_below
   public :: Halo_Rows, ALL_ROWS, FORWARD_SCALAR, FORWARD_VELO, TREND_ROWS, state_rows
@@ -195,6 +203,7 @@ module comm_mpi_mod
   integer,            parameter   :: TAG_BDRY_S = 1100
   integer,            parameter   :: TAG_BDRY_V = 1101
   integer,            parameter   :: TAG_BDRY_A = 1102
+  integer,            parameter   :: TAG_ADD_HALO = 1103
   logical,            parameter   :: deadlock = .false. ! test for communication deadlocks (use for debug only as it is slow)
 
   ! Exact global sums (xsum_add, xsum_global). An accumulator integer(8) acc(0:XSUM_LIMBS) holds a sum of reals exactly,
@@ -2434,6 +2443,100 @@ contains
     end do
     nreq = 0
   end subroutine finish_exchange
+
+
+  subroutine add_halo (field, l, rows, unsigned)
+    ! The transpose of the exchange of level l for edge fields (HALO RULES 15): adds the value of each fed halo slot within rows
+    ! to its owner's value, with the sign of the exchange, then sets the slot to zero. unsigned: without the sign, for fields
+    ! that have no direction (weights, marks)
+    implicit none
+    type(Float_Field), intent(inout) :: field(:)
+    integer,           intent(in)    :: l
+    type(Halo_Rows),   intent(in)    :: rows
+    logical, optional, intent(in)    :: unsigned
+
+    integer                      :: f, g, i, id, m, n
+    integer                      :: place(n_process)
+    logical                      :: signed
+    real(dp)                     :: val
+    type(Boundary_Plan), pointer :: plan
+
+    signed = .true.
+    if (present (unsigned)) signed = .not. unsigned
+    plan => get_boundary_plan (l, l, rows)
+
+    ! The exchange's message lengths, with the senders and receivers exchanged
+    send_lengths = size (field) * plan%incoming_count(AT_EDGE,:)
+    recv_lengths = size (field) * plan%outgoing_count(AT_EDGE,:)
+    send_buf%length = sum (send_lengths)
+    recv_buf%length = sum (recv_lengths)
+    send_offsets(1) = 0
+    recv_offsets(1) = 0
+    do i = 2, n_process
+       send_offsets(i) = send_offsets(i-1) + send_lengths(i-1)
+       recv_offsets(i) = recv_offsets(i-1) + recv_lengths(i-1)
+    end do
+    if (allocated (send_buf%elts)) then
+       if (size (send_buf%elts) < send_buf%length) deallocate (send_buf%elts)
+    end if
+    if (.not. allocated (send_buf%elts)) allocate (send_buf%elts(send_buf%length))
+
+    ! A slot that is listed twice is sent once: it is zero the second time
+    place = send_offsets(1:n_process)
+    do f = 1, size (field)
+       do g = 1, size (plan%incoming)
+          associate (h => plan%incoming(g))
+            m = h%slots(AT_EDGE)%length
+            if (m == 0) cycle
+            n = place(h%peer)
+            associate (x => field(f)%data(h%domain)%elts, slot => h%idx(AT_EDGE)%elts)
+              do i = 1, m
+                 send_buf%elts(n+i) = merge (-x(slot(i)), x(slot(i)), signed .and. h%neg(i))
+                 x(slot(i)) = 0.0_dp
+              end do
+            end associate
+            place(h%peer) = n + m
+          end associate
+       end do
+    end do
+    call post_boundary_exchange (TAG_ADD_HALO)
+
+    do f = 1, size (field)
+       do g = 1, size (plan%local)
+          associate (h => plan%local(g))
+            do i = 1, h%to(AT_EDGE)%length
+               id  = h%to(AT_EDGE)%elts(i)
+               val = field(f)%data(h%dest)%elts(abs (id)+1)
+               field(f)%data(h%dest)%elts(abs (id)+1) = 0.0_dp
+               if (signed .and. id < 0) val = - val
+               associate (own => field(f)%data(h%src)%elts(h%from(AT_EDGE)%elts(i)+1))
+                 own = own + val
+               end associate
+            end do
+          end associate
+       end do
+    end do
+
+    if (nreq > 0) call MPI_Waitall (nreq, req(1:nreq), MPI_STATUSES_IGNORE)
+    nreq = 0
+    place = recv_offsets(1:n_process)
+    do f = 1, size (field)
+       do g = 1, size (plan%outgoing)
+          associate (h => plan%outgoing(g))
+            m = h%slots(AT_EDGE)%length
+            if (m == 0) cycle
+            n = place(h%peer)
+            associate (x => field(f)%data(h%domain)%elts, slot => h%idx(AT_EDGE)%elts)
+              do i = 1, m
+                 x(slot(i)) = x(slot(i)) + recv_buf%elts(n+i)
+              end do
+            end associate
+            place(h%peer) = n + m
+          end associate
+       end do
+    end do
+    field%bdry_uptodate = .false.
+  end subroutine add_halo
 
 
   subroutine update_bdry__finish_0(field, l)

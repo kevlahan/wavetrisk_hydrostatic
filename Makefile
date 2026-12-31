@@ -308,6 +308,7 @@ SRC = kind.f90 \
       wavelet.f90 \
       lnorms.f90 \
       mask.f90 \
+      velo_projection.f90 \
       refine_patch.f90 \
       coarse_grid.f90 \
       root_startup.f90 \

@@ -13,9 +13,8 @@ module multi_level_mod
   use domain_ops_mod,       only : apply_interscale_to_patch, apply_interscale_to_patch3, apply_to_penta_d, apply_interscale_d, &
        compute_onescale_to_patch, compute_owned_onescale_to_patch, kept_owner, compute_patch_and_pole
   use flux_restriction_mod, only : cpt_or_restr_flux, end_flux_restriction, MINUS_DIV, rskip_set, start_flux_restriction
-  use horiz_diffusion_mod,  only : cal_rot_rot_vorticity, cal_rot_vorticity, cal_vorticity, diffuse, fit_diffusion_scratch, &
-       free_diffusion_scratch, laplacian_prepass, layer_lap, layer_rotu, nu_trend, set_divu, set_nu_trend, &
-       swap_diffusion_layer, velo_diffusion
+  use horiz_diffusion_mod,  only : cal_vorticity, diffuse, fit_diffusion_scratch, free_diffusion_scratch, laplacian_prepass, &
+       layer_lap, nu_trend, rotational_diffusion, set_divu, set_nu_trend, swap_diffusion_layer, velo_diffusion
   use init_mod,             only : u_source
   use mask_mod,             only : restricted_node
   use ops_mod,              only : du_grad, du_source, post_step1, Qperp, rskip, RSKIP_GRAD, rskip_on, scalar_trend, step1
@@ -45,6 +44,7 @@ contains
     implicit none
     
     type(Float_Field), intent(inout), target :: q(1:N_VARIABLE,1:zlevels), dq(1:N_VARIABLE,1:zlevels)
+    integer :: k, l
 
     call update_bdry (q, NONE, 967, rows=[TREND_ROWS])
 
@@ -68,6 +68,14 @@ contains
     call fit_layer_scratch
     if (diffuse) then
        call laplacian_prepass (q, layer_flux)
+       if (Laplace_rotu /= 0) then
+          do k = 1, zlevels
+             do l = level_start, level_end
+                call cal_vorticity (q(S_VELO,k), layer_vort(k), l)
+             end do
+          end do
+          call rotational_diffusion (q(S_VELO,:), layer_vort)
+       end if
     else
        call fit_diffusion_scratch ! swap_context swaps it in
     end if
@@ -173,41 +181,26 @@ contains
     type(Float_Field), target, intent(inout) :: q(1:N_VARIABLE,1:zlevels), dq(1:N_VARIABLE,1:zlevels)
     integer :: d, k, l, p
 
-    ! rot(vorticity): no level reads another's, so one exchange serves all levels
-    if (Laplace_rotu == 2) then
-       do k = 1, zlevels
-          call swap_diffusion_layer (k)
-          do l = level_end, level_start, -1
-             call cal_vorticities (q, k, l)
-             call cal_rot_vorticity (l)
-          end do
-          call swap_diffusion_layer (k)
+    do k = 1, zlevels
+       do l = level_end, level_start, -1
+          call cal_vorticities (q, k, l)
        end do
-       layer_rotu%bdry_uptodate = .false.
-       call update_bdry (layer_rotu, NONE, 988, rows=Halo_Rows (1, 1))
-    end if
+    end do
+    call rotational_diffusion (q(S_VELO,:), layer_vort)
 
     do k = 1, zlevels
        call swap_diffusion_layer (k)
-       do l = level_end, level_start, -1
-          if (Laplace_rotu == 2) then
-             call cal_rot_rot_vorticity (l)
-          else
-             call cal_vorticities (q, k, l)
-          end if
-       end do
        do d = 1, size(grid)
           dvelo   => dq(S_VELO,k)%data(d)%elts
           h_mflux => layer_flux(S_MASS,k)%data(d)%elts
           qe      => layer_qe(k)%data(d)%elts
-          vort    => grid(d)%vort%elts
           call set_divu (d)
           call rskip_set (d, level_start) ! the flags are zero at level_end
           do p = MIN_LEVEL_PATCH+1, grid(d)%patch%length
              call compute_owned_onescale_to_patch (du_diffusion, grid(d), p-1, k, 0, 0)
           end do
           rskip_on = .false.
-          nullify (divu, dvelo, h_mflux, qe, vort)
+          nullify (divu, dvelo, h_mflux, qe)
        end do
        call swap_diffusion_layer (k)
     end do
@@ -243,13 +236,13 @@ contains
 
 
   subroutine cal_vorticities (q, k, l)
-    ! Vorticity (grid%vort) and potential vorticity (layer_qe) of layer k at level l, as the dynamics computes them
+    ! Vorticity (layer_vort) and potential vorticity (layer_qe) of layer k at level l, as the dynamics computes them
     type(Float_Field), target, intent(inout) :: q(1:N_VARIABLE,1:zlevels)
     integer,                   intent(in)    :: k, l
     integer :: d, j
 
     if (Laplace_sclr == 0) then ! no diffusive mass flux
-       if (Laplace_rotu /= 0) call cal_vorticity (q(S_VELO,k), l)
+       if (Laplace_rotu /= 0) call cal_vorticity (q(S_VELO,k), layer_vort(k), l)
        return
     end if
 
@@ -258,7 +251,7 @@ contains
        mean_m => sol_mean(S_MASS,k)%data(d)%elts
        velo   => q(S_VELO,k)%data(d)%elts
        qe     => layer_qe(k)%data(d)%elts
-       vort   => grid(d)%vort%elts
+       vort   => layer_vort(k)%data(d)%elts
        call rskip_set (d, l)
        do j = 1, grid(d)%lev(l)%length
           call step1 (q=q, dom=grid(d), p=grid(d)%lev(l)%elts(j), zlev=k, itype=9)
@@ -273,7 +266,7 @@ contains
   subroutine layered_trend (q, dq)
     ! Trends on all scales, from fine to coarse, with every layer processed at each level. Each
     ! layer keeps its own scratch (swapped in around each use), so its arithmetic and its order
-    ! do not depend on the other layers. Each level exchanges the fluxes and rot(vorticity) of
+    ! do not depend on the other layers. Each level exchanges the fluxes of
     ! all layers in one round, and the scalar trends of all layers in another.
     type(Float_Field), target, intent(inout) :: q(1:N_VARIABLE,1:zlevels), dq(1:N_VARIABLE,1:zlevels)
     integer :: k, l
@@ -283,13 +276,11 @@ contains
        do k = 1, zlevels
           call swap_context (k)
           call basic_compute (q, dq, k, l)
-          if (diffuse .and. Laplace_rotu == 2) call cal_rot_vorticity (l)
           call swap_context (k)
        end do
        call publish_all_layers (l)
        do k = 1, zlevels
           call swap_context (k)
-          if (diffuse .and. Laplace_rotu == 2) call cal_rot_rot_vorticity (l)
           call cal_scalar_trend (q, dq, k, l)
           call swap_context (k)
        end do
@@ -372,44 +363,13 @@ contains
 
 
   subroutine publish_all_layers (l)
-    ! Scalar fluxes and, for the second-order vector Laplacian, rot(vorticity) of all layers in
-    ! one exchange round
+    ! Scalar fluxes of all layers in one exchange round
     integer, intent(in) :: l
-    type(Float_Field), allocatable :: pub(:,:)
-    type(Halo_Rows),   allocatable :: rows(:)
-    integer :: k, v, n, nflux
-    logical :: rotu
 
-    rotu = diffuse .and. Laplace_rotu == 2
-    nflux = scalars(2) - scalars(1) + 1
-    n = nflux; if (rotu) n = nflux + 1
-    allocate (pub(n,zlevels))
-    do k = 1, zlevels
-       do v = scalars(1), scalars(2)
-          pub(v-scalars(1)+1,k)%pos = layer_flux(v,k)%pos
-          call move_alloc (layer_flux(v,k)%data, pub(v-scalars(1)+1,k)%data)
-       end do
-       if (rotu) then
-          pub(n,k)%pos = layer_rotu(k)%pos
-          call move_alloc (layer_rotu(k)%data, pub(n,k)%data)
-       end if
-    end do
-    pub%bdry_uptodate = .false.
-
-    allocate (rows(n))
-    rows          = Halo_Rows (1, 1) ! rot(vorticity)
-    rows(1:nflux) = Halo_Rows (2, 1) ! the fluxes
-    call update_bdry (pub, l, 968, rows=rows)
-
-    do k = 1, zlevels
-       do v = scalars(1), scalars(2)
-          call move_alloc (pub(v-scalars(1)+1,k)%data, layer_flux(v,k)%data)
-       end do
-       if (rotu) call move_alloc (pub(n,k)%data, layer_rotu(k)%data)
-    end do
+    layer_flux%bdry_uptodate = .false.
+    call update_bdry (layer_flux, l, 968, rows=[Halo_Rows (2, 1)])
     call zero_degenerate_fluxes (l)
     layer_flux%bdry_uptodate = .false.
-    layer_rotu%bdry_uptodate = .false.
   end subroutine publish_all_layers
 
 

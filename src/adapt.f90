@@ -3,7 +3,7 @@ module adapt_mod
   use shared_mod,       only : ROOT_LEVEL
   
   use shared_mod,       only : ADJZONE, EDGE, level_start, level_end, N_BDRY, n_node_old, n_patch_old, NONE, &
-       scalars, S_VELO, z_null
+       scalars, S_VELO, z_null, zlevels
   
   use arch_mod,         only : rank
   use comm_mpi_mod,     only : comm_masks_mpi, FORWARD_SCALAR, FORWARD_VELO, state_rows, update_bdry
@@ -12,6 +12,7 @@ module adapt_mod
   use dyn_arrays,       only : Int_Array
   use refine_patch_mod, only : fill_up_level, kept_storage, max_level_exceeded, post_refine, refine
   use utils_mod,        only : zero_float
+  use velo_projection_mod, only : project_drop, set_projection
   use zero_poison_mod,  only : poison_zero, poison_zero1
 
 
@@ -121,11 +122,17 @@ contains
     call mask_second_neighbours (keep)
     deallocate (keep)
 
+    ! The projection of the diffusion of rot u on the kept wavelets, whose stencils are labelled TRSK
+    call set_projection
+
     ! Label CARRIER the ZERO nodes whose values the inverse wavelet transform reads to compute the others
     call mask_carriers
 
-    ! Set insignificant wavelet coefficients to zero
-    if (local_type) call compress_wavelets (wav_coeff)
+    ! Set insignificant wavelet coefficients to zero. The part of their velocity that the kept wavelets represent goes to these
+    if (local_type) then
+       call project_drop (wav_coeff(S_VELO,1:zlevels), sol(S_VELO,1:zlevels))
+       call compress_wavelets (wav_coeff)
+    end if
     
     ! Evaluate sol_mean, topography and penalization (as defined in test case) on new grid
     call update 
