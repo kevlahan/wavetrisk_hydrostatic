@@ -53,8 +53,8 @@ module flux_restriction_mod
 
   ! Restriction-covered coarse nodes (ops_mod, RESTRICTION-COVERED COARSE WORK): per Domain, one integer of bits per node,
   ! built by build_rskip at each trend evaluation. Bits B_A + e: owned edge e is an R_F edge; B_V + e: owned edge e is a
-  ! restricted parent edge of the velocity trend; B_NR: scalar-restriction node; B_S: u_source computed; B_QN: qe read
-  ! by a u_source; then the RSKIP_* bits of ops_mod
+  ! restricted parent edge of the velocity trend; B_NR: scalar-restriction node; B_S: du_trend computed; B_QN: qe read
+  ! by a du_trend; then the RSKIP_* bits of ops_mod
   type :: rskip_flags
      integer, allocatable :: f(:)
   end type rskip_flags
@@ -391,8 +391,8 @@ contains
     !   B_A  the R_F edges: build_restriction_plan (the restricted parent edges of a child patch)
     !   B_NR the nodes restrict_bernoulli_exner sets: scalar_cpt_restr through apply_interscale_to_patch3 (0, 1)
     !   B_V  the parent edges restrict_velocity_trend sets: du_restr through apply_interscale_d (0, 0)
-    !   B_S  the nodes where velocity_trend_source calls u_source: once_velocity_sweep and u_source_cpt_restr
-    !   B_QN the nodes whose qe a u_source reads: Qperp at node (i,j) reads the qe of the edges owned by (i+-1, j+-1)
+    !   B_S  the nodes where du_trend may compute the velocity trend: those that own a kept edge and an edge that is not in B_V
+    !   B_QN the nodes whose qe du_trend reads: Qperp at node (i,j) reads the qe of the edges owned by (i+-1, j+-1)
     integer :: c, d, e, i, j, jp, l, n, id, p_chd, p_par
     integer :: offs_par(N_BDRY+1), dims_par(2,N_BDRY+1)
 
@@ -457,7 +457,7 @@ contains
 
 
   subroutine mark_vs (dom, i_par, j_par, i_chd, j_chd, zlev, offs_par, dims_par, offs_chd, dims_chd)
-    ! B_S: the gate of u_source in u_source_cpt_restr; B_V: the gate of du_restr
+    ! B_S: a parent edge of the node is not restricted; B_V: the gate of du_restr
     type(Domain), intent(inout) :: dom
     integer,      intent(in)    :: i_par, j_par, i_chd, j_chd, zlev
     integer,      intent(in)    :: offs_par(N_BDRY+1), offs_chd(N_BDRY+1)
@@ -475,7 +475,7 @@ contains
 
 
   subroutine mark_s (dom, i, j, zlev, offs, dims)
-    ! B_S: u_source on a whole patch with a missing child (once_velocity_sweep)
+    ! B_S: every node of a patch with a missing child
     type(Domain), intent(inout) :: dom
     integer,      intent(in)    :: i, j, zlev
     integer,      intent(in)    :: offs(N_BDRY+1)

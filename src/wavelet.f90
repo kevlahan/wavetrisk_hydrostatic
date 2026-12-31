@@ -388,7 +388,7 @@ contains
   ! !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
   ! A split step (Simple physics, vertical diffusion and TKE, the vertical remap, a pointwise Euler forcing) changes each
   ! level's columns on their own. Its increment delta = q* - q^n is kept at the nodes split_col flags (mask >= ADJZONE, and the
-  ! TRSK-only nodes read before the inverse transform rebuilds them) and the three edges each owns (RT, DG, UP, as du_source),
+  ! TRSK-only nodes read before the inverse transform rebuilds them) and the three edges each owns (RT, DG, UP, as du_trend),
   ! and set to zero elsewhere, where the inverse transform interpolates. It is then restricted from level_end down to
   ! level_start-1 with the operators the inverse transform inverts:
   ! R_p for node fields (subsample and lift, Restrict_scalar: where the even child was computed) and R_u for velocity (mean of

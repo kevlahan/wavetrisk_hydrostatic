@@ -22,7 +22,7 @@ module ops_mod
   implicit none
 
   private
-  public :: post_step1, step1, flux_div, scalar_trend, du_grad, du_source, Qperp
+  public :: post_step1, step1, flux_div, scalar_trend, du_physics, du_trend, Qperp, Qperp_at, Qperp_sum
   public :: MAX_FLUX_BLOCK, set_flux_block
 
   ! BLOCKS OF FIELDS (as in wavelet_mod). The neighbours, lengths and area of a node are the same for every layer and variable, so
@@ -38,15 +38,22 @@ module ops_mod
   type(Flux_Field)   :: flux_blk(MAX_FLUX_BLOCK)
   integer            :: n_flux_blk = 0
 
-  ! The same for the kernels of the velocity trend (du_grad, and in multi_level_mod du_restr and scalar_cpt_restr): one Domain's
-  ! part of the layers velo_blk(1:n_velo_blk), set by the caller
+  ! The same for the kernels of the velocity trend (du_trend, and in multi_level_mod du_restr, scalar_cpt_restr and
+  ! du_mass_diffusion): one Domain's part of the layers velo_blk(1:n_velo_blk), set by the caller
   type :: Velo_Layer
      real(dp), pointer, contiguous :: dvelo(:) => null (), mass(:) => null (), mean_m(:) => null (), temp(:) => null (), &
-          mean_t(:) => null (), bernoulli(:) => null (), exner(:) => null ()
+          mean_t(:) => null (), bernoulli(:) => null (), exner(:) => null (), h_mflux(:) => null (), qe(:) => null ()
+     integer :: k = 0 ! the layer
   end type Velo_Layer
   integer, parameter, public :: MAX_VELO_BLOCK = 16
   type(Velo_Layer),   public :: velo_blk(MAX_VELO_BLOCK)
   integer,            public :: n_velo_blk = 0
+
+  ! The edges that Qperp sums at the edges RT, DG, UP of a node, and their weights (Qperp_at)
+  type, public :: Qperp_Stencil
+     integer  :: edge(10,EDGE), own(EDGE) ! edge indices (from 1)
+     real(dp) :: wgt(10,EDGE)
+  end type Qperp_Stencil
 
   interface set_flux_block
      procedure :: set_flux_block_0, set_flux_block_2
@@ -58,12 +65,12 @@ module ops_mod
   ! half-edges are kept (restrict_velocity_trend). flux_restriction_mod (build_rskip) marks, once per trend evaluation, the coarse
   ! nodes whose results are all overwritten or unread, and these kernels skip them while rskip_on is set:
   !   RSKIP_STEP1 step1 itype 0: the three owned edges are R_F edges, the node is a scalar-restriction node, and no coarse
-  !               velocity source (u_source) within one node reads its qe. Only the vorticity is computed there: the rot
+  !               velocity trend (du_trend) within one node reads its qe. Only the vorticity is computed there: the rot
   !               Laplacian chain reads it and exchanges its results between Domains
   !   RSKIP_FLUX  step1 itype 1 and 5 (fluxes of the Laplacian pre-pass): the three owned edges are R_F edges
-  !   RSKIP_GRAD  du_grad: the three owned edges are restricted parent edges of the velocity trend
+  !   RSKIP_GRAD  du_physics, du_trend: the three owned edges are restricted parent edges of the velocity trend
   ! KEPT EDGES. Nothing reads the velocity trend, or its Runge-Kutta update, at an edge of mask < ADJZONE (the inverse wavelet
-  ! transform rebuilds the velocity there), so du_source and du_grad run only at the nodes that own a kept edge
+  ! transform rebuilds the velocity there), so du_physics and du_trend run only at the nodes that own a kept edge
   ! (domain_ops_mod kept_owner), and the update stops at the kept edges (computed_runs_mod).
   !
   ! A node on a south or west Domain boundary whose comp_SW writes edges across that boundary is never skipped. In the
@@ -1058,9 +1065,9 @@ contains
   end subroutine set_flux_block_2
 
 
-  subroutine du_source (dom, i, j, zlev, offs, dims)
-    ! Edge integrated source (non gradient) terms in velocity trend
-    ! [Aechtner thesis page 56, Kevlahan, Dubos and Aechtner (2015)]
+  subroutine du_physics (dom, i, j, zlev, offs, dims)
+    ! The test case's source of the velocity trend (physics_velo_source) of one layer, edge integrated: dvelo, which du_trend
+    ! completes
     
     implicit none
     
@@ -1070,35 +1077,35 @@ contains
     integer,      intent(in)    :: dims(2,N_BDRY+1)
 
     integer  :: id
-    real(dp) :: Qperp_e(EDGE), physics(EDGE)
+    real(dp) :: physics(EDGE)
     
-    id   =  idx (i, j, offs, dims)
+    id = idx (i, j, offs, dims)
     if (.not. kept_owner (dom, id)) return ! KEPT EDGES
-    
-    ! Calculate Q_perp
-    Qperp_e = Qperp (dom, i, j, z_null, offs, dims)
+    if (rskip_on) then
+       if (btest (rskip(id+1), RSKIP_GRAD)) return
+    end if
 
-    ! Calculate physics
     physics = physics_velo_source (dom, i, j, zlev, offs, dims)
-
-    ! Trend
-    dvelo(EDGE*id+RT+1:EDGE*id+UP+1) = - Qperp_e + physics * dom%len%elts(EDGE*id+RT+1:EDGE*id+UP+1)
-  end subroutine du_source
+    dvelo(EDGE*id+RT+1:EDGE*id+UP+1) = physics * dom%len%elts(EDGE*id+RT+1:EDGE*id+UP+1)
+  end subroutine du_physics
 
 
-  subroutine du_grad (dom, i, j, zlev, offs, dims)
-    ! Add gradients of Bernoulli and Exner to dvelo [DYNAMICO (23)-(25)] (BLOCKS OF FIELDS)
+  subroutine du_trend (dom, i, j, physics, offs, dims)
+    ! Velocity trend: - Qperp + physics (du_physics, already in dvelo; zero if the argument physics = 0), edge integrated [Aechtner
+    ! thesis page 56, Kevlahan, Dubos and Aechtner (2015)], and the gradients of Bernoulli and Exner [DYNAMICO (23)-(25)]
+    ! (BLOCKS OF FIELDS)
     
     implicit none
     
     type(Domain), intent(inout) :: dom
-    integer,      intent(in)    :: i, j, zlev
+    integer,      intent(in)    :: i, j, physics
     integer,      intent(in)    :: offs(N_BDRY+1)
     integer,      intent(in)    :: dims(2,N_BDRY+1)
 
-    integer  :: e, id, id_i, idE_i, idN_i, idNE_i, m
-    real(dp) :: gradB(EDGE), gradE(EDGE), le(EDGE), theta_e(EDGE)
-    real(dp) :: theta(0:EDGE) ! at nodes id, idE, idNE, idN
+    integer             :: e, id, id_i, idE_i, idN_i, idNE_i, m
+    real(dp)            :: gradB(EDGE), gradE(EDGE), le(EDGE), phys(EDGE), Q(EDGE), theta_e(EDGE)
+    real(dp)            :: theta(0:EDGE) ! at nodes id, idE, idNE, idN
+    type(Qperp_Stencil) :: st
 
     id = idx (i, j, offs, dims)
     if (.not. kept_owner (dom, id)) return ! KEPT EDGES
@@ -1120,9 +1127,14 @@ contains
     idNE_i = idx (i+1, j+1, offs, dims) + 1
     idN_i  = idx (i,   j+1, offs, dims) + 1
     le     = dom%len%elts(EDGE*id+RT+1:EDGE*id+UP+1)
+    st     = Qperp_at (dom, i, j, offs, dims)
+    phys   = 0.0_dp
 
     do m = 1, n_velo_blk
        associate (b => velo_blk(m))
+         Q = Qperp_sum (st, b%h_mflux, b%qe)
+         if (physics /= 0) phys = b%dvelo(EDGE*id+RT+1:EDGE*id+UP+1)
+
          ! See DYNAMICO between (23)-(25), geopotential still known from step1_up
          ! the theta multiplying the Exner gradient is the edge-averaged non-mass-weighted potential temperature
          theta(0) = (b%mean_t(id_i)   + b%temp(id_i))   / (b%mean_m(id_i)   + b%mass(id_i))
@@ -1146,15 +1158,15 @@ contains
 
          ! Trend
          do e = 1, EDGE
-            b%dvelo(EDGE*id+e) = b%dvelo(EDGE*id+e) / le(e) - gradB(e) - theta_e(e) * gradE(e)
+            b%dvelo(EDGE*id+e) = (- Q(e) + phys(e)) / le(e) - gradB(e) - theta_e(e) * gradE(e)
          end do
        end associate
     end do
-  end subroutine du_grad
+  end subroutine du_trend
 
 
   function Qperp (dom, i, j, zlev, offs, dims) result(val)
-    ! Compute energy-conserving edge integrated Qperp [Aechtner thesis page 44]
+    ! Compute energy-conserving edge integrated Qperp [Aechtner thesis page 44] of the mass flux h_mflux and qe
     
     implicit none
     
@@ -1164,58 +1176,66 @@ contains
     integer,      intent(in)    :: dims(2,N_BDRY+1)
     real(dp)                    :: val(EDGE)
     
-    integer  :: id, idNW, idN, idNE, idW, idE, idSW, idS, idSE
-    real(dp), dimension(RT+1:UP+1,5) :: wgt1, wgt2 ! weights of the hexagon id and of the hexagon across each edge
-
-    id   = idx (i, j, offs, dims)
-
-    idNW = idx (i-1, j+1, offs, dims)
-    idN  = idx (i,   j+1, offs, dims)
-    idNE = idx (i+1, j+1, offs, dims)
-    idW  = idx (i-1, j,   offs, dims)
-    idE  = idx (i+1, j,   offs, dims)
-    idSW = idx (i-1, j-1, offs, dims)
-    idS  = idx (i,   j-1, offs, dims)
-    idSE = idx (i+1, j-1, offs, dims)
-
-    call get_weights (dom, id, idE, idNE, idN, wgt1, wgt2)
-
-    val(RT+1) = &
-         h_mflux(EDGE*id+DG+1)   * interp (qe(EDGE*id+DG+1),   qe(EDGE*id+RT+1))*wgt1(RT+1,1) + &
-         h_mflux(EDGE*id+UP+1)   * interp (qe(EDGE*id+UP+1),   qe(EDGE*id+RT+1))*wgt1(RT+1,2) + &
-         h_mflux(EDGE*idW+RT+1)  * interp (qe(EDGE*idW+RT+1),  qe(EDGE*id+RT+1))*wgt1(RT+1,3) + &
-         h_mflux(EDGE*idSW+DG+1) * interp (qe(EDGE*idSW+DG+1), qe(EDGE*id+RT+1))*wgt1(RT+1,4) + &
-         h_mflux(EDGE*idS+UP+1)  * interp (qe(EDGE*idS+UP+1),  qe(EDGE*id+RT+1))*wgt1(RT+1,5) + &
-         h_mflux(EDGE*idS+DG+1)  * interp (qe(EDGE*idS+DG+1),  qe(EDGE*id+RT+1))*wgt2(RT+1,1) + &
-         h_mflux(EDGE*idSE+UP+1) * interp (qe(EDGE*idSE+UP+1), qe(EDGE*id+RT+1))*wgt2(RT+1,2) + &
-         h_mflux(EDGE*idE+RT+1)  * interp (qe(EDGE*idE+RT+1),  qe(EDGE*id+RT+1))*wgt2(RT+1,3) + &
-         h_mflux(EDGE*idE+DG+1)  * interp (qe(EDGE*idE+DG+1),  qe(EDGE*id+RT+1))*wgt2(RT+1,4) + &
-         h_mflux(EDGE*idE+UP+1)  * interp (qe(EDGE*idE+UP+1),  qe(EDGE*id+RT+1))*wgt2(RT+1,5)
-
-    val(DG+1) = &
-         h_mflux(EDGE*id+UP+1)   * interp (qe(EDGE*id+UP+1),   qe(EDGE*id+DG+1))*wgt1(DG+1,1) + &
-         h_mflux(EDGE*idW+RT+1)  * interp (qe(EDGE*idW+RT+1),  qe(EDGE*id+DG+1))*wgt1(DG+1,2) + &
-         h_mflux(EDGE*idSW+DG+1) * interp (qe(EDGE*idSW+DG+1), qe(EDGE*id+DG+1))*wgt1(DG+1,3) + &
-         h_mflux(EDGE*idS+UP+1)  * interp (qe(EDGE*idS+UP+1),  qe(EDGE*id+DG+1))*wgt1(DG+1,4) + &
-         h_mflux(EDGE*id+RT+1)   * interp (qe(EDGE*id+RT+1),   qe(EDGE*id+DG+1))*wgt1(DG+1,5) + &
-         h_mflux(EDGE*idE+UP+1)  * interp (qe(EDGE*idE+UP+1),  qe(EDGE*id+DG+1))*wgt2(DG+1,1) + &
-         h_mflux(EDGE*idNE+RT+1) * interp (qe(EDGE*idNE+RT+1), qe(EDGE*id+DG+1))*wgt2(DG+1,2) + &
-         h_mflux(EDGE*idNE+DG+1) * interp (qe(EDGE*idNE+DG+1), qe(EDGE*id+DG+1))*wgt2(DG+1,3) + &
-         h_mflux(EDGE*idNE+UP+1) * interp (qe(EDGE*idNE+UP+1), qe(EDGE*id+DG+1))*wgt2(DG+1,4) + &
-         h_mflux(EDGE*idN+RT+1)  * interp (qe(EDGE*idN+RT+1),  qe(EDGE*id+DG+1))*wgt2(DG+1,5)
-
-    val(UP+1) = &
-         h_mflux(EDGE*idW+RT+1)  * interp (qe(EDGE*idW+RT+1),  qe(EDGE*id+UP+1))*wgt1(UP+1,1) + &
-         h_mflux(EDGE*idSW+DG+1) * interp (qe(EDGE*idSW+DG+1), qe(EDGE*id+UP+1))*wgt1(UP+1,2) + &
-         h_mflux(EDGE*idS+UP+1)  * interp (qe(EDGE*idS+UP+1),  qe(EDGE*id+UP+1))*wgt1(UP+1,3) + &
-         h_mflux(EDGE*id+RT+1)   * interp (qe(EDGE*id+RT+1),   qe(EDGE*id+UP+1))*wgt1(UP+1,4) + &
-         h_mflux(EDGE*id+DG+1)   * interp (qe(EDGE*id+DG+1),   qe(EDGE*id+UP+1))*wgt1(UP+1,5) + &
-         h_mflux(EDGE*idN+RT+1)  * interp (qe(EDGE*idN+RT+1),  qe(EDGE*id+UP+1))*wgt2(UP+1,1) + &
-         h_mflux(EDGE*idN+DG+1)  * interp (qe(EDGE*idN+DG+1),  qe(EDGE*id+UP+1))*wgt2(UP+1,2) + &
-         h_mflux(EDGE*idN+UP+1)  * interp (qe(EDGE*idN+UP+1),  qe(EDGE*id+UP+1))*wgt2(UP+1,3) + &
-         h_mflux(EDGE*idNW+RT+1) * interp (qe(EDGE*idNW+RT+1), qe(EDGE*id+UP+1))*wgt2(UP+1,4) + &
-         h_mflux(EDGE*idW+DG+1)  * interp (qe(EDGE*idW+DG+1),  qe(EDGE*id+UP+1))*wgt2(UP+1,5)
+    val = Qperp_sum (Qperp_at (dom, i, j, offs, dims), h_mflux, qe)
   end function Qperp
+
+
+  function Qperp_at (dom, i, j, offs, dims) result(st)
+    ! The edges and weights of Qperp at the edges of node (i,j): five edges of its own hexagon, then five of the one across the edge
+    implicit none
+    type(Domain), intent(in) :: dom
+    integer,      intent(in) :: i, j
+    integer,      intent(in) :: offs(N_BDRY+1)
+    integer,      intent(in) :: dims(2,N_BDRY+1)
+    type(Qperp_Stencil)      :: st
+
+    integer  :: c, e, idE, idN, idNE, idNW, idS, idSE, idSW, idW
+    real(dp) :: wgt1(EDGE,5), wgt2(EDGE,5) ! weights of the hexagon of the node and of the hexagon across each edge
+
+    c    = EDGE*idx (i,   j,   offs, dims) + 1
+    idNW = EDGE*idx (i-1, j+1, offs, dims) + 1
+    idN  = EDGE*idx (i,   j+1, offs, dims) + 1
+    idNE = EDGE*idx (i+1, j+1, offs, dims) + 1
+    idW  = EDGE*idx (i-1, j,   offs, dims) + 1
+    idE  = EDGE*idx (i+1, j,   offs, dims) + 1
+    idSW = EDGE*idx (i-1, j-1, offs, dims) + 1
+    idS  = EDGE*idx (i,   j-1, offs, dims) + 1
+    idSE = EDGE*idx (i+1, j-1, offs, dims) + 1
+
+    st%own = c + [RT, DG, UP]
+    st%edge(:,RT+1) = [c  +DG, c  +UP, idW+RT, idSW+DG, idS+UP, idS+DG, idSE+UP, idE +RT, idE +DG, idE+UP]
+    st%edge(:,DG+1) = [c  +UP, idW+RT, idSW+DG, idS+UP, c  +RT, idE+UP, idNE+RT, idNE+DG, idNE+UP, idN+RT]
+    st%edge(:,UP+1) = [idW+RT, idSW+DG, idS+UP, c  +RT, c  +DG, idN+RT, idN +DG, idN +UP, idNW+RT, idW+DG]
+
+    call get_weights (dom, (c-1)/EDGE, (idE-1)/EDGE, (idNE-1)/EDGE, (idN-1)/EDGE, wgt1, wgt2)
+    do e = 1, EDGE
+       st%wgt(1:5, e) = wgt1(e,:)
+       st%wgt(6:10,e) = wgt2(e,:)
+    end do
+  end function Qperp_at
+
+
+  pure function Qperp_sum (st, h_mflux, qe) result(val)
+    ! Qperp of one layer at the edges of the stencil's node, from its mass flux and qe
+    implicit none
+    type(Qperp_Stencil), intent(in) :: st
+    real(dp),            intent(in) :: h_mflux(:), qe(:)
+    real(dp)                        :: val(EDGE)
+
+    integer :: e, n
+
+    do e = 1, EDGE
+       val(e) = term (1)
+       do n = 2, 10
+          val(e) = val(e) + term (n)
+       end do
+    end do
+  contains
+    pure real(dp) function term (n)
+      integer, intent(in) :: n
+      term = h_mflux(st%edge(n,e)) * (0.5_dp * (qe(st%edge(n,e)) + qe(st%own(e)))) * st%wgt(n,e)
+    end function term
+  end function Qperp_sum
 
 
   subroutine get_weights (dom, id, idE, idNE, idN, wgt1, wgt2)

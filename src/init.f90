@@ -28,7 +28,7 @@ module init_mod
   private
   public :: Areas, assign_coord, ccentre, ccentre_penta, check_grid, coriolis, cpt_areas, cpt_triarea, init_geometry, init_grid
   public :: lengths, merged_triangle, midpt
-  public :: physics_scalar_flux, physics_velo_source, precompute_geometry, set_level, surf_geopot, u_source
+  public :: physics_scalar_flux, physics_velo_source, precompute_geometry, set_level, surf_geopot
   public :: fun1, fun2, fun5, coord_fun, int2_fun, noarg_sub, physics_fun, solver, zcoords_fun
   public :: apply_initial_conditions, bottom_buoy_flux, bottom_friction, dump, elliptic_solver, initialize_a_b_vert
   public :: initialize_dt_viscosity, initialize_thresholds, load, tau_mag, top_buoy_flux, trend_physics, update
@@ -136,7 +136,6 @@ module init_mod
    end interface
 
   ! General procedure pointers
-  procedure (sub4),        pointer :: u_source                 => null ()
 
   ! Pointers to variables and procedures that may be defined in test cases
   real(dp),                pointer :: bottom_friction

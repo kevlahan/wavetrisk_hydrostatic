@@ -608,7 +608,7 @@ contains
     d = dom%id + 1
     id = idx (i, j, offs, dims)
 
-    ! A split step: computed at the edges of the nodes split_col flags (the edges a node owns, as du_source)
+    ! A split step: computed at the edges of the nodes split_col flags (the edges a node owns, as du_trend)
     if (.not. split_col (dom, i, j, offs, dims)) return
 
     ! Far end nodes of the edges RT, DG, UP that node id owns
