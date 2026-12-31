@@ -35,6 +35,12 @@ There are two basic sub-models:
 * Dubos, T & Kevlahan, NK-R 2013 A conservative adaptive wavelet method for the shallow-water equations on staggered grids.  *Q J R Meteorol Soc* **139**, 1997-2020 [doi:10.1002/qj.2097](http:doi.org/10.1002/qj.2097).
 
 ### Version history
+##### After WAVETRISK 3.0.1
+Results of `drake` and `climate` differ from those of 3.0.1.
+
+- Horizontal diffusion is a split step by default (`diffusion_scheme = "split_step"`): one evaluation per time step instead of one per Runge-Kutta stage. `C_visc` is now relative to the stability limit of the split step, and `climate` has about half the previous rotational viscosity ([Section 7.12](#markdown-header-712-horizontal-diffusion)).
+- Speed: at 160 tasks and the same viscosities a step takes 14 % less time in `climate` (J5-J7, 30 layers, Simple Physics) and 6.5 % less in `drake` (J6-J8, 60 layers). `climate` now runs about 5.5 times as many simulated days per hour as 2.5 at the same number of active points (4.4 times for 3.0, times the gains of 3.0.1 and of the split step). The lower rotational viscosity adds about 11 % active points at `tol` 0.1.
+
 ##### WAVETRISK 3.0.1
 Less time per step than 3.0, with identical results: 3.5-6.7 % less at 160 tasks and 4.3-5.6 % less at 640 tasks on Trillium ([Section 1.3](#markdown-header-13-coarsest-grid)). The trend kernels no longer build small temporary arrays, the potential vorticity is computed once per triangle, and the inverse wavelet transform works by blocks of layers and variables.
 
