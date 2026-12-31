@@ -35,7 +35,7 @@ module test_case_mod
   ! times the column's largest. Only layers with (almost) no stratification reach it
   real(dp), parameter                   :: theta_floor = 1e-3_dp
 
-  real(dp)                              :: C_Drake = 0.3_dp
+  real(dp)                              :: C_Drake = 0.38_dp
   character(255)                        :: coords         = "uniform" ! not used if sigma_z = .true.
   character(10)                         :: stratification = "tanh"
   
@@ -687,10 +687,10 @@ contains
     dt = dt_init
 
     ! Diffusion number of one step per type (nu_scale; manual 7.12): accuracy against a run one level finer at
-    ! acceptable cost, with a margin below the measured stability ceiling (J6J8, dt_rule "baroclinic"); the same values
-    ! without mode_split
-    C_visc(S_MASS:S_TEMP,:) = 0.552_dp ! scalars mu and Theta together: a uniform theta stays uniform
-    C_visc(S_DIVU,:)        = 0.5_dp
+    ! acceptable cost, with a margin below the measured stability ceiling (dt_rule "baroclinic", diffusion_scheme "split_step"); the
+    ! same values without mode_split
+    C_visc(S_MASS:S_TEMP,:) = 0.69_dp ! scalars mu and Theta together: a uniform theta stays uniform
+    C_visc(S_DIVU,:)        = 0.63_dp
     C_visc(S_ROTU,:)        = C_Drake
 
     ! First baroclinic mode speed of the initial layers (dt_rule "baroclinic")

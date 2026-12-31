@@ -598,10 +598,10 @@ contains
     dt = dt_init
 
     ! Diffusion number of one step per type (nu_scale; manual 7.12): accuracy against a run one level finer at
-    ! acceptable cost, with a margin below the measured stability ceiling (J5J7, dt_rule "gershgorin")
-    C_visc(S_MASS:S_TEMP,:) = 0.05_dp ! scalars mu and Theta together: a uniform theta stays uniform
-    C_visc(S_DIVU,:)        = 0.25_dp
-    C_visc(S_ROTU,:)        = 0.60_dp
+    ! acceptable cost, without refinement on grid-scale noise (J5J7, dt_rule "gershgorin", diffusion_scheme "split_step")
+    C_visc(S_MASS:S_TEMP,:) = 0.07_dp ! scalars mu and Theta together: a uniform theta stays uniform
+    C_visc(S_DIVU,:)        = 0.35_dp
+    C_visc(S_ROTU,:)        = 0.40_dp
   end subroutine initialize_dt_viscosity_case
 
 

@@ -392,7 +392,8 @@ module shared_mod
   real(dp)      :: c_baroclinic        = 0.0_dp                                 ! first baroclinic mode speed (dt_rule "baroclinic")
   real(dp)      :: cfl_baroclinic      = 0.9_dp                                 ! its safety factor
   ! The viscosities follow the step taken, so C_visc is the diffusion number of one step, whatever the rule; the test case
-  ! sets it per type (manual 7.12). nu_scale (horiz_diffusion_mod), with L the order of the Laplacian:
+  ! sets it per type (manual 7.12). nu_scale (horiz_diffusion_mod), with L the order of the Laplacian and r_dif the stability
+  ! limit of the scheme that applies diffusion (diffusion_scheme):
   !   scalars and div u: nu = C_visc r_dif/dt (dx^2/(8 rho))^L,  rho = 1.10 (factor for the irregular grid)
   !   rot u:             nu = C_visc r_dif/dt (dx^2/(24 rho))^L, rho = 1.65
   real(dp)   :: cfl_safety           = 0.9_dp                                   ! safety factor for maximum stable advectice time step
@@ -411,16 +412,17 @@ module shared_mod
   integer  :: Laplace_rotu            = 2                                       ! rot u 
   ! Where horizontal diffusion is applied (manual 7.12):
   !   "dynamics":   in the trend of every Runge-Kutta stage
-  !   "split_step": one forward Euler step per time step, the last of the split steps (main_mod, split_steps). C_visc keeps its
-  !                 meaning (nu_scale, r_dif of the Runge-Kutta scheme), so that the viscosity is that of "dynamics"
-  character(10) :: diffusion_scheme   = "dynamics"
+  !   "split_step": one forward Euler step per time step, the last of the split steps (main_mod, split_steps)
+  ! C_visc is relative to the scheme's own stability limit r_dif, so the same C_visc is a larger viscosity with "dynamics":
+  ! multiply it by 2/r_dif (0.72 for RK4, 0.80 for RK3) to keep the viscosity of "split_step"
+  character(10) :: diffusion_scheme   = "split_step"
   integer  :: n_diffuse               = 1                                       ! not used: include diffusion every n_diffuse steps
 
   character(255) :: remap_type        = "PPR"                                   ! vertical remapping scheme (see remap.f90)
 
   character(255) :: timeint_type      = "RK4"                                   ! time integration scheme
   real(dp)       :: r_adv             = 2 * sqrt (2.0_dp)                       ! advective stability constant
-  real(dp)       :: r_dif             = 2.77_dp                                 ! diffusive stability constant
+  real(dp)       :: r_dif             = 2.77_dp                                 ! diffusive stability constant (set_time_integrator)
   
   character(3)   :: linear_solver     = "FMG"                                   ! type of linear solver (for barotropic-barocline mode splitting)      
   real(dp)       :: fine_tol          = 1e-3_dp                                 ! linear solver: relative residual tolerance at scales > level_start

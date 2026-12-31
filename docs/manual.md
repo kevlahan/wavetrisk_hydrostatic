@@ -1399,12 +1399,14 @@ Horizontal diffusion is in the module `horiz_diffusion_mod` (`src/horiz_diffusio
 
 `diffusion_scheme` selects where it is applied:
 
-- `"dynamics"` (default): in the trend of every Runge-Kutta stage (`trend_ml`).
-- `"split_step"` (experimental): once per time step, as the last of the split steps ([Section 7.13](#markdown-header-713-split-steps)), by one forward Euler step (`time_integr_mod/horiz_diffusion_step`).
+- `"split_step"` (default): once per time step, as the last of the split steps ([Section 7.13](#markdown-header-713-split-steps)), by one forward Euler step (`time_integr_mod/horiz_diffusion_step`). The dynamics then has no diffusion.
+- `"dynamics"`: in the trend of every Runge-Kutta stage (`trend_ml`).
 
-Both have the same operators, restrictions between levels and viscosities: `trend_diffusion` equals, to round-off, the part of the trend of `trend_ml` that is due to diffusion. This includes the Coriolis term `Qperp` of the diffusive mass flux, by which the diffusion of mass also carries potential vorticity. With `"split_step"` the dynamics has no diffusion.
+Both have the same operators and restrictions between levels: at the same viscosities `trend_diffusion` equals, to round-off, the part of the trend of `trend_ml` that is due to diffusion. This includes the Coriolis term `Qperp` of the diffusive mass flux, by which the diffusion of mass also carries potential vorticity.
 
-`C_visc` has the same meaning in both schemes, so the same value gives the same viscosity. The forward Euler limit is 2 where that of the Runge-Kutta scheme is r<sub>dif</sub>, so the stability ceilings of the split step are lower than those in the table below, by about 2/r<sub>dif</sub> (0.72 for RK4, 0.80 for RK3). They have not been measured, and the values of `C_visc` have not been tuned for the split step.
+The split step computes diffusion once per time step instead of three (RK3) or four (RK4) times. At the same viscosities a step takes 14 % less time in `climate` (J5-J7, 30 layers) and 6.5 % less in `drake` (J6-J8, 60 layers), both at 160 tasks, and the results agree closely: in `drake` the kinetic energy stays within 0.04 % over 6 days from rest.
+
+`C_visc` is relative to the stability limit r<sub>dif</sub> of the scheme that applies diffusion (below), so the same `C_visc` is a larger viscosity with `"dynamics"`. To keep the viscosity of `"split_step"` when changing to `"dynamics"`, multiply `C_visc` by 2/r<sub>dif</sub> (0.72 for RK4, 0.80 for RK3).
 
 The type of diffusion is specified by the parameters `Laplace_sclr` (scalars), `Laplace_divu` (divergent part of velocity) and `Laplace_rotu` (rotational part of velocity) to `0`, `1`, or `2`:
 <pre>
@@ -1424,7 +1426,7 @@ Laplace order
 
 - L is the Laplace order.
 - dt is the step taken, so `C_visc` is the diffusion number of one step whatever the step rule (Section 7.14).
-- r<sub>dif</sub> is the real-axis stability limit of the Runge-Kutta scheme (2.77 for RK4, 2.51 for RK3).
+- r<sub>dif</sub> is the real-axis stability limit of the scheme that applies diffusion: 2 for `"split_step"` (forward Euler); for `"dynamics"` that of the Runge-Kutta scheme (2.77 for RK4, 2.51 for RK3).
 - dx = `dx_avg(max_level)` is the mean spacing of the finest level.
 - 8/dx<sup>2</sup> and 24/dx<sup>2</sup> are the regular-hexagon Gershgorin bounds of the node Laplacian (scalars;
   grad div has the same nonzero spectrum) and of the edge rot-rot operator.
@@ -1442,45 +1444,45 @@ included) is at most 0.96 (node) and 0.99 (edge) of the bound nu assumes. The tr
 `min_level` to 0.76 four levels finer) and is uniform over the sphere: it is not larger near the pentagons or the edges
 of the icosahedron.
 
-**Stability.** For L = 2 the diffusion is stable while `C_visc` ≲ (r<sub>max</sub>/r<sub>dif</sub>) / ρ<sub>true</sub><sup>2</sup>,
-where ρ<sub>true</sub> is that ratio. This gives about 1.75-2.0 for scalars and `S_DIVU`, and 2.2-2.5 for `S_ROTU`. The
-limit is set on the finest level, the same everywhere on it. Instabilities above it appear first near the pentagons in
-`climate` and at the coast in `drake`.
+**Stability.** For L = 2 the diffusion is stable while `C_visc` ≲ 1 / ρ<sub>true</sub><sup>2</sup>, where
+ρ<sub>true</sub> is that ratio. This gives about 1.75-2.0 for scalars and `S_DIVU`, and 2.2-2.5 for `S_ROTU`, with either
+scheme. The limit is set on the finest level, the same everywhere on it. With `"dynamics"`, instabilities above it appear
+first near the pentagons in `climate` and at the coast in `drake`.
 
-**Choice of `C_visc`.** The production values are the optimum between accuracy and robust stability:
-- the best accuracy against a run one level finer (the "truth", scored on `level_start`) at acceptable cost;
-- with a margin below the stability ceiling measured for each type, raising one type at a time.
+**Choice of `C_visc`.** The production values are the optimum between accuracy and robust stability, with a margin below the
+stability ceiling. The ceilings are measured by raising one type at a time. Each is relative to its own scheme's
+r<sub>dif</sub>:
 
-| test case (step) | type | `C_visc` | ceiling: largest stable / first unstable | margin |
+| test case (step) | type | `C_visc` | ceiling, `"split_step"`: largest stable / first unstable | ceiling, `"dynamics"`: largest stable / first unstable |
 |---|---|---|---|---|
-| `climate` J5-J7 (RK4, `"gershgorin"`, 133 s) | scalars (μ and Θ) | 0.05 | 1.5 / 2.0 | 30 |
-| | `S_DIVU` | 0.25 | 1.75 / 2.0 | 7 |
-| | `S_ROTU` | 0.6 | 2.2 / 2.6 | 3.7 |
-| `drake` J6-J8 (RK3 `mode_split`, `"baroclinic"`, 267 s) | scalars (μ and Θ) | 0.552 | 1.6 / none found | > 2.9 |
-| | `S_DIVU` | 0.5 | 0.92 / 1.2 | 1.8 |
-| | `S_ROTU` | 0.3 | 1.3 / 1.6 | 4.3 |
+| `climate` J5-J7 (RK4, `"gershgorin"`, 133 s) | scalars (μ and Θ) | 0.07 | not measured | 1.5 / 2.0 |
+| | `S_DIVU` | 0.35 | not measured | 1.75 / 2.0 |
+| | `S_ROTU` | 0.40 | not measured | 2.2 / 2.6 |
+| `drake` (RK3 `mode_split`, `"baroclinic"`) | scalars (μ and Θ) | 0.69 | 1.38 / not reached | 1.6 / none found |
+| | `S_DIVU` | 0.63 | 1.5 / 2.0 | 0.92 / 1.2 |
+| | `S_ROTU` | 0.38 | not measured | 1.3 / 1.6 |
 
-- The margin is the largest stable value over `C_visc`.
-- The `climate` ceilings are the same at J4-J6. From the eigenvalue growth with depth, they are about 10 % lower for
-  grids two levels deeper than J5-J7.
-- `drake`'s `S_DIVU` ceiling is below the eigenvalue estimate: the blow-up starts at the coast and takes about a day
-  at 1.2.
+- The `"split_step"` ceilings of `drake` are for J6-J7, 60 layers, 10 days from rest; those of `"dynamics"` for J6-J8.
+- `drake`'s `S_DIVU` ceiling with `"split_step"` agrees with the eigenvalue estimate. With `"dynamics"` it is well below it:
+  the blow-up starts at the coast and takes about a day at 1.2.
+- The `climate` ceilings with `"dynamics"` are the same at J4-J6. From the eigenvalue growth with depth, they are about 10 %
+  lower for grids two levels deeper than J5-J7.
 - `drake` without `mode_split` uses the same values. Its ceilings have not been measured.
 
-How each value was chosen:
-- *`S_ROTU`* controls the grid-scale noise. On these grids the finest-level velocity wavelets are mostly rotational.
-  Lowering it improves accuracy against the truth until the finest-level energy starts to pile up. The value keeps a
-  margin near 4. In `climate`, 0.3 is 5 % more accurate in velocity at 5 % more dof and 2 % more cost.
-- *`S_DIVU`*: in `climate`, larger values make every field worse against the truth, and 0.1 lets the divergent
-  grid-scale wavelets grow and degrades surface pressure. `drake`'s value stays well below its slowly growing divu
-  instability.
-- *Scalars*: in `climate` the scalar value has no measurable effect on accuracy between 0.02 and 0.08. In `drake`,
-  lower values add grid-scale noise in potential temperature.
+How each value was chosen (`climate`: Simple Physics, `tol` 0.1):
+- *`S_ROTU`* controls the grid-scale noise. On these grids the finest-level velocity wavelets are mostly rotational. The value
+  is the smallest that controls the noise without refining the grid on it, judged against a run one level finer (J5-J8, 6 and
+  12 h). Lowering it from 0.83 to 0.42 adds 11 % active points, and at least half of the finest-level edges it adds are also
+  active in the finer run. Below 0.42 less than half are, and the velocity error at the finest level rises. The noise
+  does not grow in time at any value from 0.83 to 0.28.
+- *`S_DIVU`*: in `climate`, 0.25 and 0.17 increase the divergent grid-scale noise by 27 % and 67 %, and that of surface
+  pressure by 16 % and 50 %, with more vertical remaps and no gain in the number of active points. `drake`'s value keeps a
+  margin of 2.4 below its ceiling.
+- *Scalars*: in `climate`, 0.03 adds 5 % active points without improving the error against the finer run. In `drake`, lower
+  values add grid-scale noise in potential temperature.
 
-With these values:
-- `climate` J5-J7: velocity error against the J5-J8 truth 2.4 × 10<sup>-2</sup>, potential temperature
-  1.8 × 10<sup>-2</sup> (8.7 h from day 30).
-- `drake` J6-J8: velocity 1.25 × 10<sup>-2</sup> against J6-J9 (day 32).
+The values are rounded: the `climate` runs used 0.42, 0.35 and 0.07, the `drake` runs 0.69, 0.63 and 0.38, each within 4 % of the
+value above.
 
 On the adaptive grid each Laplacian, and the divergence of velocity, is computed from the finest level down (`horiz_diffusion_mod/laplacian_prepass`). Where a coarse edge has a finer level the flux is the restricted one ([Section 7.10](#markdown-header-710-calculations-on-adapted-grid)), so the coarse divergence and Laplacians of the scalars are the scalar restriction of the finer ones, as the trends are.
 

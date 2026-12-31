@@ -72,6 +72,7 @@ contains
     ! include dom, id for scale-aware viscosity
     ! (conservative Gershgorin estimate to be consisistent with pentagons and irregular grid
     ! uses 1/8 factor instead of 1/6 for regular hexagonal grid)
+    ! C_visc is relative to r_dif, the stability limit of the scheme that applies diffusion: 2 for "split_step"
     implicit none
     integer,  intent(in)           :: type, zlev
     real(dp), intent(in), optional :: dx_loc

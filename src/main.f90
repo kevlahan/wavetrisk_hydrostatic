@@ -285,7 +285,7 @@ contains
 
 
   subroutine set_time_integrator
-    ! Sets time integration scheme and associated stability factor as specified in test case
+    ! Sets time integration scheme and associated stability factors as specified in test case
     implicit none
 
     if (all (trim (diffusion_scheme) /= ["dynamics  ", "split_step"])) then
@@ -345,6 +345,9 @@ contains
           r_adv = 3.28_dp
        end select
     end if
+
+    ! Diffusion as a split step is one forward Euler step, whatever the scheme of the dynamics
+    if (trim (diffusion_scheme) == "split_step") r_dif = 2.0_dp
   end subroutine set_time_integrator
 
 
@@ -969,17 +972,14 @@ contains
     ! Example: dt_dif = r_dif / theta_max_sclr ()**Laplace_sclr / nu_scale (S_MASS,1)
 
     function dt_max_diffusive () 
-      ! Maximum diffusive time step: the limit is that of the Runge-Kutta scheme, or of the split step's forward Euler step
+      ! Maximum diffusive time step: r_dif is the limit of the scheme that applies diffusion (set_time_integrator)
       implicit none
       real(dp), dimension(3) :: dt_max_diffusive
-      real(dp)               :: limit
-
-      limit = r_dif; if (trim (diffusion_scheme) == "split_step") limit = 2.0_dp
 
       dt_max_diffusive = [ &
-           limit / theta_max_sclr ()**Laplace_sclr / nu_scale (S_MASS,1), &
-           limit / theta_max_divu ()**Laplace_divu / nu_scale (S_DIVU,1), &
-           limit / theta_max_rotu ()**Laplace_rotu / nu_scale (S_ROTU,1) ]
+           r_dif / theta_max_sclr ()**Laplace_sclr / nu_scale (S_MASS,1), &
+           r_dif / theta_max_divu ()**Laplace_divu / nu_scale (S_DIVU,1), &
+           r_dif / theta_max_rotu ()**Laplace_rotu / nu_scale (S_ROTU,1) ]
     end function dt_max_diffusive
 
 

@@ -133,7 +133,7 @@ program Drake
   
   wave_speed     = sqrt (grav_accel * abs (max_depth))                        ! inertia-gravity wave speed
   dt_init        = cfl_safety * 0.85 * dx_min / wave_speed                       ! average time step
-  visc           = C_Drake * 2.51/dt_init * (dx_min**2/24/1.65)**Laplace_rotu ! viscosity for RK3
+  visc           = C_Drake * 2.0/dt_init * (dx_min**2/24/1.65)**Laplace_rotu  ! viscosity of rot u (r_dif = 2: split step)
   delta_I        = sqrt (u_wbc/beta)                                          ! inertial layer
   delta_M        = (visc/beta)**(1.0_dp/(2*Laplace_rotu + 1))                 ! Munk layer scale
   delta_sm       = u_wbc / f0                                                 ! barotropic submesoscale
