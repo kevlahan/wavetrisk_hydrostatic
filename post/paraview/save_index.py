@@ -63,8 +63,8 @@ def checkpoint_clock(path):
         f = open(path, "rb")
     try:
         magic, version, ndomain = struct.unpack("<3q", f.read(24))
-        if magic != CP_MAGIC or version not in (1, 6):
-            raise ValueError("not a checkpoint of version 6 or 1")
+        if magic != CP_MAGIC or version not in (1, 6, 7):
+            raise ValueError("not a checkpoint of version 7, 6 or 1")
         f.read(4 * ndomain)                                             # loads of the Domains
         first = min(struct.unpack(f"<{ndomain}q", f.read(8 * ndomain)))  # offset of the first Domain's record
         f.read(first - 24 - 12 * ndomain)

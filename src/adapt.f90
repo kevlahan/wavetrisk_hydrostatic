@@ -143,9 +143,9 @@ contains
     ! Sets the thresholds of the wavelets, per variable and layer: with default_thresholds the fixed scales threshold_def that the
     ! test case gives (initialize_thresholds), otherwise tol times the current l2 norm of the variable in the layer.
     !
-    ! They are the thresholds of max_level. Those of level l are threshold_scale(l) (init_basic) times as large, the square root of the ratio of
-    ! the mean cell areas, about 2^(l-max_level): a wavelet of a coarser level covers more area, and with this factor tol controls
-    ! the l2 norm of what the drop of the smaller wavelets removes, in the same measure on every level.
+    ! They are the thresholds of max_level. Those of level l are threshold_scale(l) (init_basic) times as large, the square root
+    ! of the ratio of the mean cell areas, about 2^(l-max_level): a wavelet of a coarser level covers more area, and with this
+    ! factor tol controls the l2 norm of what the drop of the smaller wavelets removes, in the same measure on every level.
     !
     ! u_floor and theta_floor (shared_mod, set by the test case, 0 = off) hold the dynamic thresholds above a minimum
     use lnorms_mod, only : cal_lnorm

@@ -6,8 +6,8 @@ module main_mod
   use shared_mod, only : ROOT_LEVEL, init_checkpoint
   use shared_mod, only : ADJZONE, AT_NODE, AT_EDGE, BDRY_THICKNESS, CP_EVERY, DATA_GRID, DAY, EDGE, MATH_PI, N_BDRY, &
        N_GLO_DOMAIN, N_VARIABLE, NCAR_topo, NONE, &
-       S_DIVU, S_ROTU, S_MASS, S_TEMP, S_VELO, TRIAG, XU_GRID, RT, DG, UP, LORT, UPLT, Laplace_divu, Laplace_rotu, Laplace_sclr, &
-       adapt_dt, Area_avg, C_visc, diffusion_scheme, a_vert, a_vert_mass, b_vert, b_vert_mass, cfl_safety, compressible, cp_idx, &
+       S_DIVU, S_ROTU, S_MASS, S_TEMP, S_VELO, TRIAG, TRSK, XU_GRID, RT, DG, UP, LORT, UPLT, &
+       Laplace_divu, Laplace_rotu, Laplace_sclr, adapt_dt, Area_avg, C_visc, diffusion_scheme, a_vert, a_vert_mass, b_vert, b_vert_mass, cfl_safety, compressible, cp_idx, &
        dt, dt_init, dt_write, dx_avg, gamma, grav_accel, iremap, iremap_max, istep, istep_cumul, itime, iwrite, &
        linear_solver, level_start, level_end, log_min_mass, log_total_mass, match_time, &
        min_mass, min_mass_remap, min_level, max_level, mode_split, n_active, n_domain, n_node_old, n_patch_old, optimize_grid, &
@@ -37,6 +37,7 @@ module main_mod
   use mask_mod,           only : init_masks, keep_level
   use multi_level_mod,    only : trend_ml, free_layer_scratch
   use NCAR_topo_mod,      only : load_topo
+  use patch_mod,          only : PATCH_SIZE
   use refine_patch_mod,   only : add_second_level, comm_root_areas
   use remap_mod,          only : remap_vertical_coordinates
   use save_index_mod,     only : index_checkpoint
@@ -519,6 +520,7 @@ contains
     ! is the same save and restart with the records kept in memory (no file, no export): the restart rebuilds the grid
     ! the adapt needs, so the patches it no longer needs are freed, and rebalances the Domains over the ranks
     if (save_data) then
+       call print_computed_nodes
        iwrite = iwrite + 1
        if (modulo (iwrite, CP_EVERY) == 0) then
           call write_checkpoint ! its restart sets dt_new
@@ -534,6 +536,33 @@ contains
     call check_computed (sol, 'sol') ! ZERO-node poison build only (zero_poison_mod)
     if (tke_closure) call check_computed1 (tke, 'tke')
   end subroutine time_step
+
+
+  subroutine print_computed_nodes
+    ! Prints the number of computed nodes (domain_ops_mod, COMPUTED NODES), the measure of the cost of a step: over all levels, per
+    ! task, and on the busiest task with those of its halo, which it computes or exchanges as well. The parallel efficiency
+    ! that the distribution of the grid allows is their mean per task over the largest number with the halo
+    implicit none
+    integer :: d, i, id, n_all, n_halo, n_loc, n_max
+
+    n_loc  = 0
+    n_halo = 0
+    do d = 1, size (grid)
+       n_halo = n_halo + count (grid(d)%mask_n%elts(1:grid(d)%node%length) >= TRSK .and. &
+            grid(d)%level%elts(1:grid(d)%node%length) >= level_start)
+       do i = 2, grid(d)%patch%length
+          if (grid(d)%patch%elts(i)%level < level_start) cycle
+          id    = grid(d)%patch%elts(i)%elts_start
+          n_loc = n_loc + count (grid(d)%mask_n%elts(id+1:id+PATCH_SIZE**2) >= TRSK)
+       end do
+    end do
+    n_all  = sum_int (n_loc)
+    n_max  = sync_max_int (n_loc)
+    n_halo = sync_max_int (n_halo)
+    if (rank == 0) write (6,'(a,i0,3(a,i0),a,f5.3)') 'Computed nodes = ', n_all, ': per task ', n_all/n_process, &
+         ', largest ', n_max, ', largest with halo ', n_halo, ', efficiency of the distribution = ', &
+         real (n_all, dp) / n_process / n_halo
+  end subroutine print_computed_nodes
 
 
   logical function regrid_due ()

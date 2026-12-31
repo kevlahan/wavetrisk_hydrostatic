@@ -24,8 +24,9 @@ module velo_projection_mod
   !          E^T M E v = E^T M f.
   !   A leaf that no interpolated edge of the norm depends on is not coupled to the others, and there v = f. The coupled leaves
   !   lie along the edge of the refined regions. Only for these is the system solved, by conjugate gradients, layer by layer,
-  !   with the areas as preconditioner. The iterations keep the residual orthogonal to the velocity u of the kept wavelets, so that
-  !   the scalar product <u, v> = <u, f>, the energy that u loses, is exact whatever the tolerance of the solver. The interpolated edges and the means that E needs are listed once per grid
+  !   with the areas as preconditioner. The iterations keep the residual orthogonal to the velocity u of the kept wavelets, so
+  !   that the scalar product <u, v> = <u, f>, the energy that u loses, is exact whatever the tolerance of the solver.
+  !   The interpolated edges and the means that E needs are listed once per grid
   !   (type Projection, set_lists), with their stencils. If every wavelet is kept there are none, and nothing is solved.
   !
   !   SAME RESULT ON ANY NUMBER OF TASKS and after a restart. The terms of E^T are added in an order that depends on the numbering
@@ -821,7 +822,7 @@ contains
 
     integer                                 :: d, it, k
     logical                                 :: active(size (f))
-    real(dp), dimension(size (f))           :: g, g_new, goal, step, waw
+    real(dp), dimension(size (f))           :: g, g_new, goal, step, waw, waz
     real(dp), dimension(pr%n_leaf,size (f)) :: aw, p, q, r, v, z
 
     if (.not. any (pr%interpolated)) return
@@ -833,8 +834,7 @@ contains
 
     call scale_to_unit (w)
     call apply_normal (w, aw, spread (.true., 1, size (f)))
-    waw = scalar_products (w, aw)
-    step = scalar_products (w, r)
+    call scalar_products_2 (w, aw, r, waw, step)
     do k = 1, size (f)
        if (waw(k) <= 0.0_dp) cycle ! no velocity
        step(k) = step(k) / waw(k)
@@ -847,14 +847,13 @@ contains
     active = .true.
     do it = 0, MAX_ITERATIONS
        call precondition
-       g_new = scalar_products (r, z)
+       call scalar_products_2 (z, r, aw, g_new, waz)
        active = g_new > goal
        if (.not. any (active) .or. it == MAX_ITERATIONS) exit
-       step = scalar_products (aw, z)
        do k = 1, size (f)
           if (.not. active(k)) cycle
           p(:,k) = z(:,k) + g_new(k) / g(k) * p(:,k)
-          if (waw(k) > 0.0_dp) p(:,k) = p(:,k) - step(k) / waw(k) * w(:,k)
+          if (waw(k) > 0.0_dp) p(:,k) = p(:,k) - waz(k) / waw(k) * w(:,k)
        end do
        g = g_new
        call apply_normal (p, q, active)
@@ -937,6 +936,29 @@ contains
     end do
     call xsum_global_n (size (x,2), acc, s)
   end function scalar_products
+
+
+  subroutine scalar_products_2 (x, y1, y2, s1, s2)
+    ! s1 = scalar_products (x, y1) and s2 = scalar_products (x, y2) in one global sum
+    implicit none
+    real(dp), intent(in)  :: x(:,:), y1(:,:), y2(:,:)
+    real(dp), intent(out) :: s1(:), s2(:)
+    integer               :: i, k, n
+    integer(8)            :: acc(0:XSUM_LIMBS,2*size (x,2))
+    real(dp)              :: s(2*size (x,2))
+
+    n = size (x,2)
+    acc = 0
+    do k = 1, n
+       do i = 1, size (x,1)
+          call xsum_add (acc(:,k),   x(i,k) * y1(i,k))
+          call xsum_add (acc(:,n+k), x(i,k) * y2(i,k))
+       end do
+    end do
+    call xsum_global_n (2*n, acc, s)
+    s1 = s(1:n)
+    s2 = s(n+1:2*n)
+  end subroutine scalar_products_2
 
 
   elemental real(dp) function round_to_unit (x, big)

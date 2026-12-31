@@ -509,7 +509,7 @@ module shared_mod
   real(dp),  allocatable  :: Area_avg(:), dx_avg(:), pressure_save(:)
   real(dp),  allocatable  :: a_vert(:), b_vert(:), a_vert_mass(:), b_vert_mass(:)
   real(dp),  allocatable  :: C_visc(:,:), lnorm(:,:), threshold(:,:), threshold_def(:,:)
-  real(dp),  allocatable  :: threshold_scale(:) ! the thresholds of level l are threshold * threshold_scale(l) (adapt_mod set_thresholds)
+  real(dp),  allocatable  :: threshold_scale(:) ! thresholds of level l: threshold * threshold_scale(l) (adapt_mod set_thresholds)
 
   
 contains
