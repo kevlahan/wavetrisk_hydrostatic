@@ -2,27 +2,27 @@ module test_case_mod
   ! Module file for climate test case
   
   use kind_mod,   only : dp
-  use shared_mod, only : BDRY_THICKNESS, CP_EVERY, DEG, DOMAIN_LEVEL, EDGE, HOUR, N_BDRY, N_GLO_DOMAIN, N_VARIABLE, &
+  use shared_mod, only : BDRY_THICKNESS, CP_EVERY, DEG, DOMAIN_LEVEL, HOUR, N_BDRY, N_GLO_DOMAIN, &
        DAY, KM, METRE, NONE, PATCH_LEVEL, SECOND, &
        Laplace_divu, Laplace_rotu, Laplace_sclr, &
        S_DIVU, S_ROTU, S_MASS, S_TEMP, S_VELO, &
        adapt_dt, a_vert, a_vert_mass, b_vert, b_vert_mass, c_p, c_s, c_v, C_visc, diffusion_scheme, &
-       cfl_safety, compressible, default_thresholds, dt, dt_init, dt_write, dx_avg, exp__flush, gamma, grav_accel, istep, kappa, &
+       cfl_safety, compressible, default_thresholds, dt, dt_init, dt_write, dx_avg, gamma, grav_accel, istep, kappa, &
        level_end, min_level, match_time, max_level, min_mass_remap, n_active, n_patch_old, Nsoil, &
        NCAR_TOPO, omega, optimize_grid, p_0, P_top, physics_model, physics_type, &
        radius, ref_density, resume, R_d, r_adv, r_dif, remap, run_id, &
        split_mean_perturbation, sso, test_case, threshold, threshold_def, time, time_end, timeint_type, &
        tol, topo_file, topo_min_level, topo_max_level, u_floor, &
-       uniform, wave_speed, z_null, zlevels, z_null
+       uniform, wave_speed, z_null, zlevels
 
   use arch_mod,                only : abort_run, n_process, rank
   use comm_mpi_mod,            only : get_timing, update_bdry
-  use domain_mod,              only : Domain, Float_Field, grid, sol, sol_mean, sso_param, topography, id_edge, idx
+  use domain_mod,              only : Domain, grid, sol, sol_mean, sso_param, topography, id_edge, idx
   use domain_ops_mod,          only : apply, apply_bdry, apply_onescale_to_patch
   use geom_mod,                only : cart2sph
   use horiz_diffusion_mod,     only : nu_scale, scalar_diffusion_flux, velo_diffusion
   use NCAR_topo_mod,           only : assign_NCAR_topo
-  use physics_Held_Suarez_mod, only : cal_theta_eq, delta_T, delta_theta, k_a, k_f, k_s, sigma_b, sigma_t, T_mean, T_tropo
+  use physics_Held_Suarez_mod, only : cal_theta_eq, delta_T, delta_theta, k_a, k_f, k_s, sigma_b, T_mean, T_tropo
   use sso_mod,                 only : blocking_drag, cal_sso_param, wave_drag
 
   use init_mod,                only : apply_initial_conditions, initialize_a_b_vert, initialize_dt_viscosity,  &
@@ -33,25 +33,16 @@ module test_case_mod
   implicit none
 
   private
-  public :: assign_functions, dz, initialize_seed, print_log, print_test_case_parameters, read_test_case_parameters
+  public :: assign_functions, dz, print_log, print_test_case_parameters, read_test_case_parameters
   public :: T_0, topo_test, total_cpu_time, u_0
 
   ! Standard variables
-  integer  :: domains_per_task, resume_init
+  integer  :: resume_init
   real(dp) :: total_cpu_time
 
   ! Test case variables
   real(dp) :: dz, T_0, u_0
 
-  ! CAM-SE values for 120 km resolution (approximately J6)
-  integer,  parameter :: level_CAM = 6
-  real(dp), parameter :: nu_CAM    = 1e15 * METRE**4/SECOND      ! CAM hyperviscosity 
-  real(dp), parameter :: dt_CAM    = 300  * SECOND               ! CAM time step
-  real(dp), parameter :: dx_CAM    = 120  * KM                   ! CAM horizontal resolution
-
-  ! CAM non-dimensional viscosity for RK4: 0.8 (0.1 for DIVU)
-  real(dp), parameter :: C_CAM         = nu_CAM * dt_CAM / (2.77 * (dx_CAM**2/24/1.65)**2)
-  
   logical             :: print_tol     = .false.                     ! print tolerances for each layer
   logical             :: topo_test     = .false.                     ! equilibrium test for topography: no physics, constant temperature
   
@@ -385,8 +376,6 @@ contains
     dt_write = dt_write * DAY
     time_end = time_end * DAY
     resume   = resume_init
-
-    domains_per_task = int (real(N_GLO_DOMAIN,kind=dp)/n_process)
   end subroutine read_test_case_parameters
 
 
@@ -430,15 +419,16 @@ contains
        write (6,'(a,a)')      "timeint_type            = ", trim (timeint_type)
        write (6,'(/,3(a,i1))') "Laplace_sclr = ", Laplace_sclr, " Laplace_divu = ", Laplace_divu, " Laplace_rotu = ", Laplace_rotu
        write (6,'(a,a)') "diffusion_scheme = ", trim (diffusion_scheme)
+       ! tau [h] = dt/(r_dif C_visc): damping time of the shortest waves (nu_scale)
        if (Laplace_sclr /= 0) &
             write (6,'(3(a,es8.2))') "C_sclr = ",  &
-            C_visc(S_MASS,1), " nu_sclr = ", nu_scale (S_MASS,1), " tau_sclr = ", dt_init / C_visc(S_MASS,1) / HOUR
+            C_visc(S_MASS,1), " nu_sclr = ", nu_scale (S_MASS,1), " tau_sclr = ", dt_init / (r_dif * C_visc(S_MASS,1)) / HOUR
        if (Laplace_divu /= 0) &
             write (6,'(3(a,es8.2))') "C_divu = ",  &
-            C_visc(S_DIVU,1), " nu_divu = ", nu_scale (S_DIVU,1), " tau_divu = ", dt_init / C_visc(S_DIVU,1) / HOUR
+            C_visc(S_DIVU,1), " nu_divu = ", nu_scale (S_DIVU,1), " tau_divu = ", dt_init / (r_dif * C_visc(S_DIVU,1)) / HOUR
        if (Laplace_rotu /= 0) &
             write (6,'(3(a,es8.2))') "C_rotu = ",  &
-            C_visc(S_ROTU,1), " nu_rotu = ", nu_scale (S_ROTU,1), " tau_rotu = ", dt_init / C_visc(S_ROTU,1) / HOUR
+            C_visc(S_ROTU,1), " nu_rotu = ", nu_scale (S_ROTU,1), " tau_rotu = ", dt_init / (r_dif * C_visc(S_ROTU,1)) / HOUR
 
        write (6,'(/,a,es8.2)') "dt_init          [s]     = ", dt_init / SECOND
        write (6,'(a,es8.2)') "dt_write         [d]     = ", dt_write / DAY
@@ -469,11 +459,11 @@ contains
        write (6,'(a,es8.2)') "T_mean          [K]      = ", T_mean
        write (6,'(a,es8.2)') "T_tropo         [K]      = ", T_tropo
        write (6,'(a,es8.2)') "sigma_b                  = ", sigma_b
-       write (6,'(a,es8.2)') "k_a           [1/d]      = ", k_a / DAY
-       write (6,'(a,es8.2)') "k_f           [1/d]      = ", k_f / DAY
-       write (6,'(a,es8.2)') "k_s           [1/d]      = ", k_s / DAY
-       write (6,'(a,es8.2)') "delta_T       [K/m]      = ", delta_T
-       write (6,'(a,es8.2)') "delta_theta   [K/m]      = ", delta_theta
+       write (6,'(a,es8.2)') "k_a           [1/d]      = ", k_a * DAY
+       write (6,'(a,es8.2)') "k_f           [1/d]      = ", k_f * DAY
+       write (6,'(a,es8.2)') "k_s           [1/d]      = ", k_s * DAY
+       write (6,'(a,es8.2)') "delta_T         [K]      = ", delta_T
+       write (6,'(a,es8.2)') "delta_theta     [K]      = ", delta_theta
        write (6,'(a,es8.2,/)') "wave_speed    [m/s]      = ", wave_speed
        write (6,'(a,l)')      "NCAR_topo                = ", NCAR_topo
        if (NCAR_topo) then
@@ -507,14 +497,9 @@ contains
     use main_mod, only : dt_taken ! the step just taken (after a checkpoint, dt is the next step's size)
     implicit none
 
-    integer  :: date, j, k, total_dof
+    integer  :: date, k
     real(dp) :: timing
 
-    total_dof = 0
-    do j = min_level, max_level
-       total_dof = total_dof + 4 * (2 + 10 * 4**j)
-    end do
-    
     timing = get_timing (); total_cpu_time = total_cpu_time + timing
 
     ! Find date
@@ -569,7 +554,6 @@ contains
     ! Set time step and non-dimensional viscosities
     implicit none
 
-    !dt_init = dt_CAM * 2.0**(level_CAM - max_level)                   ! scaled CAM value         (300s for J6)
     !dt_init = cfl_safety * dx_avg(max_level) / (u_0 + c_s)            ! basic CFL: 0.9 dx/U      (293s cw for J6)
     dt_init = cfl_safety * r_adv * dx_avg(max_level)/4 / (u_0 + c_s)  ! precise CFL: 0.9 0.7 dx/U = 0.64 dx/U (207s cw for J6)
     dt = dt_init
@@ -613,7 +597,6 @@ contains
 
   subroutine update_case
     ! Update sol_mean and topography on new grid
-    use wavelet_mod
     implicit none
     integer :: d, p
     logical :: written
@@ -653,7 +636,7 @@ contains
        if (istep /= 0) then
           do d = 1, size(grid)
              do p = n_patch_old(d)+1, grid(d)%patch%length
-                if (sso) call apply_onescale_to_patch (cal_sso_param, grid(d), p-1, z_null, 0, 1)
+                call apply_onescale_to_patch (cal_sso_param, grid(d), p-1, z_null, 0, 1)
              end do
           end do
        else ! need to set values over entire grid on restart
@@ -664,21 +647,6 @@ contains
        call update_bdry (sso_param, NONE)
     end if
   end subroutine update_case
-
-
-  subroutine initialize_seed
-    implicit none
-
-    integer                            :: k
-    integer, dimension(1:8)            :: values
-    integer, dimension(:), allocatable :: seed
-
-    call date_and_time (values=values)
-    call random_seed(size=k)
-    allocate (seed(1:k))
-    seed = values(8)
-    call random_seed (put=seed)
-  end subroutine initialize_seed
 
 
   subroutine dump_case (fid)

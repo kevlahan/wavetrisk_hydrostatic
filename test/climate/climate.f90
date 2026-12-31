@@ -23,7 +23,7 @@ program climate
   use multi_level_mod,     only : trend_ml
   use std_atm_profile_mod, only : std_surf_pres
 
-  use test_case_mod,       only : assign_functions, dz, initialize_seed, print_log, print_test_case_parameters,  &
+  use test_case_mod,       only : assign_functions, dz, print_log, print_test_case_parameters,  &
        read_test_case_parameters, T_0, topo_test, total_cpu_time, u_0
 
   implicit none
@@ -36,7 +36,6 @@ program climate
   ! !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
   !    Numerical method parameters
   ! !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
-  !Laplace_divu = 1
   adapt_dt                 = .true.                          ! adapt time step
   if (physics_type == "Held_Suarez") adapt_dt = .false.
   if (adapt_dt) dt_rule     = "gershgorin"                     ! time step rule (shared.f90): 1.53 times the edge rule's step (J5J7)
@@ -104,7 +103,6 @@ program climate
   !    Initialization
   ! !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
   call assign_functions
-  call initialize_seed
   call initialize (run_id)
   call print_test_case_parameters
 

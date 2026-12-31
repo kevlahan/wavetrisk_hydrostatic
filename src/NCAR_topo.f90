@@ -126,6 +126,15 @@ contains
     character(9999) :: filename
     character(:), allocatable :: archive, cmd, files
 
+    ! The file must hold every level of the run: assign_NCAR_topo takes each node's height from its own level
+    if (min_level < topo_min_level .or. max_level > topo_max_level) then
+       if (rank == 0) write (0,'(/,a,2(i2,a),2a,2(i2,a),/)') "ERROR: the run has levels ", min_level, " to ", max_level, &
+            ", but topography file ", trim (topo_file), " has levels ", topo_min_level, " to ", topo_max_level, &
+            " (topo_min_level, topo_max_level) ... aborting"
+       call barrier
+       call abort_run
+    end if
+
     ! Uncompress topography data
     if (rank == 0) then
        archive = trim(topo_file) // '.tgz'
