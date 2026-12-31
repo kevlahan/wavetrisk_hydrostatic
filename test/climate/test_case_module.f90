@@ -12,7 +12,7 @@ module test_case_mod
        NCAR_TOPO, omega, optimize_grid, p_0, P_top, physics_model, physics_type, &
        radius, ref_density, resume, R_d, r_adv, r_dif, remap, run_id, &
        split_mean_perturbation, sso, test_case, threshold, threshold_def, time, time_end, timeint_type, &
-       tol, topo_file, topo_min_level, topo_max_level, &
+       tol, topo_file, topo_min_level, topo_max_level, u_floor, &
        uniform, wave_speed, z_null, zlevels, z_null
 
   use arch_mod,                only : abort_run, n_process, rank
@@ -26,7 +26,7 @@ module test_case_mod
   use sso_mod,                 only : blocking_drag, cal_sso_param, wave_drag
 
   use init_mod,                only : apply_initial_conditions, initialize_a_b_vert, initialize_dt_viscosity,  &
-       initialize_thresholds, physics_scalar_flux, physics_velo_source, set_thresholds, surf_geopot, z_coords, update, dump, load
+       initialize_thresholds, physics_scalar_flux, physics_velo_source, surf_geopot, z_coords, update, dump, load
 
   use std_atm_profile_mod
   
@@ -34,7 +34,7 @@ module test_case_mod
 
   private
   public :: assign_functions, dz, initialize_seed, print_log, print_test_case_parameters, read_test_case_parameters
-  public :: T_0, topo_test, total_cpu_time, u_0, u_floor
+  public :: T_0, topo_test, total_cpu_time, u_0
 
   ! Standard variables
   integer  :: domains_per_task, resume_init
@@ -42,10 +42,6 @@ module test_case_mod
 
   ! Test case variables
   real(dp) :: dz, T_0, u_0
-
-  ! Floor of the layer velocity norms in the dynamic thresholds (set_thresholds_case; 0 switches it off). From rest the
-  ! norms start at zero, and tol times them would refine nearly the whole grid in the first steps
-  real(dp) :: u_floor
 
   ! CAM-SE values for 120 km resolution (approximately J6)
   integer,  parameter :: level_CAM = 6
@@ -78,7 +74,6 @@ contains
     initialize_thresholds    => initialize_thresholds_case
     physics_scalar_flux      => scalar_diffusion_flux
     physics_velo_source      => velo_diffusion
-    set_thresholds           => set_thresholds_case
     surf_geopot              => surf_geopot_case
     update                   => update_case
     z_coords                 => z_coords_case
@@ -568,24 +563,6 @@ contains
        threshold_def(S_VELO,k) = tol * u_0
     end do
   end subroutine initialize_thresholds_case
-
-
-  subroutine set_thresholds_case
-    ! Set thresholds dynamically
-    use lnorms_mod
-    implicit none
-
-    threshold = threshold_def
-
-    if (.not. default_thresholds) then
-       call cal_lnorm ("2")
-       threshold = tol * lnorm
-       ! A layer's velocity threshold is tol times its rms velocity, held to at least tol times u_floor. The floor acts
-       ! only while a layer's rms velocity is below u_floor: during the spin-up from rest, and never in a developed
-       ! circulation, whose thresholds are then tol times the norm exactly
-       threshold(S_VELO,1:zlevels) = tol * max (lnorm(S_VELO,1:zlevels), u_floor)
-    end if
-  end subroutine set_thresholds_case
 
 
   subroutine initialize_dt_viscosity_case

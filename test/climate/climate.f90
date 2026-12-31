@@ -10,7 +10,7 @@ program climate
        Hdim, Ldim, Mudim, Pdim, Tdim, Tempdim, Thetadim, Udim, &
        adapt_dt, c_g, c_p, c_s, c_v, compressible, default_thresholds, gamma, grav_accel, &
        kappa, level_start, log_min_mass, max_depth, omega, p_0, physics_model, physics_type, R_d, radius, &
-       ref_density, ref_density_air, run_id, time, time_end, uniform, vtk_grid, wave_speed, zlevels, dt_rule
+       ref_density, ref_density_air, run_id, time, time_end, u_floor, uniform, vtk_grid, wave_speed, zlevels, dt_rule
 
   use adapt_mod,           only : WT_after_step 
   use arch_mod,            only : finalize, init_arch_mod, rank
@@ -24,7 +24,7 @@ program climate
   use std_atm_profile_mod, only : std_surf_pres
 
   use test_case_mod,       only : assign_functions, dz, initialize_seed, print_log, print_test_case_parameters,  &
-       read_test_case_parameters, T_0, topo_test, total_cpu_time, u_0, u_floor
+       read_test_case_parameters, T_0, topo_test, total_cpu_time, u_0
 
   implicit none
 
@@ -70,7 +70,8 @@ program climate
   ref_density              = ref_density_air                  ! reference density of air
   T_0                      = 285      * KELVIN                ! reference temperature (simple physics)
   u_0                      =  30      * METRE/SECOND          ! geostrophic velocity
-  u_floor                  =   1      * METRE/SECOND          ! floor of the layer rms velocity in the thresholds
+  u_floor                  =   1      * METRE/SECOND          ! floor of the layer rms velocity in the thresholds: from rest
+                                                              ! tol times the norm would refine nearly the whole grid
   
   ! Derived quantities
   c_v                      = c_p - R_d                        ! specific heat at constant volume c_v = c_p - R_d

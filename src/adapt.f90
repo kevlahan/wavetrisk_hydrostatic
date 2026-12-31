@@ -8,7 +8,7 @@ module adapt_mod
   use arch_mod,         only : rank
   use comm_mpi_mod,     only : comm_masks_mpi, FORWARD_SCALAR, FORWARD_VELO, state_rows, update_bdry
   use domain_ops_mod,   only : apply_interscale_d, apply_onescale_d, apply_to_penta_d
-  use init_mod,         only : noarg_sub, set_thresholds, update
+  use init_mod,         only : update
   use dyn_arrays,       only : Int_Array
   use refine_patch_mod, only : fill_up_level, kept_storage, max_level_exceeded, post_refine, refine
   use utils_mod,        only : zero_float
@@ -54,12 +54,11 @@ module adapt_mod
   
 contains
   
-  subroutine adapt (set_thresholds, type)
+  subroutine adapt (type)
     ! Determines significant wavelets, adaptive grid and all masks associated with adaptive grid
     
     implicit none
     
-    procedure (noarg_sub)         :: set_thresholds
     logical, intent(in), optional :: type ! recalculate thresholds
     
     logical :: local_type
@@ -130,6 +129,56 @@ contains
     ! Evaluate sol_mean, topography and penalization (as defined in test case) on new grid
     call update 
   end subroutine adapt
+
+
+  subroutine set_thresholds
+    ! Sets the thresholds of the wavelets, per variable and layer: with default_thresholds the fixed scales threshold_def that the
+    ! test case gives (initialize_thresholds), otherwise tol times the current l2 norm of the variable in the layer.
+    ! u_floor and theta_floor (shared_mod, set by the test case, 0 = off) hold the dynamic thresholds above a minimum
+    use lnorms_mod, only : cal_lnorm
+    use shared_mod, only : default_thresholds, lnorm, theta_floor, threshold, threshold_def, tol, u_floor, zlevels
+    implicit none
+
+    threshold = threshold_def
+
+    if (.not. default_thresholds) then
+       call cal_lnorm ("2")
+       threshold = tol * lnorm
+       ! A layer's velocity threshold is tol times its rms velocity, held to at least tol times u_floor. The floor acts
+       ! only while a layer's rms velocity is below u_floor: during the spin-up from rest, and never in a developed
+       ! circulation, whose thresholds are then tol times the norm exactly
+       threshold(S_VELO,1:zlevels) = tol * max (lnorm(S_VELO,1:zlevels), u_floor)
+       if (theta_floor > 0.0_dp) call floor_theta_thresholds
+    end if
+  end subroutine set_thresholds
+
+
+  subroutine floor_theta_thresholds
+    ! A layer without stratification has a Theta norm of round-off size: below the pycnocline the initial buoyancy is
+    ! exactly zero (layer 1), or 1e-6 of the surface's (layer 2), and Theta = rho_dz b is then round-off left by the
+    ! dynamics. Its threshold tol * norm would refine the grid on that round-off (it triggered most of the finest-level
+    ! refinement of production drake). Each layer's Theta threshold is held to at least theta_floor times the column's
+    ! largest, per unit of mass (Theta/mu is the layer's buoyancy scale):
+    !   threshold(S_TEMP,k) >= theta_floor * max_j (threshold(S_TEMP,j) / lnorm(S_MASS,j)) * lnorm(S_MASS,k)
+    ! A stratified layer is far above it, so its threshold is unchanged. The masses' norms (rho_dz) are never small, and
+    ! the velocity's threshold is zero only at a start from rest, where it refines the first step's grid on purpose
+    use shared_mod, only : lnorm, S_MASS, S_TEMP, theta_floor, threshold, threshold_def, zlevels
+    implicit none
+    integer  :: k
+    real(dp) :: b_max
+
+    b_max = 0.0_dp
+    do k = 1, zlevels
+       b_max = max (b_max, threshold(S_TEMP,k) / lnorm(S_MASS,k))
+    end do
+    if (b_max <= 0.0_dp) then ! Theta is zero in every layer (zlevels = 1: no buoyancy at all): it gives no threshold
+       threshold(S_TEMP,:) = threshold_def(S_TEMP,:)
+       return
+    end if
+    do k = 1, zlevels
+       threshold(S_TEMP,k) = max (threshold(S_TEMP,k), theta_floor * b_max * lnorm(S_MASS,k))
+    end do
+  end subroutine floor_theta_thresholds
 
 
   subroutine compress_wavelets (wav)

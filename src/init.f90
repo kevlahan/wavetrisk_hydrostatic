@@ -29,7 +29,7 @@ module init_mod
   public :: Areas, assign_coord, ccentre, ccentre_penta, check_grid, coriolis, cpt_areas, cpt_triarea, init_geometry, init_grid
   public :: lengths, merged_triangle, midpt
   public :: physics_scalar_flux, physics_velo_source, precompute_geometry, set_level, surf_geopot, u_source
-  public :: fun1, fun2, fun5, coord_fun, int2_fun, noarg_sub, physics_fun, set_thresholds, solver, zcoords_fun
+  public :: fun1, fun2, fun5, coord_fun, int2_fun, noarg_sub, physics_fun, solver, zcoords_fun
   public :: apply_initial_conditions, bottom_buoy_flux, bottom_friction, dump, elliptic_solver, initialize_a_b_vert
   public :: initialize_dt_viscosity, initialize_thresholds, load, tau_mag, top_buoy_flux, trend_physics, update
   public :: wind_flux, z_coords  
@@ -147,7 +147,6 @@ module init_mod
   procedure (noarg_sub),   pointer :: initialize_a_b_vert      => null ()
   procedure (noarg_sub),   pointer :: initialize_dt_viscosity  => null ()
   procedure (noarg_sub),   pointer :: initialize_thresholds    => null ()
-  procedure (noarg_sub),   pointer :: set_thresholds           => null ()
   procedure (int2_fun),    pointer :: surf_geopot              => null ()
   procedure (coord_fun),   pointer :: tau_mag                  => null ()
   procedure (fun3),        pointer :: top_buoy_flux            => null ()

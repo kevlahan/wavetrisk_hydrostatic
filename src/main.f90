@@ -55,7 +55,7 @@ module main_mod
 
   use init_mod, only : apply_initial_conditions, elliptic_solver, init_geometry, init_grid, &
        initialize_a_b_vert, initialize_thresholds, initialize_dt_viscosity, &
-       precompute_geometry, set_level, set_thresholds
+       precompute_geometry, set_level
 
   use time_integr_mod, only : dt_step, dt_step_split, horiz_diffusion_step, init_RK_mem, q1, q2, q3, q4, dq1, &
        Euler, Euler_split, Euler_split_step, RK2_split, RK3, RK3_split, RK33_opt, RK34_opt, RK4, RK4_split, RK45_opt
@@ -186,8 +186,8 @@ contains
           node_level_start = grid%node%length+1; edge_level_start = grid%midpt%length+1
           n_patch_old      = grid%patch%length;  n_node_old       = grid%node%length
 
-          call adapt (set_thresholds) ! extend grid
-          call count_active           ! apply initial conditions on new grid and count new active wavelets
+          call adapt        ! extend grid
+          call count_active ! apply initial conditions on new grid and count new active wavelets
 
           if (n_active(AT_NODE) == 0 .and. n_active(AT_EDGE) == 0) exit ! no further active grid points
        end do
@@ -197,7 +197,7 @@ contains
             &-------------------------------------------------'
        if (rank==0) write (6,'(a,i12,/)') 'Initial number of active wavelets = ', sum (n_active)
 
-       call adapt (set_thresholds) ; dt_new = cpt_dt ()
+       call adapt ; dt_new = cpt_dt ()
        call count_active
 
        if (trim (test_case) /= "make_NCAR_topo" .and. init_checkpoint) then
@@ -399,7 +399,7 @@ contains
     if (NCAR_topo) call load_topo ! load topography data
 
     ! Compute masks based on active wavelets in saved data
-    call adapt (set_thresholds, .false.)  
+    call adapt (.false.)  
     ! A checkpoint of a layout whose root is below MIN_LEVEL (MIN_LEVEL_PATCH > 1) holds the live MIN_LEVEL
     ! values: the inverse transform starts there. A legacy checkpoint holds only their restriction onto the
     ! root, from which MIN_LEVEL is rebuilt as before; a computational root (MIN_LEVEL_PATCH = 1) holds MIN_LEVEL
@@ -593,7 +593,7 @@ contains
     ! Adapt the grid on the current wavelets, then rebuild the finer levels on it
     implicit none
 
-    call adapt (set_thresholds)
+    call adapt
     call inverse_wavelet_transform (wav_coeff, sol)
     if (tke_closure) then ! as adapt and the inverse transform do for sol: inactive wavelets to zero, finer levels rebuilt
        call compress_wavelets_scalar (wav_tke)

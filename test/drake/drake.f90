@@ -24,6 +24,7 @@ program Drake
   adapt_dt                = .true.
   compressible            = .false.
   default_thresholds      = .false. ! needed because do not have good initial estimate of layer dependence on variable norms
+  theta_floor             = 1e-3_dp ! only layers with (almost) no stratification reach it (adapt_mod floor_theta_thresholds)
   log_min_mass            = .false.
   mode_split              = .true.
   penalize                = .true.                

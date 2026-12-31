@@ -31,7 +31,6 @@ contains
     initialize_a_b_vert      => initialize_a_b_vert_case
     initialize_dt_viscosity  => initialize_dt_viscosity_case
     initialize_thresholds    => initialize_thresholds_case
-    set_thresholds           => set_thresholds_case
     update                   => update_case
     dump                     => dump_case
     load                     => load_case
@@ -133,15 +132,6 @@ contains
     end function prof
 
   end subroutine init_topo
-
-
-  subroutine set_thresholds_case
-    use lnorms_mod
-    use wavelet_mod
-    implicit none
-
-    threshold = tol
-  end subroutine set_thresholds_case
 
 
   subroutine initialize_a_b_vert_case

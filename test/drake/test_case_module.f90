@@ -31,10 +31,6 @@ module test_case_mod
   logical                               :: piecewise_density = .true.
   logical                               :: normalized
 
-  ! Floor of the dynamic Theta thresholds (set_thresholds_case): per unit of mass, no layer's threshold is below theta_floor
-  ! times the column's largest. Only layers with (almost) no stratification reach it
-  real(dp), parameter                   :: theta_floor = 1e-3_dp
-
   real(dp)                              :: C_Drake = 0.38_dp
   character(255)                        :: coords         = "uniform" ! not used if sigma_z = .true.
   character(10)                         :: stratification = "tanh"
@@ -66,7 +62,6 @@ contains
     initialize_thresholds    => initialize_thresholds_case
     physics_scalar_flux      => scalar_diffusion_flux
     physics_velo_source      => physics_velo_source_case
-    set_thresholds           => set_thresholds_case
     surf_geopot              => surf_geopot_case
     update                   => update_case
     z_coords                 => z_coords_case
@@ -635,48 +630,6 @@ contains
        end do
     end if
   end subroutine initialize_thresholds_case
-
-
-  subroutine set_thresholds_case
-    ! Set thresholds dynamically
-    use lnorms_mod
-    implicit none
-
-    threshold = threshold_def
-
-    if (.not. default_thresholds) then
-       call cal_lnorm ("2")
-       threshold = tol * lnorm
-       call floor_theta_thresholds
-    end if
-  end subroutine set_thresholds_case
-
-
-  subroutine floor_theta_thresholds
-    ! A layer without stratification has a Theta norm of round-off size: below the pycnocline the initial buoyancy is
-    ! exactly zero (layer 1), or 1e-6 of the surface's (layer 2), and Theta = rho_dz b is then round-off left by the
-    ! dynamics. Its threshold tol * norm would refine the grid on that round-off (it triggered most of the finest-level
-    ! refinement of production drake). Each layer's Theta threshold is held to at least theta_floor times the column's
-    ! largest, per unit of mass (Theta/mu is the layer's buoyancy scale):
-    !   threshold(S_TEMP,k) >= theta_floor * max_j (threshold(S_TEMP,j) / lnorm(S_MASS,j)) * lnorm(S_MASS,k)
-    ! A stratified layer is far above it, so its threshold is unchanged. The masses' norms (rho_dz) are never small, and
-    ! the velocity's threshold is zero only at a start from rest, where it refines the first step's grid on purpose
-    implicit none
-    integer  :: k
-    real(dp) :: b_max
-
-    b_max = 0.0_dp
-    do k = 1, zlevels
-       b_max = max (b_max, threshold(S_TEMP,k) / lnorm(S_MASS,k))
-    end do
-    if (b_max <= 0.0_dp) then ! Theta is zero in every layer (zlevels = 1: no buoyancy at all): it gives no threshold
-       threshold(S_TEMP,:) = threshold_def(S_TEMP,:)
-       return
-    end if
-    do k = 1, zlevels
-       threshold(S_TEMP,k) = max (threshold(S_TEMP,k), theta_floor * b_max * lnorm(S_MASS,k))
-    end do
-  end subroutine floor_theta_thresholds
 
 
   subroutine initialize_dt_viscosity_case

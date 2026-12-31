@@ -430,6 +430,8 @@ module shared_mod
   character(3)   :: vtk_grid          = "tri"                                   ! type of grid to save when exporting data
   
   real(dp) :: tol                     = 0.0_dp                                  ! relative tolerance for adaptivity (default is non-adaptive)
+  real(dp) :: theta_floor             = 0.0_dp                                  ! floor of the Theta thresholds, set_thresholds (0 = off)
+  real(dp) :: u_floor                 = 0.0_dp                                  ! floor of the layer rms velocity, set_thresholds (0 = off)
   integer  :: zlevels                 = 30                                      ! number of vertical layers
   integer  :: zmin                    = 1                                       ! index of lowest vertical level,  1 for atmosphere, 0 for simple phys surf temp or -Nsoil for soil mod
   integer  :: zmax                    = 30                                      ! zmax=zlevels+1 for a separate free surface layer, zmax=zlevels otherwise
