@@ -915,9 +915,11 @@ contains
        call scalar_products_2 (z, r, aw, g_new, waz)
        active = g_new > goal
        if (.not. any (active) .or. it == MAX_ITERATIONS) exit
-       beta  = g_new / g
+       ! A layer that is not active, perhaps with a zero right side, keeps v and r: its step is zero, and p must be finite
+       beta  = 0.0_dp
        gamma = 0.0_dp
-       where (waw > 0.0_dp) gamma = waz / waw
+       where (active) beta = g_new / g
+       where (active .and. waw > 0.0_dp) gamma = waz / waw
        do i = 1, pr%n_leaf
           p(:,i) = z(:,i) + beta * p(:,i) - gamma * w(:,i)
        end do

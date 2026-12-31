@@ -78,7 +78,7 @@ module shared_mod
   integer, parameter :: FROZEN            = 32  ! nodes that should not be modified
   integer, parameter :: TOLRNZ            = 16  ! active nodes
   integer, parameter :: ADJSPACE          = 14  ! adjacent zone, nodes with children in the adjacent zone
-  integer, parameter :: RESTRCT           = 12  ! coarse nodes with finer children in the adjacent zone
+  integer, parameter :: RESTRCT           = 12  ! only a bound: >= RESTRCT means active or ADJSPACE (mask_mod, unset_restriction)
   integer, parameter :: ADJZONE           = 8   ! adjacent zone nodes in either position (space) or scale
   integer, parameter :: TRSK              = 2   ! nodes needed for TRISK operators and the flux restriction
   integer, parameter :: CARRIER           = 1   ! nodes whose value only the inverse wavelet transform reads (mask_carriers)

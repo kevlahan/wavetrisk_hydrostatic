@@ -533,9 +533,9 @@ contains
 
 
   subroutine unset_restriction
-    ! The masks are about to change: until the next set_restriction the marks of mask >= RESTRCT stand for restr_e and restr_n;
-    ! restr_e holds more edges than these masks (the first refine of adapt then stores part of the patches, the refine after
-    ! set_restriction the rest)
+    ! The masks are about to change: until the next set_restriction mask >= RESTRCT stands for restr_e and restr_n. No routine sets
+    ! the label RESTRCT itself, so these are fewer points: the first refine of adapt then stores part of the patches, and the
+    ! refine after set_restriction the rest
     implicit none
 
     restr_set = .false.
