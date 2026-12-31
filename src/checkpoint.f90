@@ -9,6 +9,7 @@ module checkpoint_mod
   use kind_mod,   only : dp
   use shared_mod, only : ROOT_LEVEL
   use shared_mod, only : MIN_LEVEL_PATCH ! first patch at MIN_LEVEL (1: computational root)
+  use shared_mod, only : ADJZONE, EDGE, ZERO
   use shared_mod, only : N_BDRY,  N_CHDRN, N_VARIABLE, MULT, cp_idx, iremap, istep_cumul, itime, iwrite, level_end, &
      min_level, max_level, NORTHWEST, POLE, SOUTHEAST, n_glo_domain, run_id, scalars, threshold, time, vert_diffuse, &
      zmin, zmax, zlevels, NONE, z_null
@@ -16,9 +17,10 @@ module checkpoint_mod
   use arch_mod,         only : barrier, comm, glo_id, n_process, owner, rank, cp_load, cp_nbytes
   use comm_mod,         only : domain_load
   use comm_mpi_mod,     only : Halo_Rows, update_bdry
-  use domain_mod,       only : Domain, Float_Field, grid, idx, is_penta, sol, tke, scalar, wav_coeff, wav_tke, wc_s
+  use domain_mod,       only : Domain, Float_Field, get_offs_Domain, grid, idx, is_penta, sol, tke, scalar, wav_coeff, wav_tke, wc_s
   use domain_ops_mod,   only : apply_interscale_d, apply_to_pole_d 
   use init_mod,         only : dump, load
+  use mask_mod,         only : stored
   use patch_mod,        only : PATCH_SIZE
   use refine_patch_mod, only : check_child_required, check_pole_rings, pole_ring_exists, pole_ring_required, pole_rings_on, &
        supp_refresh, post_refine, refine_patch1, refine_patch2
@@ -28,7 +30,7 @@ module checkpoint_mod
   implicit none 
 
   private
-  public :: CP_VERSION, dump_adapt_mpi, load_adapt_mpi, loaded_version, read_checkpoint_directory, mem_regrid
+  public :: CP_KEPT, CP_PHASE, CP_VERSION, dump_adapt_mpi, load_adapt_mpi, loaded_version, read_checkpoint_directory, mem_regrid
 
 
   ! Magic number identifying a WAVETRISK checkpoint file.
@@ -37,7 +39,7 @@ module checkpoint_mod
        int(z'5741564554524953', int64)
 
   ! Number of the checkpoint file layout, stored in the file header (not a WAVETRISK version). This build writes
-  ! checkpoints (layout 6) and reads them and legacy checkpoints (layout 1) only; any other number is refused.
+  ! checkpoints (layout 7) and reads them and those of layouts 6 and 1; any other number is refused.
   ! Legacy checkpoint, layout 1 (WAVETRISK 2.6 and earlier): the domain record holds the clock (step, time, ticks,
   ! output counter), no vertical remap phase (WAVETRISK_LEGACY_IREMAP gives it, see validate_clocks) and no MIN_LEVEL
   ! values: the restart rebuilds MIN_LEVEL from the root, exact only to round-off.
@@ -46,7 +48,12 @@ module checkpoint_mod
   ! MIN_LEVEL patches and its pole nodes at MIN_LEVEL), so a save and its restart change no value (a computational
   ! root, MIN_LEVEL_PATCH = 1, holds them already). A checkpoint is the state at the end of a step (time_step): nothing
   ! is pending.
-  integer(int64), parameter :: CP_VERSION = 6_int64
+  ! Checkpoint, layout 7: each patch's record adds, after its wavelets, the masks of the active and the adjacent zone. The
+  ! adapt sets them from the wavelets before it drops the others, and the drop changes the kept velocity wavelets
+  ! (velo_projection_mod), so the saved wavelets do not give them back. A restart from layouts 6 and 1 sets them from the wavelets.
+  integer(int64), parameter :: CP_VERSION = 7_int64
+  integer(int64), parameter :: CP_PHASE   = 6_int64 ! the first layout with the remap phase and the MIN_LEVEL values
+  integer(int64), parameter :: CP_KEPT    = 7_int64 ! the first layout with the masks
   integer(int64), protected :: loaded_version = CP_VERSION
 
   ! Absolute byte offset of each global domain within the checkpoint file.
@@ -878,9 +885,9 @@ contains
           error stop "read_checkpoint_directory: bad checkpoint magic"
        end if
 
-       if (header(2) /= 1_int64 .and. header(2) /= CP_VERSION) then
+       if (all (header(2) /= [1_int64, CP_PHASE, CP_VERSION])) then
           write (0,'(a,i0,a)') 'read_checkpoint_directory: checkpoint version ', header(2), &
-               ' is not supported: this build reads checkpoints (version 6) and legacy checkpoints (version 1)'
+               ' is not supported: this build reads checkpoints (versions 7 and 6) and legacy checkpoints (version 1)'
           error stop "read_checkpoint_directory: unsupported version"
        end if
 
@@ -1113,6 +1120,8 @@ contains
              end do
 
           end if
+
+          call put_masks (grid(d), p_par)
 
           ! Record which children are required.
           do c = 1, N_CHDRN
@@ -1498,7 +1507,7 @@ contains
     do d=1,size(positions)
        phase=0
        read(unit,pos=positions(d)) step,seconds,ticks,output
-       if (loaded_version == CP_VERSION) then
+       if (loaded_version >= CP_PHASE) then
           read(unit) phase
           if (phase < 1) error stop 'invalid saved remap phase'
        end if
@@ -1509,7 +1518,7 @@ contains
     call MPI_Allreduce(lo,global_lo,5,MPI_INTEGER8,MPI_MIN,comm)
     call MPI_Allreduce(hi,global_hi,5,MPI_INTEGER8,MPI_MAX,comm)
     if (any(global_lo/=global_hi)) error stop 'checkpoint domain clocks or remap phases disagree'
-    if (loaded_version == CP_VERSION) then
+    if (loaded_version >= CP_PHASE) then
        iremap=int(global_lo(5))
     else
        if (rank==0) then
@@ -1573,7 +1582,7 @@ contains
        read(fid) time
        read(fid) itime
        read(fid) iwrite
-       if (loaded_version == CP_VERSION) then
+       if (loaded_version >= CP_PHASE) then
           read(fid) iremap
        end if
        read(fid) threshold
@@ -1632,7 +1641,7 @@ contains
        end if
 
        ! The live MIN_LEVEL values (a root below MIN_LEVEL), as dump_domain wrote them
-       if (loaded_version == CP_VERSION .and. MIN_LEVEL_PATCH > 1) then
+       if (loaded_version >= CP_PHASE .and. MIN_LEVEL_PATCH > 1) then
           call apply_to_pole_d (read_scalar, grid(d), min_level, z_null, fid, .true.)
           do j = 1, grid(d)%lev(min_level)%length
              p_par = grid(d)%lev(min_level)%elts(j)
@@ -1766,6 +1775,8 @@ contains
 
              end if
 
+             if (loaded_version >= CP_KEPT) call read_masks (grid(d), p_par, fid)
+
              !
              ! Child-presence information follows this patch's
              ! coefficient data in the stage-2/3 stream.
@@ -1861,6 +1872,57 @@ contains
     end if
 
   end subroutine load_domains_stream
+
+
+  subroutine put_masks (dom, p)
+    ! The masks of the kept nodes and edges of patch p (0: not kept, whatever the label), and of its two slots that may hold a pole
+    implicit none
+    type(Domain), intent(in) :: dom
+    integer,      intent(in) :: p
+
+    integer :: i, id, n
+    integer :: offs(N_BDRY+1), dims(2,N_BDRY+1)
+
+    id = dom%patch%elts(p+1)%elts_start
+    do i = id+1, id+PATCH_SIZE**2
+       call put (kept (dom%mask_n%elts(i)))
+    end do
+    do i = EDGE*id+1, EDGE*(id+PATCH_SIZE**2)
+       call put (kept (dom%mask_e%elts(i)))
+    end do
+    call get_offs_Domain (dom, p, offs, dims)
+    do i = 0, PATCH_SIZE, PATCH_SIZE
+       n = ZERO
+       if (stored (i, PATCH_SIZE-i, dims)) n = kept (dom%mask_n%elts(idx (i, PATCH_SIZE-i, offs, dims)+1))
+       call put (n)
+    end do
+  contains
+    pure integer function kept (mask)
+      integer, intent(in) :: mask
+
+      kept = merge (mask, ZERO, mask >= ADJZONE)
+    end function kept
+  end subroutine put_masks
+
+
+  subroutine read_masks (dom, p, fid)
+    ! The masks that put_masks wrote (the halo's follow by exchange, in the adapt)
+    implicit none
+    type(Domain), intent(inout) :: dom
+    integer,      intent(in)    :: fid, p
+
+    integer :: i, id, n
+    integer :: offs(N_BDRY+1), dims(2,N_BDRY+1)
+
+    id = dom%patch%elts(p+1)%elts_start
+    read (fid) dom%mask_n%elts(id+1:id+PATCH_SIZE**2)
+    read (fid) dom%mask_e%elts(EDGE*id+1:EDGE*(id+PATCH_SIZE**2))
+    call get_offs_Domain (dom, p, offs, dims)
+    do i = 0, PATCH_SIZE, PATCH_SIZE
+       read (fid) n
+       if (stored (i, PATCH_SIZE-i, dims)) dom%mask_n%elts(idx (i, PATCH_SIZE-i, offs, dims)+1) = n
+    end do
+  end subroutine read_masks
 
 
   subroutine read_scalar (dom, p, i, j, zlev, offs, dims, fid)

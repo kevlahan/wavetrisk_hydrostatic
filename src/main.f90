@@ -12,7 +12,7 @@ module main_mod
        linear_solver, level_start, level_end, log_min_mass, log_total_mass, match_time, &
        min_mass, min_mass_remap, min_level, max_level, mode_split, n_active, n_domain, n_node_old, n_patch_old, optimize_grid, &
        P_top, penta_node, penta_node_std, physics_type, physics_model, r_adv, r_dif, radius, regrid_gap, regrid_ratio, remap, &
-       R_d, run_id, sigma_z, resume, scalars, sso, test_case, theta_grid, threshold, threshold_def, &
+       R_d, run_id, sigma_z, resume, scalars, sso, test_case, theta_grid, threshold, threshold_def, threshold_scale, &
        time, time_end, timeint_type, tke_closure, vert_diffuse, vtk_grid, wave_speed, z_null, zlevels, zmin, zmax, &
        dt_rule, c_baroclinic, cfl_baroclinic
 
@@ -29,12 +29,12 @@ module main_mod
   use geom_mod,           only : number_hex
   use init_mod,           only : z_coords
   use integrate_mod,      only : integrate_hex, integrate_tri
-  use checkpoint_mod,     only : CP_VERSION, dump_adapt_mpi, load_adapt_mpi, loaded_version, read_checkpoint_directory
+  use checkpoint_mod,     only : CP_KEPT, CP_PHASE, dump_adapt_mpi, load_adapt_mpi, loaded_version, read_checkpoint_directory
   use io_vtk_mod,         only : write_and_export
   use horiz_diffusion_mod, only : nu_scale
   use lin_solve_mod,      only : Full_Multigrid, Scheduled_Relaxation_Jacobi
   use lnorms_mod,         only : lnorm
-  use mask_mod,           only : init_masks, mask_adj_child
+  use mask_mod,           only : init_masks, keep_level
   use multi_level_mod,    only : trend_ml, free_layer_scratch
   use NCAR_topo_mod,      only : load_topo
   use refine_patch_mod,   only : add_second_level, comm_root_areas
@@ -222,7 +222,7 @@ contains
   subroutine count_active
     ! Apply initial conditions and count  number of active node and edge wavelets
     implicit none
-    integer :: d, k, v
+    integer :: d, i, k, v
 
     call apply_initial_conditions
     call forward_wavelet_transform (sol, wav_coeff) 
@@ -239,13 +239,17 @@ contains
           do d = 1, size(grid)
              do v = scalars(1), scalars(2)
                 wc_s => wav_coeff(v,k)%data(d)%elts
-                n_active(AT_NODE) = n_active(AT_NODE) &
-                     + count (abs(wc_s(node_level_start(d):grid(d)%node%length)) >= threshold(v,k))
+                do i = node_level_start(d), grid(d)%node%length
+                   if (abs (wc_s(i)) >= threshold(v,k) * threshold_scale(grid(d)%level%elts(i))) &
+                        n_active(AT_NODE) = n_active(AT_NODE) + 1
+                end do
                 nullify (wc_s)
              end do
              wc_u => wav_coeff(S_VELO,k)%data(d)%elts
-             n_active(AT_EDGE) = n_active(AT_EDGE) &
-                  + count (abs(wc_u(edge_level_start(d):grid(d)%midpt%length)) >= threshold(S_VELO,k))
+             do i = edge_level_start(d), grid(d)%midpt%length
+                if (abs (wc_u(i)) >= threshold(S_VELO,k) * threshold_scale(grid(d)%level%elts((i-1)/EDGE+1))) &
+                     n_active(AT_EDGE) = n_active(AT_EDGE) + 1
+             end do
              nullify (wc_u)
           end do
        end do
@@ -398,13 +402,13 @@ contains
     load_step = istep_cumul ! the checkpoint's step (regrid_due counts the steps since)
     if (NCAR_topo) call load_topo ! load topography data
 
-    ! Compute masks based on active wavelets in saved data
-    call adapt (.false.)  
+    ! The masks: those saved, or, from a checkpoint without them, set from the saved wavelets
+    call adapt (.false., loaded_version >= CP_KEPT)
     ! A checkpoint of a layout whose root is below MIN_LEVEL (MIN_LEVEL_PATCH > 1) holds the live MIN_LEVEL
     ! values: the inverse transform starts there. A legacy checkpoint holds only their restriction onto the
     ! root, from which MIN_LEVEL is rebuilt as before; a computational root (MIN_LEVEL_PATCH = 1) holds MIN_LEVEL
     ! itself. A checkpoint is the state at the end of a step (time_step): nothing is pending
-    if (loaded_version == CP_VERSION .and. MIN_LEVEL_PATCH > 1) then
+    if (loaded_version >= CP_PHASE .and. MIN_LEVEL_PATCH > 1) then
        call inverse_wavelet_transform (wav_coeff, sol, jmin_in=level_start)
        if (vert_diffuse) call inverse_scalar_transform (wav_tke, tke, jmin_in=level_start)
     else
@@ -684,7 +688,7 @@ contains
     ! ADJZONE), which the dynamics computed: the inverse transform is not needed for the decision
     implicit none
     min_mass  = cpt_min_mass ()
-    remap_due = remap .and. (min_mass < min_mass_remap .or. iremap == iremap_max)
+    remap_due = remap .and. (min_mass < min_mass_remap .or. iremap >= iremap_max)
   end function remap_due
 
 
@@ -704,6 +708,8 @@ contains
        Area_avg(l) = 4*MATH_PI * radius**2 / number_hex (l)
        dx_avg(l)   = sqrt (2 / sqrt(3.0_dp) * Area_avg(l))
     end do
+    allocate (threshold_scale(min_level-1:max_level))
+    threshold_scale(:) = sqrt (Area_avg(max_level) / Area_avg)
 
     istep     = 0
     time_mult = 1.0_dp
@@ -774,7 +780,7 @@ contains
 
     call apply_onescale2 (set_level, level_start, z_null, -BDRY_THICKNESS, BDRY_THICKNESS)
     if (ROOT_LEVEL < MIN_LEVEL) then
-       call apply_interscale (mask_adj_child, level_start-1, z_null, 0, 1) ! level 0 = TOLRNZ => level 1 = ADJZONE
+       call keep_level (level_start)
     else
        call root_masks_adjzone
     end if
@@ -1131,6 +1137,7 @@ contains
     if (size(grid) <= 0) return
 
     if (allocated (Area_avg)) deallocate (Area_avg)
+    if (allocated (threshold_scale)) deallocate (threshold_scale)
     if (allocated (C_visc))   deallocate (C_visc)
     if (allocated (dx_avg))   deallocate (dx_avg)
 

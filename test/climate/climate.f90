@@ -9,7 +9,7 @@ program climate
   use shared_mod, only : DAY, JOULE, KELVIN, KG, KM, METRE, N_VARIABLE, RAD, SECOND, &
        Hdim, Ldim, Mudim, Pdim, Tdim, Tempdim, Thetadim, Udim, &
        adapt_dt, c_g, c_p, c_s, c_v, compressible, default_thresholds, gamma, grav_accel, &
-       kappa, level_start, log_min_mass, max_depth, omega, p_0, physics_model, physics_type, R_d, radius, &
+       iremap_max, kappa, level_start, log_min_mass, max_depth, min_mass_remap, omega, p_0, physics_model, physics_type, R_d, radius, &
        ref_density, ref_density_air, run_id, time, time_end, u_floor, uniform, vtk_grid, wave_speed, zlevels, dt_rule
 
   use adapt_mod,           only : WT_after_step 
@@ -42,6 +42,8 @@ program climate
   compressible             = .true.                           ! compressible equations
   default_thresholds       = .false.                          ! thresholding type
   log_min_mass             = .true.                           ! compute minimum mass at each dt (for checking stability issues)
+  iremap_max               = 2                               ! remap at least every 2 steps
+  min_mass_remap           = 0.5_dp                          ! and when a layer has lost half of its mass
   topo_test                = .false.                          ! no physics model stationary flow test
   uniform                  = .false.                          ! hybrid vertical grid (based on A, B coefficients)
   

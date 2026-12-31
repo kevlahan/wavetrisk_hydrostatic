@@ -18,8 +18,8 @@ module adapt_mod
   use domain_mod,  only :  Domain, Float_Field, grid, idx, scalar, sol, velo, &
        wav_coeff, wc_s, wc_u, wav_tke
 
-  use mask_mod,    only : complete_masks, init_masks_zero, mask_active, mask_adj_finer_scale, mask_adj_same_scale, &
-       mask_restrict_same_scale, mask_second_neighbours, mask_carriers, set_restriction, unset_restriction
+  use mask_mod,    only : complete_masks, init_masks_zero, mask_active, mask_adjacent, mask_second_neighbours, mask_carriers, &
+       set_restriction, unset_restriction
 
   use wavelet_mod, only : compute_scalar_wavelets, compute_velo_wavelets, compute_velo_wavelets_penta, zero_penta_corners, &
        inverse_scalar_transform, inverse_velo_transform, inverse_wavelet_transform, restrict_velo, &
@@ -54,14 +54,15 @@ module adapt_mod
   
 contains
   
-  subroutine adapt (type)
+  subroutine adapt (type, kept_known)
     ! Determines significant wavelets, adaptive grid and all masks associated with adaptive grid
     
     implicit none
     
-    logical, intent(in), optional :: type ! recalculate thresholds
+    logical, intent(in), optional :: type       ! recalculate thresholds
+    logical, intent(in), optional :: kept_known ! the masks of the active and adjacent zones are set (a checkpoint's)
     
-    logical :: local_type
+    logical :: known, local_type
     type(Int_Array), allocatable :: keep(:)
 
     n_patch_old = grid%patch%length
@@ -74,37 +75,37 @@ contains
        local_type = .true.
     end if
 
+    known = .false.
+    if (present (kept_known)) known = kept_known
+
     if (local_type) call set_thresholds
 
     ! The restriction marks of the last grid no longer hold
     call unset_restriction
 
-    ! Initialize all masks to ZERO at scales > level_start
-    call init_masks_zero
-    
-    ! Active zone at all scales
-    call mask_active
+    if (known) then
+       call comm_masks_mpi (NONE)
+    else
+       ! Initialize all masks to ZERO at scales > level_start
+       call init_masks_zero
 
-    ! Adjacent zone at same scale
-    call mask_adj_same_scale
+       ! Active zone at all scales
+       call mask_active
+    end if
 
-    ! Mask for restriction at same scale
-    call mask_restrict_same_scale
-
-    ! Determine whether any new patches are required. A patch that refine creates is connected to its neighbours only by
-    ! post_refine, so in the same pass the box rule for its children cannot see the marks in its halo: once the masks
-    ! are exchanged over the new connections, refine again until no patch is added. Further passes add patches only
-    ! where active nodes reach the edge of the stored grid (e.g. a threshold of 0 on a partly filled level)
-    do while (refine ())
+    ! Adjacent zone, and the consistency of the node and edge masks, on every patch that they reach: they are set again until
+    ! refine adds no patch. No mark is lost then. A point with a mark in a missing patch would be a neighbour of a kept point
+    ! (the limits of mask_adjacent's rings rise outwards) whose parent is kept, and refine asks for the patches of the
+    ! children within BDRY_THICKNESS parent nodes of every kept point
+    do
+       if (.not. known) then
+          call mask_adjacent
+          call complete_masks
+       end if
+       if (.not. refine ()) exit
        call post_refine
        call comm_masks_mpi (NONE)
     end do
-
-    ! Adjacent zone at finer scale
-    call mask_adj_finer_scale
-
-    ! Ensure consistency between node and edge masks
-    call complete_masks
 
     ! The coarse values restricted from the kept wavelets, and the missing patches in the surroundings of the restricted edges
     call set_restriction
@@ -134,6 +135,11 @@ contains
   subroutine set_thresholds
     ! Sets the thresholds of the wavelets, per variable and layer: with default_thresholds the fixed scales threshold_def that the
     ! test case gives (initialize_thresholds), otherwise tol times the current l2 norm of the variable in the layer.
+    !
+    ! They are the thresholds of max_level. Those of level l are threshold_scale(l) (init_basic) times as large, the square root of the ratio of
+    ! the mean cell areas, about 2^(l-max_level): a wavelet of a coarser level covers more area, and with this factor tol controls
+    ! the l2 norm of what the drop of the smaller wavelets removes, in the same measure on every level.
+    !
     ! u_floor and theta_floor (shared_mod, set by the test case, 0 = off) hold the dynamic thresholds above a minimum
     use lnorms_mod, only : cal_lnorm
     use shared_mod, only : default_thresholds, lnorm, theta_floor, threshold, threshold_def, tol, u_floor, zlevels

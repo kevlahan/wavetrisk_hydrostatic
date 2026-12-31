@@ -4,9 +4,9 @@ module mask_mod
 
   use kind_mod,       only : dp
   use comm_mod,       only : halo_slot_fed
-  use comm_mpi_mod,   only : comm_masks_mpi, merge_halo_marks, sync_pole_masks
+  use comm_mpi_mod,   only : comm_masks_mpi, merge_halo_marks, sum_int, sync_pole_masks, update_bdry
   use dyn_arrays,     only : extend, init, Int_Array
-  use domain_mod,     only : chd_offs, Domain, get_offs_Domain, grid, wav_coeff, idx, id_edge, is_penta
+  use domain_mod,     only : chd_offs, Domain, Float_Field, get_offs_Domain, grid, wav_coeff, idx, id_edge, is_penta
   use domain_ops_mod, only : apply_bdry, apply_interscale, apply_onescale, apply_onescale__int
   use patch_mod,      only : PATCH_SIZE
   
@@ -14,13 +14,13 @@ module mask_mod
   use shared_mod, only : bfly_no2, nghb_pt, N_CHDRN, NORTHEAST, NORTHWEST, SOUTHEAST, SOUTHWEST
   use shared_mod, only : ADJSPACE, ADJZONE, BDRY_THICKNESS, EDGE, N_BDRY, TOLRNZ, RT, DG, UP, TRSK, RESTRCT, ZERO, z_null, &
        CARRIER, IJMINUS, IJPLUS, IMINUS, IMINUSJPLUS, IPLUS, IPLUSJMINUS, JMINUS, JPLUS, &
-       min_level, Laplace_rotu, Laplace_sclr, level_fill, S_VELO, FROZEN, NONE, level_start, level_end, max_level, &
-       zlevels, scalars, threshold, radius
+       min_level, Laplace_rotu, Laplace_sclr, level_fill, S_MASS, S_VELO, FROZEN, NONE, level_start, level_end, max_level, &
+       zlevels, scalars, threshold, threshold_scale, radius
 
   
   private
-  public :: init_masks_zero, mask_active, mask_adj_child, mask_adj_same_scale, mask_restrict_same_scale, mask_adj_finer_scale
-  public :: init_masks, mask_carriers, mask_second_neighbours, complete_masks, mask_trsk
+  public :: init_masks, init_masks_zero, keep_level, mask_active, mask_adjacent, complete_masks
+  public :: mask_carriers, mask_second_neighbours, mask_trsk
   public :: N_SUPP, RING_NODE, SUPP, hex_dist, stored ! also refine_patch_mod supp_setup
   public :: restricted_edge, restricted_edges, restricted_node, set_restriction, unset_restriction
 
@@ -32,6 +32,15 @@ module mask_mod
   type(Int_Array), allocatable :: lift_e(:), lift_n(:), need(:), read_n(:)
   logical,         allocatable :: interior(:)
   integer, parameter           :: STEPS(2,0:5) = reshape ([1,0, 1,1, 0,1, -1,0, -1,-1, 0,-1], [2,6]) ! to the six neighbours
+
+  ! mask_adjacent. The size of a wavelet is its magnitude over the threshold of its level, the largest over the layers (at a node
+  ! also over mass and temperature): 1 or more at an active point. A finer wavelet is kept if a wavelet of size >= RING(r) lies
+  ! within r neighbours of it, or if a parent has size >= PARENT, twice the threshold of the children (threshold_scale doubles
+  ! from one level to the next). size_n, size_e: the largest size within the rings done so far; ring_n, ring_e: with the next
+  real(dp), parameter :: RING(4) = [0.6_dp, 0.7_dp, 0.8_dp, 0.9_dp], PARENT = 4.0_dp
+  real(dp)            :: ring_limit
+  type(Float_Field)   :: size_n, size_e, ring_n, ring_e
+  integer             :: n_kept ! kept nodes and edges of this rank (complete_masks)
 
   ! mask_restriction_support, per Domain, at every level: the nodes whose scalar trends a flux restriction reads
   ! (support, 1 if flagged), and the nodes and edges to be labelled TRSK (mark_n, mark_e, 1 if marked)
@@ -93,79 +102,349 @@ contains
   end subroutine mask_active
 
   
-  subroutine mask_adj_same_scale
-    ! Add nearest neighbour wavelets of active nodes and edges at same scale
+  subroutine keep_level (l)
+    ! Puts every node and edge of level l in the adjacent zone
     implicit none
-    integer :: l
+    integer, intent(in) :: l
 
+    call apply_onescale__int (set_masks, l, z_null, -BDRY_THICKNESS, BDRY_THICKNESS, ADJZONE)
+  end subroutine keep_level
+
+
+  subroutine mask_adjacent
+    ! Adjacent zone: the wavelets that may become active before the next adapt. They are kept, although below the threshold:
+    !   1. the children of a wavelet of size >= PARENT: energy passes to the finer level;
+    !   2. the nodes at the ends of an active edge;
+    !   3. the wavelets within r neighbours of one of size >= RING(r), r = 1 to 4 (r = 1: the wavelet itself also): a structure
+    !      moves by less than one cell in a step, and a wavelet far below the threshold does not reach it in one step.
+    ! The neighbours of a node are the six nodes around it, those of an edge the other edges of its two triangles.
+    ! complete_masks then adds what the transforms need. Reads the active masks and the wavelets at the owned points only
+    implicit none
+    integer :: d, l, r
+
+    size_n = wav_coeff(S_MASS,1)
+    size_e = wav_coeff(S_VELO,1)
+    do d = 1, size (grid)
+       size_n%data(d)%elts = 0.0_dp
+       size_e%data(d)%elts = 0.0_dp
+    end do
     do l = level_start, level_end
-       call apply_onescale (mask_adj_same_scale_nodes_edges, l, z_null, 0, 1)
+       call apply_onescale (set_sizes, l, z_null, 0, 1)
     end do
-    call comm_masks_mpi (NONE)
-  end subroutine mask_adj_same_scale
+    size_n%bdry_uptodate = .false.; call update_bdry (size_n, NONE)
+    size_e%bdry_uptodate = .false.; call update_bdry (size_e, NONE)
 
-  
-  subroutine mask_restrict_same_scale
-    ! Needed if bdry is only 2 layers for scenario:
-    ! scalar wavelet coefficient > threshold @ PATCH_SIZE + 2 => flux restr @ PATCH_SIZE + 1
-    ! => patch needed (contains flux for corrective part of R_F)
-    implicit none
-    integer :: l
-
-    do l = level_start, min (level_end, max_level-1)
-       call apply_onescale (mask_restrict_flux, l, z_null, 0, 0)
+    do l = level_start, level_end-1
+       call apply_interscale (keep_children, l, z_null, 0, 1)
     end do
-    call comm_masks_mpi (NONE)
-  end subroutine mask_restrict_same_scale
-
-  
-  subroutine mask_adj_finer_scale
-    ! Add adjacent mask at finer scale
-    ! The child passes at level l read level l and write levels l and l+1; mask_edges_if_both_nodes at level l+1 reads
-    ! and writes level l+1 only. So running the child passes of all levels first, then one exchange of levels
-    ! level_start+1 .. level_end, gives the same masks as an exchange of each level between the passes.
-    implicit none
-    integer :: l
-
-    do l = level_end-1, level_start, -1
-       call apply_interscale (mask_adj_child,           l,   z_null,  0, 1)
-       call apply_interscale (mask_adj_child_halo,      l,   z_null, -1, 0)
-    end do
-
-    ! mask_edges_if_both_nodes reads the node masks of halo children
-    if (level_start < level_end) call comm_masks_mpi (level_start+1, level_end)
-
-    do l = level_end-1, level_start, -1
-       call apply_onescale   (mask_edges_if_both_nodes, l+1, z_null,  0, 0)
-    end do
-    call comm_masks_mpi (NONE)
-  end subroutine mask_adj_finer_scale
-
-  
-  subroutine complete_masks
-    ! Ensure consistency between node and edge masks
-    implicit none
-    integer :: l
-
-    do l = level_end-1, level_start+1, -1
-       call apply_interscale (mask_edges_consist,  l, z_null, 0, 1) ! adds child/parent edge to adjacent mask if any of neighbour edges in adjacent mask
-       call comm_masks_mpi (l+1)
-       call apply_interscale (mask_edges_consist2, l, z_null, 0, 0) ! adds parent edge to adjacent mask if any of second neighbour child edges in adjacent mask
-       call comm_masks_mpi (l)
-    end do
-
-    ! The passes after this block read and write levels level_start+1 .. level_end only: level_start goes with the final
-    ! exchange
-    if (level_start < level_end) then
-       call apply_interscale (mask_edges_consist, level_start, z_null, 0, 1) 
-       call comm_masks_mpi (level_start+1)
-    end if
-
     do l = level_start+1, level_end
-       call apply_onescale (mask_nodes_if_all_edges, l, z_null, 0, 1) ! add node to adjacent mask if all neighbour edges in adjacent mask
+       call apply_onescale (keep_edge_ends, l, z_null, 0, 1)
     end do
-    call comm_masks_mpi (NONE) 
+
+    ring_n = size_n
+    ring_e = size_e
+    do r = 1, size (RING)
+       ring_limit = RING(r)
+       do l = level_start+1, level_end
+          call apply_onescale (keep_ring, l, z_null, 0, 1)
+       end do
+       do d = 1, size (grid)
+          size_n%data(d)%elts = ring_n%data(d)%elts
+          size_e%data(d)%elts = ring_e%data(d)%elts
+       end do
+       if (r == size (RING)) exit
+       size_n%bdry_uptodate = .false.; call update_bdry (size_n, NONE)
+       size_e%bdry_uptodate = .false.; call update_bdry (size_e, NONE)
+    end do
+    call comm_masks_mpi (NONE)
+  end subroutine mask_adjacent
+
+
+  subroutine set_sizes (dom, i, j, zlev, offs, dims)
+    ! mask_adjacent: size_n and size_e of an owned node and its edges
+    implicit none
+    type(Domain), intent(inout) :: dom
+    integer,      intent(in)    :: i, j, zlev
+    integer,      intent(in)    :: offs(N_BDRY+1)
+    integer,      intent(in)    :: dims(2,N_BDRY+1)
+
+    integer  :: d, e, id, k, l, v
+    real(dp) :: s
+
+    d  = dom%id + 1
+    id = idx (i, j, offs, dims)
+    l  = dom%level%elts(id+1)
+    s  = 0.0_dp
+    do k = 1, zlevels
+       do v = scalars(1), scalars(2)
+          s = max (s, ratio (wav_coeff(v,k)%data(d)%elts(id+1), threshold(v,k)))
+       end do
+    end do
+    size_n%data(d)%elts(id+1) = s
+    if (i >= PATCH_SIZE .or. j >= PATCH_SIZE) return ! the edges of owned nodes only
+    do e = 1, EDGE
+       s = 0.0_dp
+       do k = 1, zlevels
+          s = max (s, ratio (wav_coeff(S_VELO,k)%data(d)%elts(EDGE*id+e), threshold(S_VELO,k)))
+       end do
+       size_e%data(d)%elts(EDGE*id+e) = s
+    end do
+  contains
+    pure real(dp) function ratio (wc, thr)
+      real(dp), intent(in) :: thr, wc
+
+      if (thr > 0.0_dp .and. l >= level_fill) then
+         ratio = abs (wc) / (thr * threshold_scale(l))
+      else
+         ratio = huge (1.0_dp) ! every wavelet is active, as in mask_tol_vars
+      end if
+    end function ratio
+  end subroutine set_sizes
+
+
+  subroutine keep_children (dom, i_par, j_par, i_chd, j_chd, zlev, offs_par, dims_par, offs_chd, dims_chd)
+    ! mask_adjacent, rule 1. The parents of a finer node are the ends of the coarse edge that it divides, or the coarse node at
+    ! the same place; those of a finer edge the coarse edges whose middles it joins, or the one that it is half of
+    implicit none
+    type(Domain), intent(inout) :: dom
+    integer,      intent(in)    :: i_par, j_par, i_chd, j_chd, zlev
+    integer,      intent(in)    :: offs_par(N_BDRY+1), offs_chd(N_BDRY+1)
+    integer,      intent(in)    :: dims_par(2,N_BDRY+1), dims_chd(2,N_BDRY+1)
+
+    integer :: d, e, id
+    logical :: big, dg_p, rt_n, rt_p, up_e, up_p
+
+    d  = dom%id + 1
+    id = idx (i_par, j_par, offs_par, dims_par)
+
+    big = size_n%data(d)%elts(id+1) >= PARENT
+    if (big) call set_at_least (dom%mask_n%elts(idx (i_chd, j_chd, offs_chd, dims_chd)+1), ADJZONE)
+    if (i_par >= PATCH_SIZE .or. j_par >= PATCH_SIZE) return
+    do e = RT, UP
+       if (big .or. size_n%data(d)%elts(idx (i_par+STEPS(1,e), j_par+STEPS(2,e), offs_par, dims_par)+1) >= PARENT) &
+            call set_at_least (dom%mask_n%elts(idx (i_chd+STEPS(1,e), j_chd+STEPS(2,e), offs_chd, dims_chd)+1), ADJZONE)
+    end do
+
+    ! The edges of the two coarse triangles of the node, LORT: rt_p, up_e, dg_p; UPLT: dg_p, rt_n, up_p
+    rt_p = large (EDGE*id+RT+1)
+    dg_p = large (EDGE*id+DG+1)
+    up_p = large (EDGE*id+UP+1)
+    up_e = large (EDGE*idx (i_par+1, j_par,   offs_par, dims_par)+UP+1)
+    rt_n = large (EDGE*idx (i_par,   j_par+1, offs_par, dims_par)+RT+1)
+
+    ! The halves
+    call keep (rt_p, 0, 0, RT); call keep (rt_p, 1, 0, RT)
+    call keep (dg_p, 0, 0, DG); call keep (dg_p, 1, 1, DG)
+    call keep (up_p, 0, 0, UP); call keep (up_p, 0, 1, UP)
+
+    ! The edges between the middles
+    call keep (rt_p .or. dg_p, 1, 0, UP); call keep (rt_p .or. up_e, 1, 0, DG); call keep (dg_p .or. up_e, 1, 1, RT)
+    call keep (up_p .or. dg_p, 0, 1, RT); call keep (dg_p .or. rt_n, 1, 1, UP); call keep (up_p .or. rt_n, 0, 1, DG)
+  contains
+    logical function large (ide)
+      integer, intent(in) :: ide
+
+      large = abs (size_e%data(d)%elts(ide)) >= PARENT ! the exchange changes the sign at some halo edges
+    end function large
+
+    subroutine keep (on, di, dj, e)
+      logical, intent(in) :: on
+      integer, intent(in) :: di, dj, e
+
+      if (on) call set_at_least (dom%mask_e%elts(EDGE*idx (i_chd+di, j_chd+dj, offs_chd, dims_chd)+e+1), ADJZONE)
+    end subroutine keep
+  end subroutine keep_children
+
+
+  subroutine keep_edge_ends (dom, i, j, zlev, offs, dims)
+    ! mask_adjacent, rule 2
+    implicit none
+    type(Domain), intent(inout) :: dom
+    integer,      intent(in)    :: i, j, zlev
+    integer,      intent(in)    :: offs(N_BDRY+1)
+    integer,      intent(in)    :: dims(2,N_BDRY+1)
+
+    integer :: e(6), id
+
+    id = idx (i, j, offs, dims)
+    e  = node_edges (i, j, offs, dims)
+    if (any (abs (size_e%data(dom%id+1)%elts(e)) >= 1.0_dp .and. dom%pedlen%elts(e) >= 1.0e-9_dp * radius)) &
+         call set_at_least (dom%mask_n%elts(id+1), ADJZONE)
+  end subroutine keep_edge_ends
+
+
+  subroutine keep_ring (dom, i, j, zlev, offs, dims)
+    ! mask_adjacent, rule 3: the largest size over one more ring, and the mask where it reaches ring_limit
+    implicit none
+    type(Domain), intent(inout) :: dom
+    integer,      intent(in)    :: i, j, zlev
+    integer,      intent(in)    :: offs(N_BDRY+1)
+    integer,      intent(in)    :: dims(2,N_BDRY+1)
+
+    integer  :: d, e, id, idE, idN, idS, idW, k
+    real(dp) :: s(RT:UP), s_n
+
+    d  = dom%id + 1
+    id = idx (i, j, offs, dims)
+
+    s_n = size_n%data(d)%elts(id+1)
+    do k = 0, 5
+       s_n = max (s_n, size_n%data(d)%elts(idx (i+STEPS(1,k), j+STEPS(2,k), offs, dims)+1))
+    end do
+    ring_n%data(d)%elts(id+1) = s_n
+    if (s_n >= ring_limit) call set_at_least (dom%mask_n%elts(id+1), ADJZONE)
+    if (i >= PATCH_SIZE .or. j >= PATCH_SIZE) return
+
+    idE = idx (i+1, j,   offs, dims)
+    idN = idx (i,   j+1, offs, dims)
+    idW = idx (i-1, j,   offs, dims)
+    idS = idx (i,   j-1, offs, dims)
+    associate (q => size_e%data(d)%elts) ! the exchange changes the sign at some halo edges
+      s(RT) = maxval (abs (q([EDGE*id+RT, EDGE*id+DG, EDGE*idE+UP, EDGE*idS+UP, EDGE*idS+DG]+1)))
+      s(DG) = maxval (abs (q([EDGE*id+DG, EDGE*id+RT, EDGE*idE+UP, EDGE*id +UP, EDGE*idN+RT]+1)))
+      s(UP) = maxval (abs (q([EDGE*id+UP, EDGE*id+DG, EDGE*idN+RT, EDGE*idW+RT, EDGE*idW+DG]+1)))
+    end associate
+    do e = RT, UP
+       ring_e%data(d)%elts(EDGE*id+e+1) = s(e)
+       if (s(e) >= ring_limit) call set_at_least (dom%mask_e%elts(EDGE*id+e+1), ADJZONE)
+    end do
+  end subroutine keep_ring
+
+
+  subroutine complete_masks
+    ! Adds to the kept wavelets those without which they cannot be used:
+    !   1. the two end nodes of a kept edge (a velocity is kept with the mass that it carries), and an edge with two kept ends;
+    !   2. the two halves of a coarse edge together, and the coarse edges and nodes from which a kept wavelet is interpolated.
+    ! The rules feed each other, across levels and Domains: they are applied, each level from the finest down, until a
+    ! whole pass keeps nothing more. The result does not depend on the order or on the Domains.
+    !
+    ! Then a kept node with a kept child, itself or the middle of one of its edges, is labelled ADJSPACE: refine and the
+    ! save store the finer patches around it, as around an active node, since the marks spread from its children
+    implicit none
+    integer :: l, n, n_last
+
+    n_last = -1
+    do
+       do l = level_end, level_start+1, -1
+          call apply_onescale (mask_nodes_if_any_edge, l, z_null, 0, 1)
+          call comm_masks_mpi (l)
+          call apply_onescale (mask_edges_if_both_nodes, l, z_null, 0, 0)
+          call comm_masks_mpi (l)
+
+          call apply_interscale (mask_edges_consist, l-1, z_null, 0, 1)
+          call comm_masks_mpi (l)
+          if (l-1 == level_start) cycle ! every wavelet is kept
+          call apply_interscale (mask_edges_consist2, l-1, z_null, 0, 0)
+          call apply_interscale (mask_node_parents,   l-1, z_null, 0, 1)
+          call comm_masks_mpi (l-1)
+       end do
+
+       n_kept = 0
+       do l = level_start+1, level_end
+          call apply_onescale (count_kept, l, z_null, 0, 0)
+       end do
+       n = sum_int (n_kept)
+       if (n == n_last) exit
+       n_last = n
+    end do
+
+    do l = level_start, level_end-1
+       call apply_interscale (mask_with_children, l, z_null, 0, 1)
+    end do
+    call comm_masks_mpi (NONE)
   end subroutine complete_masks
+
+
+  subroutine count_kept (dom, i, j, zlev, offs, dims)
+    ! complete_masks: n_kept
+    implicit none
+    type(Domain), intent(inout) :: dom
+    integer,      intent(in)    :: i, j, zlev
+    integer,      intent(in)    :: offs(N_BDRY+1)
+    integer,      intent(in)    :: dims(2,N_BDRY+1)
+
+    integer :: id
+
+    id = idx (i, j, offs, dims)
+    n_kept = n_kept + merge (1, 0, dom%mask_n%elts(id+1) >= ADJZONE) + count (dom%mask_e%elts(id_edge(id)) >= ADJZONE)
+  end subroutine count_kept
+
+
+  subroutine mask_nodes_if_any_edge (dom, i, j, zlev, offs, dims)
+    ! Keeps the two ends of every kept edge. The sixth edge slot of a pentagon stands for no edge (dual length zero to round-off)
+    implicit none
+    type(Domain), intent(inout) :: dom
+    integer,      intent(in)    :: i, j, zlev
+    integer,      intent(in)    :: offs(N_BDRY+1)
+    integer,      intent(in)    :: dims(2,N_BDRY+1)
+
+    integer :: e(6), id
+
+    id = idx (i, j, offs, dims)
+    e  = node_edges (i, j, offs, dims)
+    if (any (dom%mask_e%elts(e) >= ADJZONE .and. dom%pedlen%elts(e) >= 1.0e-9_dp * radius)) &
+         call set_at_least (dom%mask_n%elts(id+1), ADJZONE)
+  end subroutine mask_nodes_if_any_edge
+
+
+  subroutine mask_node_parents (dom, i_par, j_par, i_chd, j_chd, zlev, offs_par, dims_par, offs_chd, dims_chd)
+    ! Keeps a coarse node with a kept child
+    implicit none
+    type(Domain), intent(inout) :: dom
+    integer,      intent(in)    :: i_par, j_par, i_chd, j_chd, zlev
+    integer,      intent(in)    :: offs_par(N_BDRY+1), offs_chd(N_BDRY+1)
+    integer,      intent(in)    :: dims_par(2,N_BDRY+1), dims_chd(2,N_BDRY+1)
+
+    if (kept_child (dom, i_chd, j_chd, offs_chd, dims_chd)) &
+         call set_at_least (dom%mask_n%elts(idx (i_par, j_par, offs_par, dims_par)+1), ADJZONE)
+  end subroutine mask_node_parents
+
+
+  subroutine mask_with_children (dom, i_par, j_par, i_chd, j_chd, zlev, offs_par, dims_par, offs_chd, dims_chd)
+    ! Labels ADJSPACE a coarse node with a kept child
+    implicit none
+    type(Domain), intent(inout) :: dom
+    integer,      intent(in)    :: i_par, j_par, i_chd, j_chd, zlev
+    integer,      intent(in)    :: offs_par(N_BDRY+1), offs_chd(N_BDRY+1)
+    integer,      intent(in)    :: dims_par(2,N_BDRY+1), dims_chd(2,N_BDRY+1)
+
+    if (kept_child (dom, i_chd, j_chd, offs_chd, dims_chd)) &
+         call set_at_least (dom%mask_n%elts(idx (i_par, j_par, offs_par, dims_par)+1), ADJSPACE)
+  end subroutine mask_with_children
+
+
+  logical function kept_child (dom, i_chd, j_chd, offs_chd, dims_chd)
+    ! Whether the finer node at the place of a coarse node, or the middle of one of its edges, is kept
+    implicit none
+    type(Domain), intent(in) :: dom
+    integer,      intent(in) :: i_chd, j_chd
+    integer,      intent(in) :: offs_chd(N_BDRY+1)
+    integer,      intent(in) :: dims_chd(2,N_BDRY+1)
+
+    integer :: k
+
+    kept_child = dom%mask_n%elts(idx (i_chd, j_chd, offs_chd, dims_chd)+1) >= ADJZONE
+    do k = 0, 5
+       if (kept_child) return
+       kept_child = dom%mask_n%elts(idx (i_chd+STEPS(1,k), j_chd+STEPS(2,k), offs_chd, dims_chd)+1) >= ADJZONE
+    end do
+  end function kept_child
+
+
+  pure function node_edges (i, j, offs, dims) result (e)
+    ! The six edges of a node (counted from 1)
+    implicit none
+    integer, intent(in) :: i, j
+    integer, intent(in) :: offs(N_BDRY+1)
+    integer, intent(in) :: dims(2,N_BDRY+1)
+    integer             :: e(6)
+
+    integer :: id
+
+    id = idx (i, j, offs, dims)
+    e  = [EDGE*id+RT, EDGE*id+DG, EDGE*id+UP, EDGE*idx (i-1, j, offs, dims)+RT, EDGE*idx (i-1, j-1, offs, dims)+DG, &
+         EDGE*idx (i, j-1, offs, dims)+UP] + 1
+  end function node_edges
 
 
   ! !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
@@ -537,7 +816,7 @@ contains
     integer, dimension(2,N_BDRY+1), intent(in) :: dims
 
     integer  :: d, e, id, id_e, id_i, k, l, v
-    real(dp) :: wc
+    real(dp) :: scale, wc
     logical  :: active
 
     d    = dom%id + 1
@@ -547,13 +826,15 @@ contains
 
     if (dom%mask_n%elts(id_i) == FROZEN) return
 
+    scale = threshold_scale(l)
+
     ! Scalars
     active = .false.
     do k = 1, zlevels
        do v = scalars(1), scalars(2)
           wc = wav_coeff(v,k)%data(d)%elts(id_i)
           
-          if (abs (wc) >= threshold(v,k) .or. l < level_fill) active = .true.
+          if (abs (wc) >= threshold(v,k) * scale .or. l < level_fill) active = .true.
        end do
     end do
 
@@ -571,7 +852,7 @@ contains
        do k = 1, zlevels
           wc = wav_coeff(S_VELO,k)%data(d)%elts(id_e)
           
-          if (abs (wc) >= threshold(S_VELO,k) .or. l < level_fill) active = .true.
+          if (abs (wc) >= threshold(S_VELO,k) * scale .or. l < level_fill) active = .true.
        end do
 
        if (active) then
@@ -668,264 +949,6 @@ contains
          dom%mask_e%elts(EDGE*idN_chd +UP+1) == TOLRNZ ) &
          call set_at_least (dom%mask_e%elts(EDGE*id_par+UP+1), TOLRNZ)
   end subroutine mask_parent_edges
-
-  
-  subroutine mask_adj_same_scale_nodes_edges (dom, i, j, zlev, offs, dims)
-    ! Add nearest neighbours of active nodes/edges at same scale to adjacent ask
-    ! (at least one of 6 neighbouring nodes/edges must be active)
-    
-    implicit none
-    
-    type(Domain), intent(inout) :: dom
-    integer,      intent(in)    :: i, j, zlev
-    integer,      intent(in)    :: offs(N_BDRY+1)
-    integer,      intent(in)    :: dims(2,N_BDRY+1)
-
-    integer :: id, idE, idN, idNE, idS, idW, idSW
-
-    id  = idx (i, j, offs, dims)
-
-    idE  = idx (i+1, j,   offs, dims)
-    idNE = idx (i+1, j+1, offs, dims)
-    idN  = idx (i,   j+1, offs, dims)
-    idW  = idx (i-1, j,   offs, dims)
-    idSW = idx (i-1, j-1, offs, dims)
-    idS  = idx (i,   j-1, offs, dims)
-
-    ! Add node to adjacent mask if at least one of 6 neighbouring nodes is in active mask
-    if ( dom%mask_n%elts(idE +1) == TOLRNZ .or. &
-         dom%mask_n%elts(idNE+1) == TOLRNZ .or. &
-         dom%mask_n%elts(idN +1) == TOLRNZ .or. &
-         dom%mask_n%elts(idW +1) == TOLRNZ .or. &
-         dom%mask_n%elts(idSW+1) == TOLRNZ .or. &
-         dom%mask_n%elts(idS +1) == TOLRNZ ) &
-         call set_at_least (dom%mask_n%elts(id+1), ADJSPACE)
-    
-    ! Add edges to adjacent mask if at least one of 4 neighouring edges is in active mask
-    if ( dom%mask_e%elts(EDGE*id +DG+1) == TOLRNZ .or. &
-         dom%mask_e%elts(EDGE*idS+UP+1) == TOLRNZ .or. &
-         dom%mask_e%elts(EDGE*idS+DG+1) == TOLRNZ .or. &
-         dom%mask_e%elts(EDGE*idE+UP+1) == TOLRNZ ) &
-         call set_at_least (dom%mask_e%elts(EDGE*id+RT+1), ADJSPACE)
-
-    if ( dom%mask_e%elts(EDGE*id +UP+1) == TOLRNZ .or. &
-         dom%mask_e%elts(EDGE*id +RT+1) == TOLRNZ .or. &
-         dom%mask_e%elts(EDGE*idE+UP+1) == TOLRNZ .or. &
-         dom%mask_e%elts(EDGE*idN+RT+1) == TOLRNZ ) &
-         call set_at_least (dom%mask_e%elts(EDGE*id+DG+1), ADJSPACE)
-
-    if ( dom%mask_e%elts(EDGE*id +DG+1) == TOLRNZ .or. &
-         dom%mask_e%elts(EDGE*idW+RT+1) == TOLRNZ .or. &
-         dom%mask_e%elts(EDGE*idW+DG+1) == TOLRNZ .or. &
-         dom%mask_e%elts(EDGE*idN+RT+1) == TOLRNZ ) &
-         call set_at_least (dom%mask_e%elts(EDGE*id+UP+1), ADJSPACE)
-  end subroutine mask_adj_same_scale_nodes_edges
-
-  
-  subroutine mask_restrict_flux (dom, i_par, j_par, zlev, offs_par, dims_par)
-    ! Add edges required for flux restriction
-    
-    implicit none
-    
-    type(Domain), intent(inout) :: dom
-    integer,      intent(in)    :: i_par, j_par, zlev
-    integer,      intent(in)    :: offs_par(N_BDRY+1)
-    integer,      intent(in)    :: dims_par(2,N_BDRY+1)
-   
-    integer :: id_par, idE_par, idN_par, idNE_par
-
-    id_par = idx (i_par, j_par, offs_par, dims_par)
-    
-    idE_par  = idx (i_par+1, j_par,   offs_par, dims_par)
-    idNE_par = idx (i_par+1, j_par+1, offs_par, dims_par)
-    idN_par  = idx (i_par,   j_par+1, offs_par, dims_par)
-
-    if (dom%mask_n%elts(id_par+1) >= ADJSPACE) then
-       call set_at_least (dom%mask_e%elts(EDGE*id_par+RT+1), RESTRCT)
-       call set_at_least (dom%mask_e%elts(EDGE*id_par+DG+1), RESTRCT)
-       call set_at_least (dom%mask_e%elts(EDGE*id_par+UP+1), RESTRCT)
-    else
-       if (dom%mask_n%elts(idE_par +1) >= ADJSPACE) call set_at_least (dom%mask_e%elts(EDGE*id_par+RT+1), RESTRCT)
-       if (dom%mask_n%elts(idNE_par+1) >= ADJSPACE) call set_at_least (dom%mask_e%elts(EDGE*id_par+DG+1), RESTRCT)
-       if (dom%mask_n%elts(idN_par +1) >= ADJSPACE) call set_at_least (dom%mask_e%elts(EDGE*id_par+UP+1), RESTRCT)
-    end if
-  end subroutine mask_restrict_flux
-
-  
-  subroutine mask_adj_child_halo (dom, i_par, j_par, i_chd, j_chd, zlev, offs_par, dims_par, offs_chd, dims_chd)
-    ! mask_adj_child marks children up to two cells from an active parent. From a parent in the last row or column of a
-    ! Domain, the marks two cells across (idN2E, id2NE) land in the neighbouring Domain's halo copy, which the mask
-    ! exchange overwrites. Make those two marks from this Domain's halo parents (row or column -1) instead: they reach
-    ! its own children (row or column 0).
-    implicit none
-    type(Domain), intent(inout) :: dom
-    integer,      intent(in)    :: i_par, j_par, i_chd, j_chd, zlev
-    integer,      intent(in)    :: offs_par(N_BDRY+1), offs_chd(N_BDRY+1)
-    integer,      intent(in)    :: dims_par(2,N_BDRY+1), dims_chd(2,N_BDRY+1)
-
-    if (i_chd >= 0 .and. j_chd >= 0) return ! not a halo parent
-    if (dom%mask_n%elts(idx (i_par, j_par, offs_par, dims_par)+1) < TOLRNZ) return
-
-    if (i_chd < 0 .and. j_chd >= 0) call set_at_least (dom%mask_n%elts(idx (i_chd+2, j_chd+1, offs_chd, dims_chd)+1), ADJZONE)
-    if (j_chd < 0 .and. i_chd >= 0) call set_at_least (dom%mask_n%elts(idx (i_chd+1, j_chd+2, offs_chd, dims_chd)+1), ADJZONE)
-  end subroutine mask_adj_child_halo
-
-
-  subroutine mask_adj_child (dom, i_par, j_par, i_chd, j_chd, zlev, offs_par, dims_par, offs_chd, dims_chd)
-    ! Add nearest node/edge child neighbours at finer scale to adjacent mask if parent is active
-    ! (includes some edge->node and node->edge cross masking)
-    
-    implicit none
-    
-    type(Domain), intent(inout) :: dom
-    integer,      intent(in)    :: i_par, j_par, i_chd, j_chd, zlev
-    integer,      intent(in)    :: offs_par(N_BDRY+1), offs_chd(N_BDRY+1)
-    integer,      intent(in)    :: dims_par(2,N_BDRY+1), dims_chd(2,N_BDRY+1)
-
-    integer :: id_par, idS_par, idW_par, idSW_par, idE_par, idN_par, idNE_par
-    integer :: id_chd, idE_chd, idNE_chd, idN2E_chd, id2NE_chd, idN_chd, idW_chd, idNW_chd
-    integer :: idS2W_chd, idSW_chd, idS_chd, id2SW_chd, idSE_chd
-
-    id_chd = idx (i_chd, j_chd, offs_chd, dims_chd)
-    id_par = idx (i_par, j_par, offs_par, dims_par)
-    
-    idE_chd   = idx (i_chd+1, j_chd,   offs_chd, dims_chd)
-    idNE_chd  = idx (i_chd+1, j_chd+1, offs_chd, dims_chd)
-    idN_chd   = idx (i_chd,   j_chd+1, offs_chd, dims_chd)
-    idW_chd   = idx (i_chd-1, j_chd,   offs_chd, dims_chd)
-    idSW_chd  = idx (i_chd-1, j_chd-1, offs_chd, dims_chd)
-    idS_chd   = idx (i_chd,   j_chd-1, offs_chd, dims_chd)
-
-    idNW_chd  = idx (i_chd-1, j_chd+1, offs_chd, dims_chd)
-    idSE_chd  = idx (i_chd+1, j_chd-1, offs_chd, dims_chd)
-    
-    idN2E_chd = idx (i_chd+2, j_chd+1, offs_chd, dims_chd)
-    id2NE_chd = idx (i_chd+1, j_chd+2, offs_chd, dims_chd)
-    id2SW_chd = idx (i_chd-1, j_chd-2, offs_chd, dims_chd)
-    idS2W_chd = idx (i_chd-2, j_chd-1, offs_chd, dims_chd)
-
-    idE_par  = idx (i_par+1, j_par,   offs_par, dims_par)
-    idNE_par = idx (i_par+1, j_par+1, offs_par, dims_par)
-    idN_par  = idx (i_par,   j_par+1, offs_par, dims_par)
-    idW_par  = idx (i_par-1, j_par,   offs_par, dims_par)
-    idSW_par = idx (i_par-1, j_par-1, offs_par, dims_par)
-    idS_par  = idx (i_par,   j_par-1, offs_par, dims_par)
-  
-    if (dom%mask_n%elts(id_par+1) >= TOLRNZ) then
-       ! Nearest neighbour nodes in same cell at finer scale
-       call set_at_least (dom%mask_n%elts(id_chd  +1),  ADJZONE)
-       call set_at_least (dom%mask_n%elts(idE_chd+ 1),  ADJZONE)
-       call set_at_least (dom%mask_n%elts(idNE_chd+1),  ADJZONE)
-       call set_at_least (dom%mask_n%elts(idN_chd +1),  ADJZONE)
-
-       ! Needed for prolongation of scalars
-       call set_at_least (dom%mask_n%elts(idW_chd  +1), ADJZONE)
-       call set_at_least (dom%mask_n%elts(idSW_chd +1), ADJZONE)
-       call set_at_least (dom%mask_n%elts(idS_chd  +1), ADJZONE)
-       call set_at_least (dom%mask_n%elts(idNW_chd +1), ADJZONE)
-       call set_at_least (dom%mask_n%elts(idSE_chd +1), ADJZONE)
-
-       call set_at_least (dom%mask_n%elts(idN2E_chd+1), ADJZONE)
-       call set_at_least (dom%mask_n%elts(id2NE_chd+1), ADJZONE)
-       call set_at_least (dom%mask_n%elts(id2SW_chd+1), ADJZONE)
-       call set_at_least (dom%mask_n%elts(idS2W_chd+1), ADJZONE)
-
-       ! Nearest neighbour edges at same scale (also necessary for gradi_e operator)
-       ! (at same position as neighbour nodes at finer scale, therefore needed for restriction to coarse node)
-       call set_at_least (dom%mask_e%elts(EDGE*id_par+UP+1), RESTRCT)
-       call set_at_least (dom%mask_e%elts(EDGE*id_par+DG+1), RESTRCT)
-       call set_at_least (dom%mask_e%elts(EDGE*id_par+RT+1), RESTRCT)
-    else
-       ! If parent node is not active, check three neighbours of parent node
-       ! If active, add associated child node and parent edge joining neighbour and node we are checking
-       if (dom%mask_n%elts(idN_par+1) >= TOLRNZ) then
-          call set_at_least (dom%mask_n%elts(idN_chd+1),        ADJZONE)
-          call set_at_least (dom%mask_e%elts(EDGE*id_par+UP+1), RESTRCT)
-       end if
-       if (dom%mask_n%elts(idNE_par+1) >= TOLRNZ) then
-          call set_at_least (dom%mask_n%elts(idNE_chd+1),       ADJZONE)
-          call set_at_least (dom%mask_e%elts(EDGE*id_par+DG+1), RESTRCT)
-       end if
-       if (dom%mask_n%elts(idE_par+1) >= TOLRNZ) then
-          call set_at_least (dom%mask_n%elts(idE_chd+1),        ADJZONE)
-          call set_at_least (dom%mask_e%elts(EDGE*id_par+RT+1), RESTRCT)
-       end if
-    end if
-
-    if (dom%mask_e%elts(EDGE*id_par+UP+1) >= TOLRNZ) then
-       call set_at_least (dom%mask_n%elts(idN_chd +1), ADJZONE) ! add associated chid node
-       if (dom%mask_e%elts(EDGE*idS_par +UP+1) >= TOLRNZ) call set_at_least (dom%mask_n%elts(id_chd+1), ADJZONE) 
-    end if
-
-    if (dom%mask_e%elts(EDGE*id_par+DG+1) >= TOLRNZ) then
-       call set_at_least (dom%mask_n%elts(idNE_chd+1), ADJZONE) ! add associated chid node
-       if (dom%mask_e%elts(EDGE*idSW_par+DG+1) >= TOLRNZ) call set_at_least (dom%mask_n%elts(id_chd+1), ADJZONE)  
-    end if
-
-    if (dom%mask_e%elts(EDGE*id_par+RT+1) >= TOLRNZ) then
-       call set_at_least (dom%mask_n%elts(idE_chd +1), ADJZONE) ! add associated chid node
-       if (dom%mask_e%elts(EDGE*idW_par +RT+1) >= TOLRNZ) call set_at_least (dom%mask_n%elts(id_chd+1), ADJZONE)  
-    end if
-
-    ! Add two child edges if at least one neighbouring parent edge is active
-    if ( dom%mask_e%elts(EDGE*id_par +UP+1) >= TOLRNZ .or. &
-         dom%mask_e%elts(EDGE*id_par +DG+1) >= TOLRNZ .or. &
-         dom%mask_e%elts(EDGE*idW_par+RT+1) >= TOLRNZ .or. &
-         dom%mask_e%elts(EDGE*idW_par+DG+1) >= TOLRNZ .or. &
-         dom%mask_e%elts(EDGE*idN_par+RT+1) >= TOLRNZ ) then
-       call set_at_least (dom%mask_e%elts(EDGE*id_chd +UP+1), ADJZONE)
-       call set_at_least (dom%mask_e%elts(EDGE*idN_chd+UP+1), ADJZONE)
-    end if
-
-    ! Check all five UPLT and LORT triangle edges
-    if ( dom%mask_e%elts(EDGE*id_par +DG+1) >= TOLRNZ .or. &
-         dom%mask_e%elts(EDGE*id_par +UP+1) >= TOLRNZ .or. &
-         dom%mask_e%elts(EDGE*id_par +RT+1) >= TOLRNZ .or. &
-         dom%mask_e%elts(EDGE*idE_par+UP+1) >= TOLRNZ .or. &
-         dom%mask_e%elts(EDGE*idN_par+RT+1) >= TOLRNZ ) then
-       call set_at_least (dom%mask_e%elts(EDGE*id_chd +DG+1),  ADJZONE)
-       call set_at_least (dom%mask_e%elts(EDGE*idNE_chd+DG+1), ADJZONE)
-    end if
-
-    ! Check all five triangle edges of LORT triangle of current cell and UPLT triangle of southern neighbour
-    if  (dom%mask_e%elts(EDGE*id_par +RT+1) >= TOLRNZ .or. &
-         dom%mask_e%elts(EDGE*id_par +DG+1) >= TOLRNZ .or. &
-         dom%mask_e%elts(EDGE*idS_par+UP+1) >= TOLRNZ .or. &
-         dom%mask_e%elts(EDGE*idS_par+DG+1) >= TOLRNZ .or. &
-         dom%mask_e%elts(EDGE*idE_par+UP+1) >= TOLRNZ ) then
-
-       call set_at_least (dom%mask_e%elts(EDGE*id_chd+ RT+1), ADJZONE)
-       call set_at_least (dom%mask_e%elts(EDGE*idE_chd+RT+1), ADJZONE)
-    end if
-
-    if ( dom%mask_e%elts(EDGE*id_par +UP+1) >= TOLRNZ .or. &
-         dom%mask_e%elts(EDGE*id_par +DG+1) >= TOLRNZ .or. &
-         dom%mask_e%elts(EDGE*idN_par+RT+1) >= TOLRNZ ) then
-
-       call set_at_least (dom%mask_e%elts(EDGE*idN_chd +RT+1), ADJZONE)
-       call set_at_least (dom%mask_e%elts(EDGE*idN_chd +DG+1), ADJZONE)
-       call set_at_least (dom%mask_e%elts(EDGE*idNE_chd+UP+1), ADJZONE)
-    end if
-
-    if ( dom%mask_e%elts(EDGE*id_par +RT+1) >= TOLRNZ .or. &
-         dom%mask_e%elts(EDGE*id_par +DG+1) >= TOLRNZ .or. &
-         dom%mask_e%elts(EDGE*idE_par+UP+1) >= TOLRNZ ) then
-
-       call set_at_least (dom%mask_e%elts(EDGE*idE_chd +UP+1), ADJZONE)
-       call set_at_least (dom%mask_e%elts(EDGE*idE_chd +DG+1), ADJZONE)
-       call set_at_least (dom%mask_e%elts(EDGE*idNE_chd+RT+1), ADJZONE)
-    end if
-
-    ! Add node to restrict mask at coarse scale if at least one of six neighbouring edges at coarse scale is active
-    ! (at positions corresponding to neighbouring nodes at finer scale)
-    if ( dom%mask_e%elts(EDGE*id_par  +RT+1) >= ADJSPACE .or. &
-         dom%mask_e%elts(EDGE*id_par  +DG+1) >= ADJSPACE .or. &
-         dom%mask_e%elts(EDGE*id_par  +UP+1) >= ADJSPACE .or. &
-         dom%mask_e%elts(EDGE*idW_par +RT+1) >= ADJSPACE .or. &
-         dom%mask_e%elts(EDGE*idSW_par+DG+1) >= ADJSPACE .or. &
-         dom%mask_e%elts(EDGE*idS_par +UP+1) >= ADJSPACE ) &
-         call set_at_least (dom%mask_n%elts(id_par+1), RESTRCT)
-  end subroutine mask_adj_child
 
   
   subroutine mask_edges_consist (dom, i_par, j_par, i_chd, j_chd, zlev, offs_par, dims_par, offs_chd, dims_chd)
@@ -1103,45 +1126,6 @@ contains
        if (dom%mask_n%elts(idN +1) >= ADJZONE) call set_at_least (dom%mask_e%elts(EDGE*id+UP+1), ADJZONE)
     end if
   end subroutine mask_edges_if_both_nodes
-
-  
-  subroutine mask_nodes_if_all_edges (dom, i, j, zlev, offs, dims)
-    ! Add node to adjacent mask if all neighbouring edges are active: 6, or 5 at a pentagon, whose sixth edge slot stands for no
-    ! edge (dual length zero to round-off) and need not be marked
-    
-    implicit none
-
-    type(Domain), intent(inout) :: dom
-    integer,      intent(in)    :: i, j, zlev
-    integer,      intent(in)    :: offs(N_BDRY+1)
-    integer,      intent(in)    :: dims(2,N_BDRY+1)
-
-    integer :: id, idW, idS, idSW
-
-    id = idx (i, j, offs, dims)
-    
-    idW  = idx (i-1, j,   offs, dims)
-    idSW = idx (i-1, j-1, offs, dims)
-    idS  = idx (i,   j-1, offs, dims)
-
-    if ( kept_or_null (EDGE*id  +RT+1) .and. &
-         kept_or_null (EDGE*id  +DG+1) .and. &
-         kept_or_null (EDGE*id  +UP+1) .and. &
-         kept_or_null (EDGE*idW +RT+1) .and. &
-         kept_or_null (EDGE*idSW+DG+1) .and. &
-         kept_or_null (EDGE*idS +UP+1) ) then
-
-       call set_at_least (dom%mask_n%elts(id+1), ADJZONE)
-    end if
-
-  contains
-
-    logical function kept_or_null (e)
-      integer, intent(in) :: e
-
-      kept_or_null = dom%mask_e%elts(e) >= ADJZONE .or. dom%pedlen%elts(e) < 1.0e-9_dp * radius
-    end function kept_or_null
-  end subroutine mask_nodes_if_all_edges
 
   
   subroutine set_masks (dom, p, i, j, zlev, offs, dims, mask)

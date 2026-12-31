@@ -77,7 +77,7 @@ module shared_mod
   ! Mask values
   integer, parameter :: FROZEN            = 32  ! nodes that should not be modified
   integer, parameter :: TOLRNZ            = 16  ! active nodes
-  integer, parameter :: ADJSPACE          = 14  ! adjacent nodes in position (space) only 
+  integer, parameter :: ADJSPACE          = 14  ! adjacent zone, nodes with children in the adjacent zone
   integer, parameter :: RESTRCT           = 12  ! coarse nodes with finer children in the adjacent zone
   integer, parameter :: ADJZONE           = 8   ! adjacent zone nodes in either position (space) or scale
   integer, parameter :: TRSK              = 2   ! nodes needed for TRISK operators and the flux restriction
@@ -509,6 +509,7 @@ module shared_mod
   real(dp),  allocatable  :: Area_avg(:), dx_avg(:), pressure_save(:)
   real(dp),  allocatable  :: a_vert(:), b_vert(:), a_vert_mass(:), b_vert_mass(:)
   real(dp),  allocatable  :: C_visc(:,:), lnorm(:,:), threshold(:,:), threshold_def(:,:)
+  real(dp),  allocatable  :: threshold_scale(:) ! the thresholds of level l are threshold * threshold_scale(l) (adapt_mod set_thresholds)
 
   
 contains

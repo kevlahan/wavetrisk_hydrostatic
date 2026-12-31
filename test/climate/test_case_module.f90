@@ -8,7 +8,7 @@ module test_case_mod
        S_DIVU, S_ROTU, S_MASS, S_TEMP, S_VELO, &
        adapt_dt, a_vert, a_vert_mass, b_vert, b_vert_mass, c_p, c_s, c_v, C_visc, diffusion_scheme, &
        cfl_safety, compressible, default_thresholds, dt, dt_init, dt_write, dx_avg, gamma, grav_accel, istep, kappa, &
-       level_end, min_level, match_time, max_level, min_mass_remap, n_active, n_patch_old, Nsoil, &
+       level_end, min_level, match_time, max_level, iremap_max, min_mass_remap, n_active, n_patch_old, Nsoil, &
        NCAR_TOPO, omega, optimize_grid, p_0, P_top, physics_model, physics_type, &
        radius, ref_density, resume, R_d, r_adv, r_dif, remap, run_id, &
        split_mean_perturbation, sso, test_case, threshold, threshold_def, time, time_end, timeint_type, &
@@ -408,6 +408,7 @@ contains
        write (6,'(a,l1)')     "uniform                 = ", uniform
        write (6,'(a,l1)')     "remap                   = ", remap
        write (6,'(a,f4.2)')   "min_mass_remap          = ", min_mass_remap 
+       write (6,'(a,i0)')     "iremap_max              = ", iremap_max
        write (6,'(a,l1)')     "default_thresholds      = ", default_thresholds
        write (6,'(a,es8.2)')  "tolerance               = ", tol
        if (.not. default_thresholds) &
