@@ -8,7 +8,7 @@ module ops_mod
        compressible, zlevels, zmax, c_p, eps, grav_accel, &
        kappa, p_0, p_top, ref_density, radius, RT, DG, UP, S_TEMP, TRIAG, LORT, UPLT, TRSK, mode_split, scalars, z_null
 
-  use diagnostics_mod, only : cal_surf_press, cal_vort, div_at, gradi_e, integrate_pressure_up
+  use diagnostics_mod, only : cal_surf_press, cal_vort, div_at, integrate_pressure_up
   use domain_ops_mod,  only : apply, apply_onescale_to_patch, computed_owner, computed_patch, kept_owner
   use patch_mod,       only : LAST, PATCH_SIZE
   use utils_mod,       only : interp, phi_node, porous_density
@@ -38,13 +38,23 @@ module ops_mod
   type(Flux_Field)   :: flux_blk(MAX_FLUX_BLOCK)
   integer            :: n_flux_blk = 0
 
+  ! The same for the kernels of the velocity trend (du_grad, and in multi_level_mod du_restr and scalar_cpt_restr): one Domain's
+  ! part of the layers velo_blk(1:n_velo_blk), set by the caller
+  type :: Velo_Layer
+     real(dp), pointer, contiguous :: dvelo(:) => null (), mass(:) => null (), mean_m(:) => null (), temp(:) => null (), &
+          mean_t(:) => null (), bernoulli(:) => null (), exner(:) => null ()
+  end type Velo_Layer
+  integer, parameter, public :: MAX_VELO_BLOCK = 16
+  type(Velo_Layer),   public :: velo_blk(MAX_VELO_BLOCK)
+  integer,            public :: n_velo_blk = 0
+
   interface set_flux_block
      procedure :: set_flux_block_0, set_flux_block_2
   end interface set_flux_block
 
   ! RESTRICTION-COVERED COARSE WORK. At a level l < level_end, restriction overwrites the coarse values below a refined region
   ! before anything reads them: the scalar fluxes at the edges of the flux restriction R_F (cpt_or_restr_flux), Bernoulli and
-  ! Exner at the nodes of the scalar restriction (cpt_or_restr_scalar) and the velocity trend at the parent edges whose child
+  ! Exner at the nodes of the scalar restriction (restrict_bernoulli_exner) and the velocity trend at the parent edges whose child
   ! half-edges are kept (restrict_velocity_trend). flux_restriction_mod (build_rskip) marks, once per trend evaluation, the coarse
   ! nodes whose results are all overwritten or unread, and these kernels skip them while rskip_on is set:
   !   RSKIP_STEP1 step1 itype 0: the three owned edges are R_F edges, the node is a scalar-restriction node, and no coarse
@@ -1077,7 +1087,7 @@ contains
 
 
   subroutine du_grad (dom, i, j, zlev, offs, dims)
-    ! Add gradients of Bernoulli and Exner to dvelo [DYNAMICO (23)-(25)]
+    ! Add gradients of Bernoulli and Exner to dvelo [DYNAMICO (23)-(25)] (BLOCKS OF FIELDS)
     
     implicit none
     
@@ -1086,54 +1096,60 @@ contains
     integer,      intent(in)    :: offs(N_BDRY+1)
     integer,      intent(in)    :: dims(2,N_BDRY+1)
 
-    integer  :: id, idE, idN, idNE
-    real(dp) :: gradB(EDGE), gradE(EDGE), theta_e(EDGE)
-    real(dp) :: rho_dz(0:NORTHEAST), rho_dz_theta(0:NORTHEAST) , theta(0:NORTHEAST) 
+    integer  :: e, id, id_i, idE_i, idN_i, idNE_i, m
+    real(dp) :: gradB(EDGE), gradE(EDGE), le(EDGE), theta_e(EDGE)
+    real(dp) :: theta(0:EDGE) ! at nodes id, idE, idNE, idN
 
-    id   = idx (i, j, offs, dims)
+    id = idx (i, j, offs, dims)
     if (.not. kept_owner (dom, id)) return ! KEPT EDGES
 
     ! Restricted parent edges (RESTRICTION-COVERED COARSE WORK): restrict_velocity_trend sets the trend
     if (rskip_on) then
        if (btest (rskip(id+1), RSKIP_GRAD)) then
-          if (ZERO_POISON_BUILD) dvelo(EDGE*id+RT+1:EDGE*id+UP+1) = ieee_value (1.0_dp, ieee_quiet_nan)
+          if (ZERO_POISON_BUILD) then
+             do m = 1, n_velo_blk
+                velo_blk(m)%dvelo(EDGE*id+RT+1:EDGE*id+UP+1) = ieee_value (1.0_dp, ieee_quiet_nan)
+             end do
+          end if
           return
        end if
     end if
     
-    idE  = idx (i+1, j,   offs, dims) 
-    idN  = idx (i,   j+1, offs, dims)
-    idNE = idx (i+1, j+1, offs, dims)
+    id_i   = id + 1
+    idE_i  = idx (i+1, j,   offs, dims) + 1
+    idNE_i = idx (i+1, j+1, offs, dims) + 1
+    idN_i  = idx (i,   j+1, offs, dims) + 1
+    le     = dom%len%elts(EDGE*id+RT+1:EDGE*id+UP+1)
 
-    rho_dz(0)         = mean_m(id  +1) + mass(id  +1)
-    rho_dz(NORTH)     = mean_m(idN +1) + mass(idN +1)
-    rho_dz(EAST)      = mean_m(idE +1) + mass(idE +1)
-    rho_dz(NORTHEAST) = mean_m(idNE+1) + mass(idNE+1)
+    do m = 1, n_velo_blk
+       associate (b => velo_blk(m))
+         ! See DYNAMICO between (23)-(25), geopotential still known from step1_up
+         ! the theta multiplying the Exner gradient is the edge-averaged non-mass-weighted potential temperature
+         theta(0) = (b%mean_t(id_i)   + b%temp(id_i))   / (b%mean_m(id_i)   + b%mass(id_i))
+         theta(1) = (b%mean_t(idE_i)  + b%temp(idE_i))  / (b%mean_m(idE_i)  + b%mass(idE_i))
+         theta(2) = (b%mean_t(idNE_i) + b%temp(idNE_i)) / (b%mean_m(idNE_i) + b%mass(idNE_i))
+         theta(3) = (b%mean_t(idN_i)  + b%temp(idN_i))  / (b%mean_m(idN_i)  + b%mass(idN_i))
 
-    rho_dz_theta(0)         = mean_t(id  +1) + temp(id  +1)
-    rho_dz_theta(NORTH)     = mean_t(idN +1) + temp(idN +1)
-    rho_dz_theta(EAST)      = mean_t(idE +1) + temp(idE +1)
-    rho_dz_theta(NORTHEAST) = mean_t(idNE+1) + temp(idNE+1)
+         ! Interpolate potential temperature to edges
+         theta_e(RT+1) = interp (theta(0), theta(1))
+         theta_e(DG+1) = interp (theta(0), theta(2))
+         theta_e(UP+1) = interp (theta(0), theta(3))
 
-    ! See DYNAMICO between (23)-(25), geopotential still known from step1_up
-    ! the theta multiplying the Exner gradient is the edge-averaged non-mass-weighted potential temperature
-    theta(0)         = rho_dz_theta(0)         / rho_dz(0)
-    theta(EAST)      = rho_dz_theta(EAST)      / rho_dz(EAST)
-    theta(NORTHEAST) = rho_dz_theta(NORTHEAST) / rho_dz(NORTHEAST)
-    theta(NORTH)     = rho_dz_theta(NORTH)     / rho_dz(NORTH)
+         ! Calculate gradients
+         gradB(RT+1) = (b%bernoulli(idE_i) - b%bernoulli(id_i))   / le(RT+1)
+         gradB(DG+1) = (b%bernoulli(id_i)  - b%bernoulli(idNE_i)) / le(DG+1)
+         gradB(UP+1) = (b%bernoulli(idN_i) - b%bernoulli(id_i))   / le(UP+1)
 
-    ! Interpolate potential temperature to edges
-    theta_e(RT+1) = interp (theta(0), theta(EAST))      
-    theta_e(DG+1) = interp (theta(0), theta(NORTHEAST)) 
-    theta_e(UP+1) = interp (theta(0), theta(NORTH))     
+         gradE(RT+1) = (b%exner(idE_i) - b%exner(id_i))   / le(RT+1)
+         gradE(DG+1) = (b%exner(id_i)  - b%exner(idNE_i)) / le(DG+1)
+         gradE(UP+1) = (b%exner(idN_i) - b%exner(id_i))   / le(UP+1)
 
-    ! Calculate gradients
-    gradB = gradi_e (bernoulli, dom, i, j, offs, dims)
-    gradE = gradi_e (exner,     dom, i, j, offs, dims)
-
-    ! Trend
-    dvelo(EDGE*id+RT+1:EDGE*id+UP+1) = dvelo(EDGE*id+RT+1:EDGE*id+UP+1) / dom%len%elts(EDGE*id+RT+1:EDGE*id+UP+1) &
-         - gradB - theta_e * gradE
+         ! Trend
+         do e = 1, EDGE
+            b%dvelo(EDGE*id+e) = b%dvelo(EDGE*id+e) / le(e) - gradB(e) - theta_e(e) * gradE(e)
+         end do
+       end associate
+    end do
   end subroutine du_grad
 
 

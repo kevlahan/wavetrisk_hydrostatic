@@ -17,15 +17,15 @@ module multi_level_mod
        layer_fluxes, layer_lap, nu_trend, rotational_diffusion, set_divu, set_nu_trend, swap_diffusion_layer, velo_diffusion
   use init_mod,             only : u_source
   use mask_mod,             only : restricted_node
-  use ops_mod,              only : du_grad, du_source, MAX_FLUX_BLOCK, post_step1, Qperp, rskip, RSKIP_GRAD, rskip_on, &
-       scalar_trend, set_flux_block, step1
+  use ops_mod,              only : du_grad, du_source, MAX_FLUX_BLOCK, MAX_VELO_BLOCK, n_velo_blk, post_step1, Qperp, rskip, &
+       RSKIP_GRAD, rskip_on, scalar_trend, set_flux_block, step1, velo_blk
   use patch_mod,            only : PATCH_SIZE
   use utils_mod,            only : fit_scratch, swap_array
   use zero_poison_mod,      only : poison_trend
 
   use dyn_arrays, only : Float_Array
   use domain_mod, only : Domain, Float_Field, grid, bernoulli, exner, exner_fun, ke, qe, mean_m, mean_t, sol_mean, &
-       horiz_flux, h_mflux, h_flux, divu, dvelo, mass, temp, velo, scalar, vort, idx
+       horiz_flux, h_mflux, h_flux, divu, dvelo, mass, temp, velo, vort, idx
 
   implicit none
 
@@ -253,6 +253,7 @@ contains
           call basic_compute (q, dq, k, l)
           call swap_context (k)
        end do
+       if (l < level_end) call restrict_bernoulli_exner (q, dq, l)
        call publish_all_layers (l)
        call scalar_trends (dq(scalars(1):scalars(2),:), l)
        if (l > level_start) call update_bdry__start (dq(scalars(1):scalars(2),:), l, rows=[ALL_ROWS])
@@ -262,12 +263,8 @@ contains
           call swap_context (k)
        end do
     end do
-    do k = 1, zlevels
-       call swap_context (k)
-       call velocity_trend_grad (q, dq, k)
-       if (k < zlevels) call swap_context (k)
-    end do
-    ! The shared fields keep the top layer's values, as after the per-layer loop.
+    call velocity_trend_grad (q, dq)
+    call swap_context (zlevels) ! the shared fields keep the top layer's values
     call restrict_velocity_trend (dq)
   end subroutine layered_trend
 
@@ -280,9 +277,9 @@ contains
     integer :: d, l
     do l = level_end-1, level_start, -1
        do d = 1, size (grid)
-          dvelo => f%data(d)%elts
+          n_velo_blk = 1
+          velo_blk(1)%dvelo => f%data(d)%elts
           call apply_interscale_d (du_restr, grid(d), l, z_null, 0, 0)
-          nullify (dvelo)
        end do
     end do
     f%bdry_uptodate = .false.
@@ -295,23 +292,26 @@ contains
     ! half-edges, from level_end-1 down. The coarse velocity update of each RK stage is then the restriction of the fine
     ! one, as for the scalars (whose flux divergence is restricted): coarse = restricted fine after every stage
     type(Float_Field), target, intent(inout) :: dq(1:N_VARIABLE,1:zlevels)
-    integer :: d, k, l
+    integer :: d, k, l, m
 
-    do k = 1, zlevels
-       do l = level_end-1, level_start, -1
-          do d = 1, size (grid)
-             dvelo => dq(S_VELO,k)%data(d)%elts
+    do d = 1, size (grid)
+       do k = 1, zlevels, MAX_VELO_BLOCK
+          n_velo_blk = min (MAX_VELO_BLOCK, zlevels-k+1)
+          do m = 1, n_velo_blk
+             velo_blk(m)%dvelo => dq(S_VELO,k+m-1)%data(d)%elts
+          end do
+          do l = level_end-1, level_start, -1
              call apply_interscale_d (du_restr, grid(d), l, z_null, 0, 0)
-             nullify (dvelo)
           end do
        end do
-       dq(S_VELO,k)%bdry_uptodate = .false.
     end do
+    dq(S_VELO,:)%bdry_uptodate = .false.
   end subroutine restrict_velocity_trend
 
 
   subroutine du_restr (dom, i_par, j_par, i_chd, j_chd, zlev, offs_par, dims_par, offs_chd, dims_chd)
-    ! R_u of an edge field (dvelo) at parent edge (i_par, j_par): the mean of its two child half-edges, where they are kept
+    ! R_u of the edge fields dvelo of velo_blk at parent edge (i_par, j_par): the mean of its two child half-edges, where they are
+    ! kept (ops_mod, BLOCKS OF FIELDS)
     type(Domain), intent(inout) :: dom
     integer,      intent(in)    :: i_par, j_par, i_chd, j_chd, zlev
     integer,      intent(in)    :: offs_par(N_BDRY+1), offs_chd(N_BDRY+1)
@@ -324,12 +324,22 @@ contains
     idNE_chd = idx (i_chd+1, j_chd+1, offs_chd, dims_chd)
     idN_chd  = idx (i_chd,   j_chd+1, offs_chd, dims_chd)
     ! Restriction (mask logic): kept child half-edges (ADJZONE) are restricted onto the parent edge
-    if (dom%mask_e%elts(EDGE*id_chd+RT+1) >= ADJZONE) &
-         dvelo(EDGE*id_par+RT+1) = 0.5_dp * (dvelo(EDGE*id_chd+RT+1) + dvelo(EDGE*idE_chd+RT+1))
-    if (dom%mask_e%elts(EDGE*id_chd+DG+1) >= ADJZONE) &
-         dvelo(EDGE*id_par+DG+1) = 0.5_dp * (dvelo(EDGE*id_chd+DG+1) + dvelo(EDGE*idNE_chd+DG+1))
-    if (dom%mask_e%elts(EDGE*id_chd+UP+1) >= ADJZONE) &
-         dvelo(EDGE*id_par+UP+1) = 0.5_dp * (dvelo(EDGE*id_chd+UP+1) + dvelo(EDGE*idN_chd+UP+1))
+    if (dom%mask_e%elts(EDGE*id_chd+RT+1) >= ADJZONE) call mean (EDGE*id_par+RT+1, EDGE*id_chd+RT+1, EDGE*idE_chd +RT+1)
+    if (dom%mask_e%elts(EDGE*id_chd+DG+1) >= ADJZONE) call mean (EDGE*id_par+DG+1, EDGE*id_chd+DG+1, EDGE*idNE_chd+DG+1)
+    if (dom%mask_e%elts(EDGE*id_chd+UP+1) >= ADJZONE) call mean (EDGE*id_par+UP+1, EDGE*id_chd+UP+1, EDGE*idN_chd +UP+1)
+
+  contains
+
+    subroutine mean (e, e1, e2)
+      ! Parent edge e, its half-edges e1 and e2
+      integer, intent(in) :: e, e1, e2
+
+      integer :: m
+
+      do m = 1, n_velo_blk
+         velo_blk(m)%dvelo(e) = 0.5_dp * (velo_blk(m)%dvelo(e1) + velo_blk(m)%dvelo(e2))
+      end do
+    end subroutine mean
   end subroutine du_restr
 
 
@@ -459,16 +469,8 @@ contains
        call apply_to_penta_d (post_step1, grid(d), l, z_null)
        nullify (mass, velo, temp, mean_m, mean_t, ke, qe, vort)
 
-       ! Compute or restrict Bernoulli, Exner and fluxes
+       ! Restrict the fluxes (Bernoulli and Exner: restrict_bernoulli_exner)
        if (l < level_end) then
-          scalar => grid(d)%bernoulli%elts
-          call cpt_or_restr_scalar (grid(d), l)
-          nullify (scalar)
-
-          scalar => exner_fun(k)%data(d)%elts
-          call cpt_or_restr_scalar (grid(d), l)
-          nullify (scalar)
-          
           do v = scalars(1), scalars(2)
              h_flux => horiz_flux(v)%data(d)%elts
              call cpt_or_restr_flux (grid(d), l, dq(v,k)%data(d)%elts, MINUS_DIV) ! the tendency at level l+1
@@ -543,63 +545,79 @@ contains
   end subroutine velocity_trend_source
 
 
-  subroutine velocity_trend_grad (q, dq, k)
+  subroutine set_velo_block (q, dq, k1, d)
+    ! The block of the velocity trend's kernels is layers k1, k1+1, .. on Domain d (at most MAX_VELO_BLOCK), whose own fields are
+    ! in their storage (not swapped in)
+    implicit none
+    type(Float_Field), target, intent(in) :: q(1:N_VARIABLE,1:zlevels), dq(1:N_VARIABLE,1:zlevels)
+    integer,                   intent(in) :: d, k1
+
+    integer :: k, m
+
+    n_velo_blk = min (MAX_VELO_BLOCK, zlevels-k1+1)
+    do m = 1, n_velo_blk
+       k = k1 + m - 1
+       velo_blk(m)%dvelo     => dq(S_VELO,k)%data(d)%elts
+       velo_blk(m)%mass      => q(S_MASS,k)%data(d)%elts
+       velo_blk(m)%temp      => q(S_TEMP,k)%data(d)%elts
+       velo_blk(m)%mean_m    => sol_mean(S_MASS,k)%data(d)%elts
+       velo_blk(m)%mean_t    => sol_mean(S_TEMP,k)%data(d)%elts
+       velo_blk(m)%bernoulli => layer_bern(k)%data(d)%elts
+       velo_blk(m)%exner     => exner_fun(k)%data(d)%elts
+    end do
+  end subroutine set_velo_block
+
+
+  subroutine velocity_trend_grad (q, dq)
     ! Evaluate complete velocity trend by adding gradient terms to previously calculated source terms on entire grid
     
     implicit none
     
     type(Float_Field), target, intent(inout) :: q(1:N_VARIABLE,1:zlevels), dq(1:N_VARIABLE,1:zlevels)
-    integer,                   intent(in)    :: k
 
-    integer :: d, p
+    integer :: d, k, p
 
     do d = 1, size(grid)
-       mass      => q(S_MASS,k)%data(d)%elts
-       temp      => q(S_TEMP,k)%data(d)%elts
-       mean_m    => sol_mean(S_MASS,k)%data(d)%elts
-       mean_t    => sol_mean(S_TEMP,k)%data(d)%elts
-       dvelo     => dq(S_VELO,k)%data(d)%elts
-       exner     => exner_fun(k)%data(d)%elts
-       bernoulli => grid(d)%bernoulli%elts
        call rskip_set (d, level_start) ! the flags are zero at level_end
-       do p = MIN_LEVEL_PATCH+1, grid(d)%patch%length
-          call compute_owned_onescale_to_patch (du_grad, grid(d), p-1, k, 0, 0)
+       do k = 1, zlevels, MAX_VELO_BLOCK
+          call set_velo_block (q, dq, k, d)
+          do p = MIN_LEVEL_PATCH+1, grid(d)%patch%length
+             call compute_owned_onescale_to_patch (du_grad, grid(d), p-1, z_null, 0, 0)
+          end do
        end do
        rskip_on = .false.
-       nullify (mass, temp, mean_m, mean_t, dvelo, exner, bernoulli)
     end do
-    dq(S_VELO,k)%bdry_uptodate = .false.
+    dq(S_VELO,:)%bdry_uptodate = .false.
   end subroutine velocity_trend_grad
 
 
-  subroutine cpt_or_restr_scalar (dom, l)
-    ! Restrict scalar if possible for grad(scalar) computation
+  subroutine restrict_bernoulli_exner (q, dq, l)
+    ! Restricts Bernoulli and Exner of every layer from level l+1 to level l, for their gradients in du_grad
 
     implicit none
 
-    type(Domain), intent(inout) :: dom
-    integer,      intent(in)    :: l
+    type(Float_Field), target, intent(in) :: q(1:N_VARIABLE,1:zlevels), dq(1:N_VARIABLE,1:zlevels)
+    integer,                   intent(in) :: l
 
-    integer                     :: j, p_par, c, p_chd
-    logical, dimension(N_CHDRN) :: restrict
+    integer :: c, d, j, k, p_par
 
-    do j = 1, dom%lev(l)%length
-       p_par = dom%lev(l)%elts(j)
-       restrict = .false.
-       do c = 1, N_CHDRN
-          p_chd = dom%patch%elts(p_par+1)%children(c)
-          if (p_chd > 0) restrict(c) = .true.
-       end do
-       do c = 1, N_CHDRN
-          if (restrict(c)) then
-             call apply_interscale_to_patch3 (scalar_cpt_restr, dom, p_par, c, z_null, 0, 1)
-          end if
+    do d = 1, size(grid)
+       do k = 1, zlevels, MAX_VELO_BLOCK
+          call set_velo_block (q, dq, k, d)
+          do j = 1, grid(d)%lev(l)%length
+             p_par = grid(d)%lev(l)%elts(j)
+             do c = 1, N_CHDRN
+                if (grid(d)%patch%elts(p_par+1)%children(c) > 0) &
+                     call apply_interscale_to_patch3 (scalar_cpt_restr, grid(d), p_par, c, z_null, 0, 1)
+             end do
+          end do
        end do
     end do
-  end subroutine cpt_or_restr_scalar
+  end subroutine restrict_bernoulli_exner
 
 
   subroutine scalar_cpt_restr (dom, p_chd, i_par, j_par, i_chd, j_chd, zlev, offs_par, dims_par, offs_chd, dims_chd)
+    ! Bernoulli and Exner at a parent node, from its child (ops_mod, BLOCKS OF FIELDS)
     
     implicit none
     
@@ -608,13 +626,17 @@ contains
     integer,      intent(in)    :: offs_par(N_BDRY+1), offs_chd(N_BDRY+1)
     integer,      intent(in)    :: dims_par(2,N_BDRY+1), dims_chd(2,N_BDRY+1)
 
-    integer :: id_par, id_chd
+    integer :: id_par, id_chd, m
 
     id_chd = idx (i_chd, j_chd, offs_chd, dims_chd)
     id_par = idx (i_par, j_par, offs_par, dims_par)
 
     ! Copy the child value to the parents that the restriction sets (mask_mod set_restriction)
-    if (restricted_node (dom, id_par)) scalar(id_par+1) = scalar(id_chd+1)
+    if (.not. restricted_node (dom, id_par)) return
+    do m = 1, n_velo_blk
+       velo_blk(m)%bernoulli(id_par+1) = velo_blk(m)%bernoulli(id_chd+1)
+       velo_blk(m)%exner    (id_par+1) = velo_blk(m)%exner    (id_chd+1)
+    end do
   end subroutine scalar_cpt_restr
 
 

@@ -389,7 +389,7 @@ contains
     ! level_start..level_end-1, from the masks of this trend evaluation. Each mark repeats the gate of the restriction or of
     ! the kernel it stands for (in multi_level_mod but for B_A), through the same traversal:
     !   B_A  the R_F edges: build_restriction_plan (the restricted parent edges of a child patch)
-    !   B_NR the nodes cpt_or_restr_scalar sets: scalar_cpt_restr through apply_interscale_to_patch3 (0, 1)
+    !   B_NR the nodes restrict_bernoulli_exner sets: scalar_cpt_restr through apply_interscale_to_patch3 (0, 1)
     !   B_V  the parent edges restrict_velocity_trend sets: du_restr through apply_interscale_d (0, 0)
     !   B_S  the nodes where velocity_trend_source calls u_source: once_velocity_sweep and u_source_cpt_restr
     !   B_QN the nodes whose qe a u_source reads: Qperp at node (i,j) reads the qe of the edges owned by (i+-1, j+-1)
