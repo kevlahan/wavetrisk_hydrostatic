@@ -22,19 +22,25 @@ module ops_mod
   implicit none
 
   private
-  public :: post_step1, step1, scalar_trend, du_grad, du_source, Qperp
+  public :: post_step1, step1, flux_div, scalar_trend, du_grad, du_source, Qperp
   public :: MAX_FLUX_BLOCK, set_flux_block
 
-  ! BLOCKS OF FIELDS (as in wavelet_mod). The neighbours and the area of a node are the same for every layer and variable, so
-  ! scalar_trend visits a node once for the fields flux_blk(1:n_flux_blk): every scalar of a block of layers, which
-  ! set_flux_block chooses (one Domain's part of them). No field reads another, so the results do not depend on the block
+  ! BLOCKS OF FIELDS (as in wavelet_mod). The neighbours, lengths and area of a node are the same for every layer and variable, so
+  ! step1 (itype 1 and 5), flux_div and scalar_trend visit a node once for the fields flux_blk(1:n_flux_blk): every variable of a
+  ! block of layers, which set_flux_block chooses (one Domain's part of them). No field reads another, so the results do not
+  ! depend on the block
   type :: Flux_Field
-     real(dp), pointer, contiguous :: flux(:)  => null () ! horizontal flux of a scalar in a layer
-     real(dp), pointer, contiguous :: trend(:) => null () ! the scalar's trend
+     real(dp), pointer, contiguous :: flux(:) => null () ! horizontal flux
+     real(dp), pointer, contiguous :: x(:)    => null () ! the scalar (step1 itype 1) or velocity (itype 5) of the flux
+     real(dp), pointer, contiguous :: div(:)  => null () ! + div (flux) (flux_div) or - div (flux) (scalar_trend)
   end type Flux_Field
   integer, parameter :: MAX_FLUX_BLOCK = 16
   type(Flux_Field)   :: flux_blk(MAX_FLUX_BLOCK)
   integer            :: n_flux_blk = 0
+
+  interface set_flux_block
+     procedure :: set_flux_block_0, set_flux_block_2
+  end interface set_flux_block
 
   ! RESTRICTION-COVERED COARSE WORK. At a level l < level_end, restriction overwrites the coarse values below a refined region
   ! before anything reads them: the scalar fluxes at the edges of the flux restriction R_F (cpt_or_restr_flux), Bernoulli and
@@ -62,7 +68,7 @@ contains
   
   subroutine step1 (dq, q, dom, p, zlev, itype)
     ! itype = 0 is standard computation of all quantities
-    ! itype = 1 computes only scalar flux of pointer scalar
+    ! itype = 1 computes only the gradient flux of the scalars of flux_blk, itype = 5 the flux of its velocities (BLOCKS OF FIELDS)
     ! itype = 9 computes only the vorticity and the potential vorticity (qe) of itype 0, with the same arithmetic
     !
     ! Computes at the computed nodes only (domain_ops_mod, COMPUTED NODES): comput runs at node id where the node or one
@@ -265,10 +271,11 @@ contains
       logical, intent(in), optional :: with_SW
       
       integer  :: idE, idN, idNE, idS, idSW, idW
-      integer  :: d, id_i, idE_i, idN_i, idNE_i, idS_i, idW_i, k
+      integer  :: d, id_i, idE_i, idN_i, idNE_i, idS_i, idW_i, k, m
       real(dp) :: circ_LORT, circ_UPLT, Phi_k, dz, dz0
       real(dp) :: u_prim_UP_E, u_prim_RT_N
       real(dp) :: csq(0:EDGE) , phi(0:EDGE) 
+      real(dp) :: le(EDGE), pe(EDGE) ! primal and dual lengths of the node's edges
       real(dp) :: pv_mass(4)
       logical  :: do_SW
 
@@ -292,7 +299,11 @@ contains
       ! Restriction-covered coarse node (RESTRICTION-COVERED COARSE WORK)
       if (rskip_on .and. .not. do_SW) then
          if ((itype == 1 .or. itype == 5) .and. btest (rskip(id+1), RSKIP_FLUX)) then
-            if (ZERO_POISON_BUILD) h_flux(EDGE*id+RT+1:EDGE*id+UP+1) = ieee_value (1.0_dp, ieee_quiet_nan)
+            if (ZERO_POISON_BUILD) then
+               do m = 1, n_flux_blk
+                  flux_blk(m)%flux(EDGE*id+RT+1:EDGE*id+UP+1) = ieee_value (1.0_dp, ieee_quiet_nan)
+               end do
+            end if
             return
          elseif ((itype == 0 .or. itype == 9) .and. btest (rskip(id+1), RSKIP_STEP1)) then
             call comput_vort_only
@@ -316,10 +327,16 @@ contains
          phi = 1.0_dp
       end if
 
-      if (itype == 1) then ! scalar gradient flux         
-         h_flux(EDGE*id+RT+1) = (scalar(idE_i) - scalar(id_i))   / dom%len%elts(EDGE*id+RT+1) * dom%pedlen%elts(EDGE*id+RT+1)
-         h_flux(EDGE*id+DG+1) = (scalar(id_i)  - scalar(idNE_i)) / dom%len%elts(EDGE*id+DG+1) * dom%pedlen%elts(EDGE*id+DG+1)
-         h_flux(EDGE*id+UP+1) = (scalar(idN_i) - scalar(id_i))   / dom%len%elts(EDGE*id+UP+1) * dom%pedlen%elts(EDGE*id+UP+1)
+      if (itype == 1) then ! scalar gradient flux
+         le = dom%len%elts   (EDGE*id+RT+1:EDGE*id+UP+1)
+         pe = dom%pedlen%elts(EDGE*id+RT+1:EDGE*id+UP+1)
+         do m = 1, n_flux_blk
+            associate (x => flux_blk(m)%x, flux => flux_blk(m)%flux)
+              flux(EDGE*id+RT+1) = (x(idE_i) - x(id_i))   / le(RT+1) * pe(RT+1)
+              flux(EDGE*id+DG+1) = (x(id_i)  - x(idNE_i)) / le(DG+1) * pe(DG+1)
+              flux(EDGE*id+UP+1) = (x(idN_i) - x(id_i))   / le(UP+1) * pe(UP+1)
+            end associate
+         end do
       elseif (itype == 2) then ! external pressure gradient flux, (H + eta^n) grad(eta^(n+1)) * edge_length, in elliptic operator
          csq(0) = abs (topography%data(d)%elts(id_i))   * phi(0) + mass(id_i)
          csq(1) = abs (topography%data(d)%elts(idE_i))  * phi(1) + mass(idE_i)
@@ -355,9 +372,14 @@ contains
          end do
          h_flux(EDGE*id+RT+1:EDGE*id+UP+1) = h_flux(EDGE*id+RT+1:EDGE*id+UP+1) * dom%pedlen%elts(EDGE*id+RT+1:EDGE*id+UP+1) 
       elseif (itype == 5) then ! divu
-         h_flux(EDGE*id+RT+1) = velo(EDGE*id+RT+1) * dom%pedlen%elts(EDGE*id+RT+1)
-         h_flux(EDGE*id+DG+1) = velo(EDGE*id+DG+1) * dom%pedlen%elts(EDGE*id+DG+1)
-         h_flux(EDGE*id+UP+1) = velo(EDGE*id+UP+1) * dom%pedlen%elts(EDGE*id+UP+1)
+         pe = dom%pedlen%elts(EDGE*id+RT+1:EDGE*id+UP+1)
+         do m = 1, n_flux_blk
+            associate (u => flux_blk(m)%x, flux => flux_blk(m)%flux)
+              flux(EDGE*id+RT+1) = u(EDGE*id+RT+1) * pe(RT+1)
+              flux(EDGE*id+DG+1) = u(EDGE*id+DG+1) * pe(DG+1)
+              flux(EDGE*id+UP+1) = u(EDGE*id+UP+1) * pe(UP+1)
+            end associate
+         end do
       elseif (itype == 7) then ! mass flux (for vertical velocity)
          dz0 = mass(id+1) + mean_m(id+1)
 
@@ -567,10 +589,11 @@ contains
       implicit none
       
       integer  :: d, idS, idSW, idW
-      integer  :: id_i, idS_i, idSW_i, idW_i, k
+      integer  :: id_i, idS_i, idSW_i, idW_i, k, m
       integer  :: id_rhodz(0:SOUTHWEST)
       real(dp) :: circ_SW_LORT, circ_SW_UPLT, u_prim_RT_SW, u_prim_UP_SW, dz, dz0
       real(dp) :: csq(0:EDGE), phi(0:EDGE)
+      real(dp) :: le(EDGE), pe(EDGE) ! primal and dual lengths of the edges W, SW and S
       real(dp) :: pv_mass(2)
 
       d = dom%id + 1
@@ -594,12 +617,15 @@ contains
       end if
 
       if (itype == 1) then ! scalar gradient flux
-         h_flux(EDGE*idW+RT+1)  = -(scalar(idW_i) - scalar(id_i))   / dom%len%elts(EDGE*idW+RT+1)  &
-              * dom%pedlen%elts(EDGE*idW+RT+1)
-         h_flux(EDGE*idSW+DG+1) = -(scalar(id_i)  - scalar(idSW_i)) / dom%len%elts(EDGE*idSW+DG+1) &
-              * dom%pedlen%elts(EDGE*idSW+DG+1)
-         h_flux(EDGE*idS+UP+1)  = -(scalar(idS_i) - scalar(id_i))   / dom%len%elts(EDGE*idS+UP+1)  &
-              * dom%pedlen%elts(EDGE*idS+UP+1)
+         le = [dom%len%elts   (EDGE*idW+RT+1), dom%len%elts   (EDGE*idSW+DG+1), dom%len%elts   (EDGE*idS+UP+1)]
+         pe = [dom%pedlen%elts(EDGE*idW+RT+1), dom%pedlen%elts(EDGE*idSW+DG+1), dom%pedlen%elts(EDGE*idS+UP+1)]
+         do m = 1, n_flux_blk
+            associate (x => flux_blk(m)%x, flux => flux_blk(m)%flux)
+              flux(EDGE*idW +RT+1) = -(x(idW_i) - x(id_i))   / le(RT+1) * pe(RT+1)
+              flux(EDGE*idSW+DG+1) = -(x(id_i)  - x(idSW_i)) / le(DG+1) * pe(DG+1)
+              flux(EDGE*idS +UP+1) = -(x(idS_i) - x(id_i))   / le(UP+1) * pe(UP+1)
+            end associate
+         end do
       elseif (itype == 2) then ! external pressure gradient flux, (H + eta^n) grad(eta^(n+1)) * edge_length, in elliptic operator
          csq(0) = abs (topography%data(d)%elts(id_i))   * phi(0) + mass(id_i)
          csq(1) = abs (topography%data(d)%elts(idW_i))  * phi(1) + mass(idW_i)
@@ -639,9 +665,13 @@ contains
          h_flux(EDGE*idSW+DG+1) = h_flux(EDGE*idSW+DG+1) * dom%pedlen%elts(EDGE*idSW+DG+1) 
          h_flux(EDGE*idS+UP+1)  = h_flux(EDGE*idS+UP+1)  * dom%pedlen%elts(EDGE*idS+UP+1)  
       elseif (itype == 5) then ! divu
-         h_flux(EDGE*idW+RT+1)  = velo(EDGE*idW+RT+1)  * dom%pedlen%elts(EDGE*idW+RT+1) 
-         h_flux(EDGE*idSW+DG+1) = velo(EDGE*idSW+DG+1) * dom%pedlen%elts(EDGE*idSW+DG+1)
-         h_flux(EDGE*idS+UP+1)  = velo(EDGE*idS+UP+1)  * dom%pedlen%elts(EDGE*idS+UP+1)
+         do m = 1, n_flux_blk
+            associate (u => flux_blk(m)%x, flux => flux_blk(m)%flux)
+              flux(EDGE*idW +RT+1) = u(EDGE*idW +RT+1) * dom%pedlen%elts(EDGE*idW +RT+1)
+              flux(EDGE*idSW+DG+1) = u(EDGE*idSW+DG+1) * dom%pedlen%elts(EDGE*idSW+DG+1)
+              flux(EDGE*idS +UP+1) = u(EDGE*idS +UP+1) * dom%pedlen%elts(EDGE*idS +UP+1)
+            end associate
+         end do
       elseif (itype == 7) then ! mass flux for vertical velocity
          dz0 = mass(id+1) + mean_m(id+1)
 
@@ -939,11 +969,11 @@ contains
   end subroutine post_step1
 
 
-  subroutine scalar_trend (dom, i, j, zlev, offs, dims)
-    ! Tendencies of scalars from their fluxes: trend = - div (flux) (MINUS_DIV of cpt_or_restr_flux) (BLOCKS OF FIELDS)
-    
+  subroutine flux_div (dom, i, j, zlev, offs, dims)
+    ! Divergence of the fluxes: + div (flux) (PLUS_DIV of cpt_or_restr_flux) (BLOCKS OF FIELDS)
+
     implicit none
-    
+
     type(Domain), intent(inout) :: dom
     integer,      intent(in)    :: i, j, zlev
     integer,      intent(in)    :: offs(N_BDRY+1)
@@ -959,16 +989,50 @@ contains
     hex_inv = dom%areas%elts(id+1)%hex_inv
 
     do m = 1, n_flux_blk
-       flux_blk(m)%trend(id+1) = - div_at (flux_blk(m)%flux, id, idW, idS, idSW, hex_inv)
+       flux_blk(m)%div(id+1) = div_at (flux_blk(m)%flux, id, idW, idS, idSW, hex_inv)
+    end do
+  end subroutine flux_div
+
+
+  subroutine scalar_trend (dom, i, j, zlev, offs, dims)
+    ! Tendencies of scalars from their fluxes: - div (flux) (MINUS_DIV of cpt_or_restr_flux) (BLOCKS OF FIELDS)
+    
+    implicit none
+    
+    type(Domain), intent(inout) :: dom
+    integer,      intent(in)    :: i, j, zlev
+    integer,      intent(in)    :: offs(N_BDRY+1)
+    integer,      intent(in)    :: dims(2,N_BDRY+1)
+
+    integer :: id, m
+
+    call flux_div (dom, i, j, zlev, offs, dims)
+    id = idx (i, j, offs, dims)
+    do m = 1, n_flux_blk
+       flux_blk(m)%div(id+1) = - flux_blk(m)%div(id+1)
     end do
   end subroutine scalar_trend
 
 
-  subroutine set_flux_block (flux, trend, k1, d)
-    ! The block of fields is every scalar of layers k1, k1+1, .. on Domain d (at most MAX_FLUX_BLOCK/number of scalars layers)
+  subroutine set_flux_block_0 (flux, d, x)
+    ! The block of fields is one flux on Domain d and the field x it is computed from
     implicit none
-    type(Float_Field), intent(in), target :: flux(:,:), trend(:,:)
-    integer,           intent(in)         :: d, k1
+    type(Float_Field), intent(in), target :: flux, x
+    integer,           intent(in)         :: d
+
+    n_flux_blk = 1
+    flux_blk(1)%flux => flux%data(d)%elts
+    flux_blk(1)%x    => x%data(d)%elts
+  end subroutine set_flux_block_0
+
+
+  subroutine set_flux_block_2 (flux, k1, d, x, div)
+    ! The block of fields is every variable of layers k1, k1+1, .. on Domain d (at most MAX_FLUX_BLOCK/number of variables
+    ! layers): the fluxes with the fields x they are computed from or their divergences div
+    implicit none
+    type(Float_Field), intent(in), target           :: flux(:,:)
+    integer,           intent(in)                   :: d, k1
+    type(Float_Field), intent(in), target, optional :: x(:,:), div(:,:)
 
     integer :: k, v
 
@@ -976,11 +1040,12 @@ contains
     do k = k1, min (k1 + MAX_FLUX_BLOCK/size (flux,1) - 1, size (flux,2))
        do v = 1, size (flux,1)
           n_flux_blk = n_flux_blk + 1
-          flux_blk(n_flux_blk)%flux  => flux(v,k)%data(d)%elts
-          flux_blk(n_flux_blk)%trend => trend(v,k)%data(d)%elts
+          flux_blk(n_flux_blk)%flux => flux(v,k)%data(d)%elts
+          if (present (x))   flux_blk(n_flux_blk)%x   => x(v,k)%data(d)%elts
+          if (present (div)) flux_blk(n_flux_blk)%div => div(v,k)%data(d)%elts
        end do
     end do
-  end subroutine set_flux_block
+  end subroutine set_flux_block_2
 
 
   subroutine du_source (dom, i, j, zlev, offs, dims)

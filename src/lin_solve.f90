@@ -858,12 +858,10 @@ contains
 
     ! Compute scalar fluxes
     do d = 1, size(grid)
-       scalar => u%data(d)%elts
-       h_flux => horiz_flux(S_MASS)%data(d)%elts
+       call set_flux_block (horiz_flux(S_MASS), d, u)
        do j = 1, grid(d)%lev(l)%length
           call step1 (dom=grid(d), p=grid(d)%lev(l)%elts(j), itype=1)
        end do
-       nullify (scalar, h_flux)
     end do
     horiz_flux%bdry_uptodate = .false.
     call update_bdry (horiz_flux(S_MASS), l, 960)

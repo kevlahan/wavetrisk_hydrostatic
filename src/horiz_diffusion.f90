@@ -41,18 +41,18 @@ module horiz_diffusion_mod
   use diagnostics_mod,      only : cal_div, post_vort
   use domain_ops_mod,       only : apply_to_penta_d, compute_onescale_to_patch, compute_owned_onescale_to_patch
   use flux_restriction_mod, only : cpt_or_restr_flux, PLUS_DIV, rskip_set
-  use ops_mod,              only : rskip_on, step1
+  use ops_mod,              only : flux_div, MAX_FLUX_BLOCK, rskip_on, set_flux_block, step1
   use utils_mod,            only : fit_scratch, swap_array
   use velo_projection_mod,  only : own_triangle, project_velo, rotu_weight
 
   use dyn_arrays, only : Float_Array
   use domain_mod, only : Domain, Float_Field, grid, divu, dscalar, h_flux, horiz_flux, Laplacian, Laplacian_scalar, &
-       Laplacian_vector, scalar, velo, vort, idx
+       Laplacian_vector, velo, vort, idx
 
   implicit none
 
   private
-  public :: cal_divu_ml, cal_vorticity, fit_diffusion_scratch, free_diffusion_scratch, laplacian_prepass, layer_lap
+  public :: cal_divu_ml, cal_vorticity, fit_diffusion_scratch, free_diffusion_scratch, laplacian_prepass, layer_fluxes, layer_lap
   public :: diffuse, nu_scale, nu_trend, rotational_diffusion, scalar_diffusion_flux, set_divu, set_nu_trend, swap_diffusion_layer
   public :: velo_diffusion
 
@@ -229,134 +229,83 @@ contains
 
   subroutine laplacian_prepass (q, flux)
     ! Divergence of velocity (Laplace_divu /= 0), Laplacian of the scalars (Laplace_sclr == 2) and
-    ! Laplacian of the divergence (Laplace_divu == 2) for all layers. Each chain keeps its per-layer
-    ! order of operations and storage; only the exchanges are batched. Between start_flux_restriction and
+    ! Laplacian of the divergence (Laplace_divu == 2) for all layers. Between start_flux_restriction and
     ! end_flux_restriction only (it uses the marks). flux is work space of the caller: horiz_flux of every layer
     type(Float_Field), target, intent(inout) :: q(1:N_VARIABLE,1:zlevels)
     type(Float_Field), target, intent(inout) :: flux(scalars(1):,1:)
-    integer :: d, j, k, l, v
+
+    type(Float_Field), pointer :: div_u(:,:), lap_divu(:,:) ! (1,layer)
 
     call fit_diffusion_scratch
+    div_u   (1:1,1:zlevels) => layer_divu
+    lap_divu(1:1,1:zlevels) => layer_lapdivu
 
-    ! Divergence of velocity
-    if (Laplace_divu /= 0) then
-       do l = level_end, level_start, -1
-          do k = 1, zlevels
-             do d = 1, size(grid)
-                h_flux => flux(S_MASS,k)%data(d)%elts
-                velo   => q(S_VELO,k)%data(d)%elts
-                call rskip_set (d, l)
-                do j = 1, grid(d)%lev(l)%length
-                   call step1 (dom=grid(d), p=grid(d)%lev(l)%elts(j), itype=5)
-                end do
-                rskip_on = .false.
-                nullify (velo)
-                if (l < level_end) then
-                   call cpt_or_restr_flux (grid(d), l, layer_divu(k)%data(d)%elts, PLUS_DIV)
-                end if
-                nullify (h_flux)
-             end do
-          end do
-          flux(S_MASS,:)%bdry_uptodate = .false.
-          call update_bdry (flux(S_MASS,:), l, 977, rows=Halo_Rows (2, 1))
-          do k = 1, zlevels
-             do d = 1, size(grid)
-                dscalar => layer_divu(k)%data(d)%elts
-                h_flux  => flux(S_MASS,k)%data(d)%elts
-                do j = 1, grid(d)%lev(l)%length
-                   call compute_onescale_to_patch (cal_div, grid(d), grid(d)%lev(l)%elts(j), z_null, 0, 1)
-                end do
-                nullify (dscalar, h_flux)
-             end do
-          end do
-          ! cal_div fills only interior nodes and the first north/east halo row at Domain sides, but the flux
-          ! restriction of the next coarser level reads this level's divergence at a +-2 child stencil, i.e. in
-          ! Domain halos: exchange so every halo holds the owner's value whatever the Domain layout
-          layer_divu%bdry_uptodate = .false.
-          call update_bdry (layer_divu, l, 980, rows=ALL_ROWS)
-       end do
-    end if
-
-    ! Laplacian of scalars
-    if (Laplace_sclr == 2) then
-       do l = level_end, level_start, -1
-          do k = 1, zlevels
-             do d = 1, size(grid)
-                do v = scalars(1), scalars(2)
-                   scalar => q(v,k)%data(d)%elts
-                   h_flux => flux(v,k)%data(d)%elts
-                   call rskip_set (d, l)
-                   do j = 1, grid(d)%lev(l)%length
-                      call step1 (dom=grid(d), p=grid(d)%lev(l)%elts(j), itype=1)
-                   end do
-                   rskip_on = .false.
-                   nullify (scalar, h_flux)
-                end do
-                if (l < level_end) then
-                   do v = scalars(1), scalars(2)
-                      h_flux => flux(v,k)%data(d)%elts
-                      call cpt_or_restr_flux (grid(d), l, layer_lap(v,k)%data(d)%elts, PLUS_DIV)
-                      nullify (h_flux)
-                   end do
-                end if
-             end do
-          end do
-          flux%bdry_uptodate = .false.
-          call update_bdry (flux, l, 971, rows=[Halo_Rows (2, 1)])
-          do k = 1, zlevels
-             do d = 1, size(grid)
-                do v = scalars(1), scalars(2)
-                   dscalar => layer_lap(v,k)%data(d)%elts
-                   h_flux  => flux(v,k)%data(d)%elts
-                   do j = 1, grid(d)%lev(l)%length
-                      call compute_onescale_to_patch (cal_div, grid(d), grid(d)%lev(l)%elts(j), z_null, 0, 1)
-                   end do
-                   nullify (dscalar, h_flux)
-                end do
-             end do
-          end do
-          layer_lap%bdry_uptodate = .false.
-          call update_bdry (layer_lap, l, 972, rows=[ALL_ROWS])
-       end do
-    end if
-
-    ! Laplacian of divergence
-    if (Laplace_divu == 2) then
-       do l = level_end, level_start, -1
-          do k = 1, zlevels
-             do d = 1, size(grid)
-                scalar => layer_divu(k)%data(d)%elts
-                h_flux => flux(S_MASS,k)%data(d)%elts
-                call rskip_set (d, l)
-                do j = 1, grid(d)%lev(l)%length
-                   call step1 (dom=grid(d), p=grid(d)%lev(l)%elts(j), itype=1)
-                end do
-                rskip_on = .false.
-                nullify (scalar, h_flux)
-                if (l < level_end) then
-                   h_flux => flux(S_MASS,k)%data(d)%elts
-                   call cpt_or_restr_flux (grid(d), l, layer_lapdivu(k)%data(d)%elts, PLUS_DIV)
-                   nullify (h_flux)
-                end if
-             end do
-          end do
-          flux(S_MASS,:)%bdry_uptodate = .false.
-          call update_bdry (flux(S_MASS,:), l, 974, rows=Halo_Rows (2, 1))
-          do k = 1, zlevels
-             do d = 1, size(grid)
-                dscalar => layer_lapdivu(k)%data(d)%elts
-                h_flux  => flux(S_MASS,k)%data(d)%elts
-                do j = 1, grid(d)%lev(l)%length
-                   call compute_onescale_to_patch (cal_div, grid(d), grid(d)%lev(l)%elts(j), z_null, 0, 1)
-                end do
-                nullify (dscalar, h_flux)
-             end do
-          end do
-          layer_lapdivu%bdry_uptodate = .false.
-          call update_bdry (layer_lapdivu, l, 975, rows=ALL_ROWS)
-       end do
-    end if
+    if (Laplace_divu /= 0) call flux_divergence (q(S_VELO:S_VELO,:), 5, flux(S_MASS:S_MASS,:), div_u, 977, 980)
+    if (Laplace_sclr == 2) call flux_divergence (q(scalars(1):scalars(2),:), 1, flux, layer_lap, 971, 972)
+    if (Laplace_divu == 2) call flux_divergence (div_u, 1, flux(S_MASS:S_MASS,:), lap_divu, 974, 975)
   end subroutine laplacian_prepass
+
+
+  subroutine flux_divergence (x, itype, flux, div, code_flux, code_div)
+    ! div = divergence of the flux of the fields x (step1 itype 1: of their gradients, 5: of the velocities x) for all levels and
+    ! layers. The codes are those of the exchanges
+    type(Float_Field), target, intent(in)    :: x(:,:) ! (variable,layer)
+    integer,                   intent(in)    :: itype, code_flux, code_div
+    type(Float_Field), target, intent(inout) :: flux(:,:), div(:,:)
+
+    integer :: d, j, k, l
+
+    do l = level_end, level_start, -1
+       call layer_fluxes (x, itype, flux, div, PLUS_DIV, l)
+       flux%bdry_uptodate = .false.
+       call update_bdry (flux, l, code_flux, rows=[Halo_Rows (2, 1)])
+       do d = 1, size(grid)
+          do k = 1, size (x,2), MAX_FLUX_BLOCK/size (x,1)
+             call set_flux_block (flux, k, d, div=div)
+             do j = 1, grid(d)%lev(l)%length
+                call compute_onescale_to_patch (flux_div, grid(d), grid(d)%lev(l)%elts(j), z_null, 0, 1)
+             end do
+          end do
+       end do
+       ! flux_div fills only interior nodes and the first north/east halo row at Domain sides, but the flux
+       ! restriction of the next coarser level reads this level's divergence at a +-2 child stencil, i.e. in
+       ! Domain halos: exchange so every halo holds the owner's value whatever the Domain layout
+       div%bdry_uptodate = .false.
+       call update_bdry (div, l, code_div, rows=[ALL_ROWS])
+    end do
+  end subroutine flux_divergence
+
+
+  subroutine layer_fluxes (x, itype, flux, div, div_sign, l)
+    ! Fluxes of the fields x (step1 itype 1 or 5) at level l for all layers, restricted from level l+1 where it covers level l:
+    ! div = div_sign * div (flux) is current there (cpt_or_restr_flux)
+    type(Float_Field), target, intent(in)    :: x(:,:), div(:,:) ! (variable,layer)
+    integer,                   intent(in)    :: itype, l
+    real(dp),                  intent(in)    :: div_sign
+    type(Float_Field), target, intent(inout) :: flux(:,:)
+
+    integer :: d, j, k, v
+
+    do d = 1, size(grid)
+       call rskip_set (d, l)
+       do k = 1, size (x,2), MAX_FLUX_BLOCK/size (x,1)
+          call set_flux_block (flux, k, d, x=x)
+          do j = 1, grid(d)%lev(l)%length
+             call step1 (dom=grid(d), p=grid(d)%lev(l)%elts(j), itype=itype)
+          end do
+       end do
+       rskip_on = .false.
+
+       if (l == level_end) cycle
+       do k = 1, size (x,2)
+          do v = 1, size (x,1)
+             h_flux => flux(v,k)%data(d)%elts
+             call cpt_or_restr_flux (grid(d), l, div(v,k)%data(d)%elts, div_sign)
+             nullify (h_flux)
+          end do
+       end do
+    end do
+  end subroutine layer_fluxes
 
 
   subroutine set_divu (d)
@@ -595,11 +544,10 @@ contains
        ! Calculate velocity flux
        do d = 1, size(grid)
           h_flux => horiz_flux(S_MASS)%data(d)%elts
-          velo   => q%data(d)%elts
+          call set_flux_block (horiz_flux(S_MASS), d, q)
           do j = 1, grid(d)%lev(l)%length
              call step1 (dom=grid(d), p=grid(d)%lev(l)%elts(j), itype=5)
           end do
-          nullify (velo)
           if (l < level_end) then
              call cpt_or_restr_flux (grid(d), l, divu_f%data(d)%elts, PLUS_DIV)
           end if

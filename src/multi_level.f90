@@ -14,7 +14,7 @@ module multi_level_mod
        compute_onescale_to_patch, compute_owned_onescale_to_patch, kept_owner, compute_patch_and_pole
   use flux_restriction_mod, only : cpt_or_restr_flux, end_flux_restriction, MINUS_DIV, rskip_set, start_flux_restriction
   use horiz_diffusion_mod,  only : cal_vorticity, diffuse, fit_diffusion_scratch, free_diffusion_scratch, laplacian_prepass, &
-       layer_lap, nu_trend, rotational_diffusion, set_divu, set_nu_trend, swap_diffusion_layer, velo_diffusion
+       layer_fluxes, layer_lap, nu_trend, rotational_diffusion, set_divu, set_nu_trend, swap_diffusion_layer, velo_diffusion
   use init_mod,             only : u_source
   use mask_mod,             only : restricted_node
   use ops_mod,              only : du_grad, du_source, MAX_FLUX_BLOCK, post_step1, Qperp, rskip, RSKIP_GRAD, rskip_on, &
@@ -120,26 +120,12 @@ contains
     ! every node of a layer, so it multiplies the trend at the end
     type(Float_Field), target, intent(in)    :: s(scalars(1):,1:)
     type(Float_Field), target, intent(inout) :: dq(1:N_VARIABLE,1:zlevels)
-    integer  :: d, j, k, l, v
+    integer  :: d, k, l, v
     real(dp) :: nu
 
     if (Laplace_sclr /= 0) then
        do l = level_end, level_start, -1
-          do k = 1, zlevels
-             do d = 1, size(grid)
-                do v = scalars(1), scalars(2)
-                   scalar => s(v,k)%data(d)%elts
-                   h_flux => layer_flux(v,k)%data(d)%elts
-                   call rskip_set (d, l)
-                   do j = 1, grid(d)%lev(l)%length
-                      call step1 (dom=grid(d), p=grid(d)%lev(l)%elts(j), itype=1)
-                   end do
-                   rskip_on = .false.
-                   if (l < level_end) call cpt_or_restr_flux (grid(d), l, dq(v,k)%data(d)%elts, MINUS_DIV)
-                   nullify (scalar, h_flux)
-                end do
-             end do
-          end do
+          call layer_fluxes (s, 1, layer_flux, dq(scalars(1):scalars(2),:), MINUS_DIV, l)
           layer_flux%bdry_uptodate = .false.
           call update_bdry (layer_flux, l, 986, rows=[Halo_Rows (2, 1)])
           call zero_degenerate_fluxes (l)
@@ -507,7 +493,7 @@ contains
 
     do d = 1, size(grid)
        do k = 1, zlevels, MAX_FLUX_BLOCK/size (ds,1)
-          call set_flux_block (layer_flux, ds, k, d)
+          call set_flux_block (layer_flux, k, d, div=ds)
           do j = 1, grid(d)%lev(l)%length
              ! The patch nodes and the poles: no trend at the first north/east halo row (computed_runs_mod, zero_unfed_halo)
              call compute_patch_and_pole (scalar_trend, grid(d), grid(d)%lev(l)%elts(j), z_null)
