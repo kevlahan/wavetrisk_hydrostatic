@@ -17,7 +17,7 @@ module checkpoint_mod
   use arch_mod,         only : barrier, comm, glo_id, n_process, owner, rank, cp_load, cp_nbytes
   use comm_mod,         only : domain_load
   use comm_mpi_mod,     only : Halo_Rows, update_bdry
-  use domain_mod,       only : Domain, Float_Field, get_offs_Domain, grid, idx, is_penta, sol, tke, scalar, wav_coeff, wav_tke, wc_s
+  use domain_mod,       only : Domain, Float_Field, get_offs_Domain, grid, idx, is_penta, sol, tke, wav_coeff, wav_tke
   use domain_ops_mod,   only : apply_interscale_d, apply_to_pole_d 
   use init_mod,         only : dump, load
   use mask_mod,         only : stored
@@ -25,7 +25,7 @@ module checkpoint_mod
   use refine_patch_mod, only : check_child_required, check_pole_rings, pole_ring_exists, pole_ring_required, pole_rings_on, &
        supp_refresh, post_refine, refine_patch1, refine_patch2
   use save_index_mod,   only : index_checkpoint
-  use wavelet_mod,      only : Restrict_scalar
+  use wavelet_mod,      only : MAX_BLOCK, Restrict_scalar, set_block
 
   implicit none 
 
@@ -129,7 +129,7 @@ contains
     logical,  intent(in), optional :: prepare_load
     logical,  intent(in), optional :: in_memory ! the regrid: keep the records in memory for load_adapt_mpi, no file
 
-    integer :: d, k, v
+    integer :: d, k, n
     integer :: fid
     integer :: ierr
     character(:), allocatable :: stage
@@ -177,42 +177,19 @@ contains
     ! change the solution (M3.0, 15 Dec 2026).
 
     if (MIN_LEVEL_PATCH > 1) then
+       n = MAX_BLOCK/(scalars(2)-scalars(1)+1) ! layers in a block of scalars
        do d = 1, size(grid)
 
-          do k = zmin, zmax
-             do v = scalars(1), scalars(2)
-
-                scalar => sol(v,k)%data(d)%elts
-                wc_s   => wav_coeff(v,k)%data(d)%elts
-
-                call apply_interscale_d ( &
-                     Restrict_scalar, &
-                     grid(d), &
-                     ROOT_LEVEL, &
-                     k, 0, 1)
-
-                nullify (scalar, wc_s)
-
-             end do
+          do k = 1, zmax-zmin+1, n
+             call set_block (sol(scalars(1):scalars(2),:), wav_coeff(scalars(1):scalars(2),:), k, d)
+             call apply_interscale_d (Restrict_scalar, grid(d), ROOT_LEVEL, z_null, 0, 1)
           end do
 
           if (vert_diffuse) then
-
-             do k = 1, zlevels
-
-                scalar => tke(k)%data(d)%elts
-                wc_s   => wav_tke(k)%data(d)%elts
-
-                call apply_interscale_d ( &
-                     Restrict_scalar, &
-                     grid(d), &
-                     ROOT_LEVEL, &
-                     k, 0, 1)
-
-                nullify (scalar, wc_s)
-
+             do k = 1, zlevels, MAX_BLOCK
+                call set_block (tke, wav_tke, k, d)
+                call apply_interscale_d (Restrict_scalar, grid(d), ROOT_LEVEL, z_null, 0, 1)
              end do
-
           end if
 
        end do

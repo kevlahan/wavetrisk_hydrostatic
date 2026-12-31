@@ -135,7 +135,7 @@
 !      in the inverse transform, level l+1:    s -2..+1           Reconstruct_scalar
 !                                              u -1..+1           Reconstruct_inner_velo
 !         last exchange of the level, 826 ...  TREND_ROWS         every reader after the transform, so that none exchanges again
-!      1001, 1003   split-step increments      -2..+1             Compute_scalar_wavelets_inc: even nodes at i-2, i+2
+!      1001, 1003   split-step increments      -2..+1             Compute_scalar_wavelets: even nodes at i-2, i+2
 !      1002, 1004   their wavelets             -2..+2             Restrict_scalar_inc
 !      968, 977, 971, 974, 986 fluxes          -2..+1             restriction (cpt_or_restr_flux) and divergence over (0,1)
 !      988          Laplacian of rot u         -1..+1             its vorticity (rotational_diffusion)

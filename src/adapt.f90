@@ -16,13 +16,13 @@ module adapt_mod
   use zero_poison_mod,  only : poison_zero, poison_zero1
 
 
-  use domain_mod,  only :  Domain, Float_Field, grid, idx, scalar, sol, velo, &
+  use domain_mod,  only :  Domain, Float_Field, grid, idx, sol, velo, &
        wav_coeff, wc_s, wc_u, wav_tke
 
   use mask_mod,    only : complete_masks, init_masks_zero, mask_active, mask_adjacent, mask_second_neighbours, mask_carriers, &
        set_restriction, unset_restriction
 
-  use wavelet_mod, only : compute_scalar_wavelets, velo_wavelets, &
+  use wavelet_mod, only : compute_scalar_wavelets, MAX_BLOCK, set_block, velo_wavelets, &
        inverse_scalar_transform, inverse_velo_transform, inverse_wavelet_transform, restrict_velo, &
        root_scalar_wavelets, root_velo_wavelets, prepare_root_corner_velo, restrict_increment, split_increment, &
        split_interp_init
@@ -336,7 +336,7 @@ contains
     integer,           optional, intent(in)    :: l_start0
     logical,           optional, intent(in)    :: inverse
 
-    integer :: d, k, l, l_start, v
+    integer :: d, k, l, l_start, n
     logical :: root_details
 
     ! l_start0 = level_start-1 also computes the wavelets of level_start (relative to the level below)
@@ -365,40 +365,26 @@ contains
     call update_bdry (scaling, NONE, 904, rows=state_rows (FORWARD_SCALAR, FORWARD_VELO))
     if (root_details) call prepare_root_corner_velo (scaling(S_VELO,:))
 
-    ! Scalars one layer at a time, so that a layer's wavelets stay in the cache throughout, then the velocity of every layer
-    ! (velo_wavelets: blocks of layers). Layers and variables are independent of each other.
+    ! Scalars, then velocity, in blocks of layers (wavelet_mod, BLOCKS OF FIELDS). Layers and variables are independent of
+    ! each other.
     !
     ! No compress_wavelets afterwards: it would find nothing to set to zero. zero_float clears every wavelet, and the
     ! kernels below write a wavelet only where the mask is >= ADJZONE: each scalar and inner-edge wavelet under its own
     ! mask, the two halves of an outer edge (and their pentagon corrections) under the mask of one half. The other half
     ! has the same mask: mask_mod marks the two halves of a parent edge together, and their wavelets are opposite, so
     ! the tolerance test marks both or neither.
-    do k = 1, size(scaling,2)
-       call zero_float (wavelet(scalars(1):scalars(2),k))
-
-       if (root_details) then
-          do d = 1, size(grid)
-             do v = scalars(1), scalars(2)
-                scalar => scaling(v,k)%data(d)%elts
-                wc_s   => wavelet(v,k)%data(d)%elts
-                call root_scalar_wavelets (grid(d))
-                nullify (scalar, wc_s)
-             end do
-          end do
-       end if
-       do l = l_start, level_end-1
-          do d = 1, size(grid)
-             do v = scalars(1), scalars(2)
-                scalar => scaling(v,k)%data(d)%elts
-                wc_s   => wavelet(v,k)%data(d)%elts
-                call apply_interscale_d (compute_scalar_wavelets, grid(d), l, z_null, 0, 0)
-                nullify (scalar, wc_s)
-             end do
+    call zero_float (wavelet)
+    n = MAX_BLOCK/(scalars(2)-scalars(1)+1) ! layers in a block of scalars
+    do d = 1, size(grid)
+       do k = 1, size(scaling,2), n
+          call set_block (scaling(scalars(1):scalars(2),:), wavelet(scalars(1):scalars(2),:), k, d)
+          if (root_details) call root_scalar_wavelets (grid(d))
+          do l = l_start, level_end-1
+             call apply_interscale_d (compute_scalar_wavelets, grid(d), l, z_null, 0, 0)
           end do
        end do
     end do
 
-    call zero_float (wavelet(S_VELO,:))
     if (root_details) then
        do k = 1, size(scaling,2)
           do d = 1, size(grid)
@@ -611,10 +597,8 @@ contains
 
     do l = l_start, level_end-1
        do d = 1, size(grid)
-          scalar => scaling%data(d)%elts
-          wc_s   => wavelet%data(d)%elts
+          call set_block (scaling, wavelet, d)
           call apply_interscale_d (compute_scalar_wavelets, grid(d), l, z_null, 0, 0)
-          nullify (scalar, wc_s)
        end do
        wavelet%bdry_uptodate = .false.
     end do
@@ -642,19 +626,17 @@ contains
 
     call update_bdry (scaling, NONE, 906, rows=FORWARD_SCALAR)
 
-    do k = 1, size (scaling) ! one layer at a time (WT_after_step)
-       call zero_float (wavelet(k))
-       do l = l_start, level_end-1
-          do d = 1, size(grid)
-             scalar => scaling(k)%data(d)%elts
-             wc_s   => wavelet(k)%data(d)%elts
+    call zero_float (wavelet)
+    do d = 1, size(grid)
+       do k = 1, size (scaling), MAX_BLOCK
+          call set_block (scaling, wavelet, k, d)
+          do l = l_start, level_end-1
              call apply_interscale_d (compute_scalar_wavelets, grid(d), l, z_null, 0, 0)
-             nullify (scalar, wc_s)
           end do
-          wavelet(k)%bdry_uptodate = .false.
        end do
-       call compress_wavelets_scalar (wavelet(k))
     end do
+    wavelet%bdry_uptodate = .false.
+    call compress_wavelets_scalar (wavelet)
     if (present (inverse)) then
        if (.not. inverse) return
     end if

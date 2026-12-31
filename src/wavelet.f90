@@ -25,7 +25,7 @@ module wavelet_mod
   use zero_poison_mod, only : ZERO_POISON_BUILD
   use, intrinsic :: ieee_arithmetic, only : ieee_value, ieee_quiet_nan
 
-  use domain_mod, only : Domain, Float_Field, grid, velo, wav_coeff, wav_tke, wc_s, wc_u, scalar, idx, is_penta, &
+  use domain_mod, only : Domain, Float_Field, grid, velo, wav_coeff, wav_tke, wc_u, scalar, idx, is_penta, &
        nidx, tri_idx, idx2, idx__fast, ed_idx
   use domain_mod, only : root_below_len, root_below_triarea
 
@@ -35,7 +35,7 @@ module wavelet_mod
   private
   public :: forward_wavelet_transform, forward_scalar_transform
   public :: inverse_wavelet_transform, inverse_scalar_transform, inverse_velo_transform
-  public :: Compute_scalar_wavelets, Restrict_velo, velo_wavelets
+  public :: Compute_scalar_wavelets, MAX_BLOCK, Restrict_velo, set_block, velo_wavelets
   public :: Restrict_scalar, scalar_restriction, init_wavelets, set_RF_wgts, set_WT_wgts
   public :: check_m, Prolong_full_weighting, Iu_Base_Wgt
   public :: root_scalar_wavelets, root_velo_wavelets, prepare_root_corner_velo
@@ -47,18 +47,16 @@ module wavelet_mod
   end type col_flags
   type(col_flags), allocatable :: colf(:) ! split_col's flags, per Domain (split_interp_init)
 
-  ! Split steps (restrict_increment): the state on which the increment is being restricted
-  real(dp), dimension(:), pointer :: sstate => null ()
-
   ! BLOCKS OF FIELDS. The neighbours and the interpolation weights of a cell are the same for every layer and variable, and
   ! finding them costs as much as the arithmetic. So the kernels of the inverse transforms (Prolong_scalar,
-  ! Reconstruct_scalar, Reconstruct_outer_velo, Reconstruct_inner_velo) and of the forward velocity transform
-  ! (Compute_velo_wavelets) visit a cell once for a block of fields: they find the indices and weights, then do the
-  ! arithmetic of the fields blk(1:n_blk), one after the other. set_block chooses the fields (one Domain's part of them).
-  ! No field reads another, so the results do not depend on the size of the block.
+  ! Reconstruct_scalar, Reconstruct_outer_velo, Reconstruct_inner_velo), of the forward transforms (Compute_scalar_wavelets,
+  ! Restrict_scalar, Compute_velo_wavelets) and of restrict_increment visit a cell once for a block of fields: they find the
+  ! indices and weights, then do the arithmetic of the fields blk(1:n_blk), one after the other. set_block chooses the fields
+  ! (one Domain's part of them). No field reads another, so the results do not depend on the size of the block.
   type :: Block_Field
-     real(dp), pointer, contiguous :: x(:)  => null () ! values (scalar or velocity)
-     real(dp), pointer, contiguous :: wc(:) => null () ! their wavelets
+     real(dp), pointer, contiguous :: x(:)     => null () ! values (scalar or velocity)
+     real(dp), pointer, contiguous :: wc(:)    => null () ! their wavelets
+     real(dp), pointer, contiguous :: state(:) => null () ! restrict_increment: the state whose increment x is
   end type Block_Field
   integer, parameter :: MAX_BLOCK = 16
   type(Block_Field)  :: blk(MAX_BLOCK)
@@ -67,6 +65,12 @@ module wavelet_mod
   interface set_block
      procedure :: set_block_0, set_block_1, set_block_2
   end interface set_block
+
+  ! The wavelets around an even node and their weights in the lift, which Restrict_scalar adds and Prolong_scalar subtracts
+  type :: Lift_Stencil
+     integer  :: node(12) ! node indices (from 1)
+     real(dp) :: wgt(12), hex_inv
+  end type Lift_Stencil
 
   ! The parent edges and weights that interpolate the velocity at an outer fine edge (outer_velo_stencil)
   type :: Outer_Stencil
@@ -182,7 +186,7 @@ contains
     type(Float_Field), intent(inout), target :: scaling(:,:), wavelet(:,:)
     integer, optional, intent(in)            :: jmin_in, jmax_in
     
-    integer :: d, jmin, jmax, k, l, v
+    integer :: d, jmin, jmax, k, l, n
     
     if (present(jmin_in)) then
        jmin = jmin_in
@@ -203,32 +207,27 @@ contains
 
     call zero_float (wavelet)
     wavelet%bdry_uptodate = .false.
+    n = MAX_BLOCK/(scalars(2)-scalars(1)+1) ! layers in a block of scalars
     
     do l = jmax-1, max (jmin-1, ROOT_LEVEL), -1
        ! Compute scalar wavelet coefficients
        call update_bdry (scaling(scalars(1):scalars(2),:), l+1, 918)
 
-       do k = 1, size(scaling,2)
-          do d = 1, size(grid)
-             do v = scalars(1), scalars(2)
-                scalar => scaling(v,k)%data(d)%elts
-                wc_s   => wavelet(v,k)%data(d)%elts
-                call apply_interscale_d (Compute_scalar_wavelets, grid(d), l, z_null, 0, 0)
-                nullify (scalar, wc_s)
-             end do
+       do d = 1, size(grid)
+          do k = 1, size(scaling,2), n
+             call set_block (scaling(scalars(1):scalars(2),:), wavelet(scalars(1):scalars(2),:), k, d)
+             call apply_interscale_d (Compute_scalar_wavelets, grid(d), l, z_null, 0, 0)
           end do
        end do
        call update_bdry (wavelet(scalars(1):scalars(2),:), l+1, 919)
 
        ! Restrict scalars (sub-sample and lift) and velocity (average) from fine grid l+1 to coarse grid l
-       do k = 1, size(scaling,2)
-          do d = 1, size(grid)
-             do v = scalars(1), scalars(2)
-                scalar => scaling(v,k)%data(d)%elts
-                wc_s   => wavelet(v,k)%data(d)%elts
-                call apply_interscale_d (Restrict_scalar, grid(d), l, z_null, 0, 1) ! +1 to include poles
-                nullify (scalar, wc_s)
-             end do
+       do d = 1, size(grid)
+          do k = 1, size(scaling,2), n
+             call set_block (scaling(scalars(1):scalars(2),:), wavelet(scalars(1):scalars(2),:), k, d)
+             call apply_interscale_d (Restrict_scalar, grid(d), l, z_null, 0, 1) ! +1 to include poles
+          end do
+          do k = 1, size(scaling,2)
              velo => scaling(S_VELO,k)%data(d)%elts
              call apply_interscale_d (Restrict_velo, grid(d), l, z_null, 0, 0)
              nullify (velo)
@@ -242,14 +241,10 @@ contains
 
     if (jmin-1 < ROOT_LEVEL) then ! computational root: scalar wavelets of jmin relative to the level below
        call update_bdry (scaling(scalars(1):scalars(2),:), jmin, 918)
-       do k = 1, size(scaling,2)
-          do d = 1, size(grid)
-             do v = scalars(1), scalars(2)
-                scalar => scaling(v,k)%data(d)%elts
-                wc_s   => wavelet(v,k)%data(d)%elts
-                call root_scalar_wavelets (grid(d))
-                nullify (scalar, wc_s)
-             end do
+       do d = 1, size(grid)
+          do k = 1, size(scaling,2), n
+             call set_block (scaling(scalars(1):scalars(2),:), wavelet(scalars(1):scalars(2),:), k, d)
+             call root_scalar_wavelets (grid(d))
           end do
        end do
        call update_bdry (wavelet(scalars(1):scalars(2),:), jmin, 919)
@@ -317,19 +312,15 @@ contains
 
        ! Compute scalar wavelet coefficients
        do d = 1, size(grid)
-          scalar => scaling%data(d)%elts
-          wc_s   => wavelet%data(d)%elts
+          call set_block (scaling, wavelet, d)
           call apply_interscale_d (Compute_scalar_wavelets, grid(d), l, z_null, 0, 0)
-          nullify (scalar, wc_s)
        end do
        call update_bdry (wavelet, l+1, 922, rows=Halo_Rows (2, 2))
 
        ! Restrict scalars (sub-sample and lift) from fine grid l+1 to coarse grid l
        do d = 1, size(grid)
-          scalar => scaling%data(d)%elts
-          wc_s   => wavelet%data(d)%elts
+          call set_block (scaling, wavelet, d)
           call apply_interscale_d (Restrict_scalar, grid(d), l, z_null, 0, 1) ! +1 to include poles
-          nullify (scalar, wc_s)
        end do
        scaling%bdry_uptodate = .false.
        wavelet%bdry_uptodate = .false.
@@ -371,23 +362,19 @@ contains
        call update_bdry (scaling, l+1, 923, rows=Halo_Rows (2, 1))
 
        ! Compute scalar wavelet coefficients
-       do k = 1, size(scaling)
-          do d = 1, size(grid)
-             scalar => scaling(k)%data(d)%elts
-             wc_s   => wavelet(k)%data(d)%elts
+       do d = 1, size(grid)
+          do k = 1, size(scaling), MAX_BLOCK
+             call set_block (scaling, wavelet, k, d)
              call apply_interscale_d (Compute_scalar_wavelets, grid(d), l, z_null, 0, 0)
-             nullify (scalar, wc_s)
           end do
        end do
        call update_bdry (wavelet, l+1, 924, rows=Halo_Rows (2, 2))
 
        ! Restrict scalars (sub-sample and lift) from fine grid l+1 to coarse grid l
-       do k = 1, size(scaling)
-          do d = 1, size(grid)
-             scalar => scaling(k)%data(d)%elts
-             wc_s   => wavelet(k)%data(d)%elts
+       do d = 1, size(grid)
+          do k = 1, size(scaling), MAX_BLOCK
+             call set_block (scaling, wavelet, k, d)
              call apply_interscale_d (Restrict_scalar, grid(d), l, z_null, 0, 1) ! +1 to include poles
-             nullify (scalar, wc_s)
           end do
        end do
        scaling%bdry_uptodate = .false.
@@ -553,75 +540,36 @@ contains
     implicit none
     type(Float_Field), intent(inout), target :: q(:,:), inc(:,:), wavelet(:,:)
 
-    integer :: d, k, l, v
+    integer :: d, k, l, n
 
+    n = MAX_BLOCK/(scalars(2)-scalars(1)+1) ! layers in a block of scalars
     call zero_float (wavelet(scalars(1):scalars(2),:))
     do l = level_end-1, inc_level_lo (), -1
        call update_bdry (inc(scalars(1):scalars(2),:), l+1, 1001, rows=[Halo_Rows (2, 1)]) ! Interp_node reads i-2 .. i+2
-       do k = 1, size (q,2)
-          do d = 1, size (grid)
-             do v = scalars(1), scalars(2)
-                scalar => inc(v,k)%data(d)%elts
-                wc_s   => wavelet(v,k)%data(d)%elts
-                call apply_interscale_d (Compute_scalar_wavelets_inc, grid(d), l, z_null, 0, 0)
-             end do
+       do d = 1, size (grid)
+          do k = 1, size (q,2), n
+             call set_block (inc(scalars(1):scalars(2),:), wavelet(scalars(1):scalars(2),:), k, d)
+             call apply_interscale_d (Compute_scalar_wavelets, grid(d), l, z_null, 0, 0)
           end do
        end do
        wavelet(scalars(1):scalars(2),:)%bdry_uptodate = .false.
        call update_bdry (wavelet(scalars(1):scalars(2),:), l+1, 1002, rows=[Halo_Rows (2, 2)])
 
-       do k = 1, size (q,2)
-          do d = 1, size (grid)
-             do v = scalars(1), scalars(2)
-                sstate => q(v,k)%data(d)%elts
-                scalar => inc(v,k)%data(d)%elts
-                wc_s   => wavelet(v,k)%data(d)%elts
-                call apply_interscale_d (Restrict_scalar_inc, grid(d), l, z_null, 0, 1) ! +1 to include poles
-             end do
-             sstate => q(S_VELO,k)%data(d)%elts
-             velo   => inc(S_VELO,k)%data(d)%elts
+       do d = 1, size (grid)
+          do k = 1, size (q,2), n
+             call set_block (inc(scalars(1):scalars(2),:), wavelet(scalars(1):scalars(2),:), k, d, state=q(scalars(1):scalars(2),:))
+             call apply_interscale_d (Restrict_scalar_inc, grid(d), l, z_null, 0, 1) ! +1 to include poles
+          end do
+          do k = 1, size (q,2), MAX_BLOCK
+             call set_block (inc(S_VELO,:), wavelet(S_VELO,:), k, d, state=q(S_VELO,:))
              call apply_interscale_d (Restrict_velo_inc, grid(d), l, z_null, 0, 0)
           end do
        end do
        inc%bdry_uptodate = .false. ! level l changed
     end do
-    nullify (sstate, scalar, velo, wc_s)
     q%bdry_uptodate       = .false.
     wavelet%bdry_uptodate = .false.
   end subroutine restrict_increment_2
-
-
-  subroutine Compute_scalar_wavelets_inc (dom, i_par, j_par, i_chd, j_chd, zlev, offs_par, dims_par, offs_chd, dims_chd)
-    ! Compute_scalar_wavelets for restrict_increment: at the odd children with mask >= ADJZONE (the kept wavelets, the ones
-    ! WT_after_step's inverse transform reads)
-    implicit none
-    type(Domain),                   intent(inout) :: dom
-    integer,                        intent(in)    :: i_par, j_par, i_chd, j_chd, zlev
-    integer, dimension(N_BDRY+1),   intent(in)    :: offs_par, offs_chd
-    integer, dimension(2,N_BDRY+1), intent(in)    :: dims_par, dims_chd
-
-    integer :: id_chd, idN_chd, idE_chd, idNE_chd, id2N_chd, id2E_chd, id2S_chd, id2W_chd, id2NE_chd
-
-    id_chd    = idx (i_chd,   j_chd,   offs_chd, dims_chd)
-    idN_chd   = idx (i_chd,   j_chd+1, offs_chd, dims_chd)
-    idE_chd   = idx (i_chd+1, j_chd,   offs_chd, dims_chd)
-    idNE_chd  = idx (i_chd+1, j_chd+1, offs_chd, dims_chd)
-    id2N_chd  = idx (i_chd,   j_chd+2, offs_chd, dims_chd)
-    id2E_chd  = idx (i_chd+2, j_chd,   offs_chd, dims_chd)
-    id2S_chd  = idx (i_chd,   j_chd-2, offs_chd, dims_chd)
-    id2W_chd  = idx (i_chd-2, j_chd,   offs_chd, dims_chd)
-    id2NE_chd = idx (i_chd+2, j_chd+2, offs_chd, dims_chd)
-
-    if (dom%mask_n%elts(idE_chd+1) >= ADJZONE) &
-         wc_s(idE_chd+1)  = scalar(idE_chd+1)  - Interp_node (node_weights (dom, idE_chd), &
-              scalar(id_chd+1), scalar(id2E_chd+1), scalar(id2NE_chd+1), scalar(id2S_chd+1))
-    if (dom%mask_n%elts(idNE_chd+1) >= ADJZONE) &
-         wc_s(idNE_chd+1) = scalar(idNE_chd+1) - Interp_node (node_weights (dom, idNE_chd), &
-              scalar(id2NE_chd+1), scalar(id_chd+1), scalar(id2E_chd+1), scalar(id2N_chd+1))
-    if (dom%mask_n%elts(idN_chd+1) >= ADJZONE) &
-         wc_s(idN_chd+1)  = scalar(idN_chd+1)  - Interp_node (node_weights (dom, idN_chd), &
-              scalar(id_chd+1), scalar(id2N_chd+1), scalar(id2W_chd+1), scalar(id2NE_chd+1))
-  end subroutine Compute_scalar_wavelets_inc
 
 
   subroutine restrict_increment_1 (q, inc, wavelet)
@@ -634,56 +582,56 @@ contains
     call zero_float (wavelet)
     do l = level_end-1, inc_level_lo (), -1
        call update_bdry (inc, l+1, 1003, rows=Halo_Rows (2, 1))
-       do k = 1, size (q)
-          do d = 1, size (grid)
-             scalar => inc(k)%data(d)%elts
-             wc_s   => wavelet(k)%data(d)%elts
+       do d = 1, size (grid)
+          do k = 1, size (q), MAX_BLOCK
+             call set_block (inc, wavelet, k, d)
              call apply_interscale_d (Compute_scalar_wavelets, grid(d), l, z_null, 0, 0)
           end do
        end do
        wavelet%bdry_uptodate = .false.
        call update_bdry (wavelet, l+1, 1004, rows=Halo_Rows (2, 2))
-       do k = 1, size (q)
-          do d = 1, size (grid)
-             sstate => q(k)%data(d)%elts
-             scalar => inc(k)%data(d)%elts
-             wc_s   => wavelet(k)%data(d)%elts
+       do d = 1, size (grid)
+          do k = 1, size (q), MAX_BLOCK
+             call set_block (inc, wavelet, k, d, state=q)
              call apply_interscale_d (Restrict_scalar_inc, grid(d), l, z_null, 0, 1) ! +1 to include poles
           end do
        end do
        inc%bdry_uptodate = .false.
     end do
-    nullify (sstate, scalar, wc_s)
     q%bdry_uptodate       = .false.
     wavelet%bdry_uptodate = .false.
   end subroutine restrict_increment_1
 
 
   subroutine Restrict_scalar_inc (dom, i_par, j_par, i_chd, j_chd, zlev, offs_par, dims_par, offs_chd, dims_chd)
-    ! R_p of the increment (scalar) onto the parent where its even child was computed (Restrict_scalar's gate: child
-    ! mask >= TRSK); the parent's state (sstate) changes by as much as its increment
+    ! R_p of the increment onto the parent where its even child was computed (Restrict_scalar's gate: child mask >= TRSK);
+    ! the parent's state changes by as much as its increment (BLOCKS OF FIELDS)
     implicit none
     type(Domain),                   intent(inout) :: dom
     integer,                        intent(in)    :: i_par, j_par, i_chd, j_chd, zlev
     integer, dimension(N_BDRY+1),   intent(in)    :: offs_par, offs_chd
     integer, dimension(2,N_BDRY+1), intent(in)    :: dims_par, dims_chd
 
-    integer  :: id_par
-    real(dp) :: old
+    integer  :: id_par, m
+    real(dp) :: old(MAX_BLOCK)
 
     id_par = idx (i_par, j_par, offs_par, dims_par) + 1
     if (.not. split_col (dom, i_chd, j_chd, offs_chd, dims_chd)) return ! the parent keeps its own increment
-    old = scalar(id_par)
+    do m = 1, n_blk
+       old(m) = blk(m)%x(id_par)
+    end do
     call Restrict_scalar (dom, i_par, j_par, i_chd, j_chd, zlev, offs_par, dims_par, offs_chd, dims_chd)
-    sstate(id_par) = sstate(id_par) + (scalar(id_par) - old)
+    do m = 1, n_blk
+       blk(m)%state(id_par) = blk(m)%state(id_par) + (blk(m)%x(id_par) - old(m))
+    end do
   end subroutine Restrict_scalar_inc
 
 
   subroutine Restrict_velo_inc (dom, i_par, j_par, i_chd, j_chd, zlev, offs_par, dims_par, offs_chd, dims_chd)
-    ! R_u of the velocity increment (velo) onto each parent edge whose wavelet half-edge (id2 of Compute_velo_wavelets: the
+    ! R_u of the velocity increment onto each parent edge whose wavelet half-edge (id2 of Compute_velo_wavelets: the
     ! odd child's RT and UP edges, the even child's DG edge) is kept (mask >= ADJZONE): there the inverse transform rebuilds
-    ! both half-edges from the parent and that wavelet, exactly when the parent is their mean. The parent's state (sstate)
-    ! changes by as much as its increment
+    ! both half-edges from the parent and that wavelet, exactly when the parent is their mean. The parent's state
+    ! changes by as much as its increment (BLOCKS OF FIELDS)
     implicit none
     type(Domain),                   intent(inout) :: dom
     integer,                        intent(in)    :: i_par, j_par, i_chd, j_chd, zlev
@@ -709,13 +657,17 @@ contains
     subroutine mean (e, id1, id2)
       integer, intent(in) :: e, id1, id2
 
-      integer  :: ip
+      integer  :: ip, m
       real(dp) :: new
 
-      ip  = EDGE*id_par + e + 1
-      new = 0.5_dp * (velo(EDGE*id1+e+1) + velo(EDGE*id2+e+1))
-      sstate(ip) = sstate(ip) + (new - velo(ip))
-      velo(ip)   = new
+      ip = EDGE*id_par + e + 1
+      do m = 1, n_blk
+         associate (u => blk(m)%x, state => blk(m)%state)
+           new       = 0.5_dp * (u(EDGE*id1+e+1) + u(EDGE*id2+e+1))
+           state(ip) = state(ip) + (new - u(ip))
+           u(ip)     = new
+         end associate
+      end do
     end subroutine mean
   end subroutine Restrict_velo_inc
 
@@ -745,11 +697,12 @@ contains
   end subroutine set_block_0
 
 
-  subroutine set_block_1 (scaling, wavelet, k1, d)
+  subroutine set_block_1 (scaling, wavelet, k1, d, state)
     ! The block of fields is layers k1, k1+1, .. of a field on Domain d (at most MAX_BLOCK)
     implicit none
-    type(Float_Field), intent(in), target :: scaling(:), wavelet(:)
-    integer,           intent(in)         :: d, k1
+    type(Float_Field), intent(in), target           :: scaling(:), wavelet(:)
+    integer,           intent(in)                   :: d, k1
+    type(Float_Field), intent(in), target, optional :: state(:)
 
     integer :: m
 
@@ -757,15 +710,17 @@ contains
     do m = 1, n_blk
        blk(m)%x  => scaling(k1+m-1)%data(d)%elts
        blk(m)%wc => wavelet(k1+m-1)%data(d)%elts
+       if (present (state)) blk(m)%state => state(k1+m-1)%data(d)%elts
     end do
   end subroutine set_block_1
 
 
-  subroutine set_block_2 (scaling, wavelet, k1, d)
+  subroutine set_block_2 (scaling, wavelet, k1, d, state)
     ! The block of fields is every variable of layers k1, k1+1, .. on Domain d (at most MAX_BLOCK/number of variables)
     implicit none
-    type(Float_Field), intent(in), target :: scaling(:,:), wavelet(:,:)
-    integer,           intent(in)         :: d, k1
+    type(Float_Field), intent(in), target           :: scaling(:,:), wavelet(:,:)
+    integer,           intent(in)                   :: d, k1
+    type(Float_Field), intent(in), target, optional :: state(:,:)
 
     integer :: k, v
 
@@ -775,6 +730,7 @@ contains
           n_blk = n_blk + 1
           blk(n_blk)%x  => scaling(v,k)%data(d)%elts
           blk(n_blk)%wc => wavelet(v,k)%data(d)%elts
+          if (present (state)) blk(n_blk)%state => state(v,k)%data(d)%elts
        end do
     end do
   end subroutine set_block_2
@@ -1173,99 +1129,28 @@ contains
   end subroutine inverse_velo_transform_1
 
 
-  subroutine Restrict_scalar ( &
-       dom, i_par, j_par, i_chd, j_chd, zlev, &
-       offs_par, dims_par, offs_chd, dims_chd)
-
-    ! Restrict scalar variables by subsampling and lifting.
+  subroutine Restrict_scalar (dom, i_par, j_par, i_chd, j_chd, zlev, offs_par, dims_par, offs_chd, dims_chd)
+    ! Restrict scalars by subsampling and lifting (BLOCKS OF FIELDS)
     implicit none
 
-    type(Domain), intent(inout) :: dom
+    type(Domain),                   intent(inout) :: dom
+    integer,                        intent(in)    :: i_par, j_par, i_chd, j_chd, zlev
+    integer, dimension(N_BDRY+1),   intent(in)    :: offs_par, offs_chd
+    integer, dimension(2,N_BDRY+1), intent(in)    :: dims_par, dims_chd
 
-    integer, intent(in) :: i_par, j_par
-    integer, intent(in) :: i_chd, j_chd
-    integer, intent(in) :: zlev
+    integer            :: id_chd, id_par, m
+    type(Lift_Stencil) :: st
 
-    integer, intent(in) :: offs_par(N_BDRY+1)
-    integer, intent(in) :: offs_chd(N_BDRY+1)
-
-    integer, intent(in) :: dims_par(2,N_BDRY+1)
-    integer, intent(in) :: dims_chd(2,N_BDRY+1)
-
-    integer :: id_chd, id_par
-
-    id_chd = idx(i_chd, j_chd, offs_chd, dims_chd)
+    id_chd = idx (i_chd, j_chd, offs_chd, dims_chd)
 
     if (dom%mask_n%elts(id_chd+1) < TRSK) return ! children the dynamics computes only (not ZERO, not CARRIER)
 
-    id_par = idx(i_par, j_par, offs_par, dims_par)
+    id_par = idx (i_par, j_par, offs_par, dims_par)
+    st     = lift_at (dom, id_par, i_chd, j_chd, offs_chd, dims_chd)
 
-    scalar(id_par+1) = restrict_s()
-
-  contains
-
-    function restrict_s() result(val)
-      ! Restriction operator at nodes: subsample and lift.
-      implicit none
-
-      real(dp) :: val
-
-      integer :: idE, idNE, idN2E, id2NE
-      integer :: idN, idW, idNW, idS2W
-      integer :: idSW, idS, id2SW, idSE
-
-      idE = idx( &
-           i_chd+1, j_chd, offs_chd, dims_chd)
-
-      idNE = idx( &
-           i_chd+1, j_chd+1, offs_chd, dims_chd)
-
-      idN2E = idx( &
-           i_chd+2, j_chd+1, offs_chd, dims_chd)
-
-      id2NE = idx( &
-           i_chd+1, j_chd+2, offs_chd, dims_chd)
-
-      idN = idx( &
-           i_chd, j_chd+1, offs_chd, dims_chd)
-
-      idW = idx( &
-           i_chd-1, j_chd, offs_chd, dims_chd)
-
-      idNW = idx( &
-           i_chd-1, j_chd+1, offs_chd, dims_chd)
-
-      idS2W = idx( &
-           i_chd-2, j_chd-1, offs_chd, dims_chd)
-
-      idSW = idx( &
-           i_chd-1, j_chd-1, offs_chd, dims_chd)
-
-      idS = idx( &
-           i_chd, j_chd-1, offs_chd, dims_chd)
-
-      id2SW = idx( &
-           i_chd-1, j_chd-2, offs_chd, dims_chd)
-
-      idSE = idx( &
-           i_chd+1, j_chd-1, offs_chd, dims_chd)
-
-      val = scalar(id_chd+1) + ( &
-           wc_s(idE+1)   * dom%overl_areas%elts(idE+1)%a(1)   + &
-           wc_s(idNE+1)  * dom%overl_areas%elts(idNE+1)%a(2)  + &
-           wc_s(idN2E+1) * dom%overl_areas%elts(idN2E+1)%a(3) + &
-           wc_s(id2NE+1) * dom%overl_areas%elts(id2NE+1)%a(4) + &
-           wc_s(idN+1)   * dom%overl_areas%elts(idN+1)%a(1)   + &
-           wc_s(idW+1)   * dom%overl_areas%elts(idW+1)%a(2)   + &
-           wc_s(idNW+1)  * dom%overl_areas%elts(idNW+1)%a(3)  + &
-           wc_s(idS2W+1) * dom%overl_areas%elts(idS2W+1)%a(4) + &
-           wc_s(idSW+1)  * dom%overl_areas%elts(idSW+1)%a(1)  + &
-           wc_s(idS+1)   * dom%overl_areas%elts(idS+1)%a(2)   + &
-           wc_s(id2SW+1) * dom%overl_areas%elts(id2SW+1)%a(3) + &
-           wc_s(idSE+1)  * dom%overl_areas%elts(idSE+1)%a(4)  &
-           ) * dom%areas%elts(id_par+1)%hex_inv
-    end function restrict_s
-
+    do m = 1, n_blk
+       blk(m)%x(id_par+1) = blk(m)%x(id_chd+1) + lift (st, blk(m)%wc)
+    end do
   end subroutine Restrict_scalar
 
 
@@ -1278,56 +1163,18 @@ contains
     integer, dimension(N_BDRY+1),   intent(in)    :: offs_par, offs_chd
     integer, dimension(2,N_BDRY+1), intent(in)    :: dims_par, dims_chd
 
-    integer :: id_par, id_chd, idE, idNE, idN2E, id2NE, idN, idW, idNW, idS2W, idSW, idS, id2SW, idSE
-    integer  :: m
-    real(dp) :: hex_inv, wgt(12)
+    integer            :: id_par, id_chd, m
+    type(Lift_Stencil) :: st
 
     id_par = idx (i_par, j_par, offs_par, dims_par)
     id_chd = idx (i_chd, j_chd, offs_chd, dims_chd)
 
     if (dom%mask_n%elts(id_chd+1) == FROZEN) return ! FROZEN mask -> do not overide with wrong value
 
-    idE   = idx (i_chd+1, j_chd,   offs_chd, dims_chd)
-    idNE  = idx (i_chd+1, j_chd+1, offs_chd, dims_chd)
-    idN2E = idx (i_chd+2, j_chd+1, offs_chd, dims_chd)
-    id2NE = idx (i_chd+1, j_chd+2, offs_chd, dims_chd)
-    idN   = idx (i_chd,   j_chd+1, offs_chd, dims_chd)
-    idW   = idx (i_chd-1, j_chd,   offs_chd, dims_chd)
-    idNW  = idx (i_chd-1, j_chd+1, offs_chd, dims_chd)
-    idS2W = idx (i_chd-2, j_chd-1, offs_chd, dims_chd)
-    idSW  = idx (i_chd-1, j_chd-1, offs_chd, dims_chd)
-    idS   = idx (i_chd,   j_chd-1, offs_chd, dims_chd)
-    id2SW = idx (i_chd-1, j_chd-2, offs_chd, dims_chd)
-    idSE  = idx (i_chd+1, j_chd-1, offs_chd, dims_chd)
-
-    ! The same 12 update terms as Restrict_scalar, so that Prolong_scalar inverts it. The id2NE slot (i_chd+1, j_chd+2)
-    ! lies in the patch or in its NORTH, EAST or NORTHEAST halo (offset <= 2 < BDRY_THICKNESS), which every patch has,
-    ! and holds the wavelet of the level l+1 node there, or zero where no patch holds that node (no exchange feeds it)
-    associate (ov => dom%overl_areas%elts)
-      wgt = [ &
-           ov(idE+1)  %a(1), ov(idNE+1) %a(2), ov(idN2E+1)%a(3), ov(id2NE+1)%a(4), &
-           ov(idN+1)  %a(1), ov(idW+1)  %a(2), ov(idNW+1) %a(3), ov(idS2W+1)%a(4), &
-           ov(idSW+1) %a(1), ov(idS+1)  %a(2), ov(id2SW+1)%a(3), ov(idSE+1) %a(4) ]
-    end associate
-    hex_inv = dom%areas%elts(id_par+1)%hex_inv
+    st = lift_at (dom, id_par, i_chd, j_chd, offs_chd, dims_chd)
 
     do m = 1, n_blk
-       associate (x => blk(m)%x, wc => blk(m)%wc)
-         x(id_chd+1) = x(id_par+1) - ( &
-              wc(idE+1)   * wgt(1) + &
-              wc(idNE+1)  * wgt(2) + &
-              wc(idN2E+1) * wgt(3) + &
-              wc(id2NE+1) * wgt(4) + &
-              wc(idN+1)   * wgt(5) + &
-              wc(idW+1)   * wgt(6) + &
-              wc(idNW+1)  * wgt(7) + &
-              wc(idS2W+1) * wgt(8) + &
-              wc(idSW+1)  * wgt(9) + &
-              wc(idS+1)   * wgt(10) + &
-              wc(id2SW+1) * wgt(11) + &
-              wc(idSE+1)  * wgt(12) &
-              ) * hex_inv
-       end associate
+       blk(m)%x(id_chd+1) = blk(m)%x(id_par+1) - lift (st, blk(m)%wc)
     end do
 
     ! ZERO-node poison build: nothing may read an even node of mask ZERO (a node the transform reads is a CARRIER at
@@ -1340,6 +1187,42 @@ contains
        end if
     end if
   end subroutine Prolong_scalar
+
+
+  function lift_at (dom, id_par, i_chd, j_chd, offs_chd, dims_chd) result (st)
+    ! The stencil of the lift at the even child (i_chd,j_chd) of node id_par (from 0). The slot (i_chd+1, j_chd+2) lies in the
+    ! patch or in its NORTH, EAST or NORTHEAST halo (offset <= 2 < BDRY_THICKNESS), which every patch has, and holds the
+    ! wavelet of the level l+1 node there, or zero where no patch holds that node (no exchange feeds it)
+    implicit none
+    type(Domain),                   intent(in) :: dom
+    integer,                        intent(in) :: id_par, i_chd, j_chd
+    integer, dimension(N_BDRY+1),   intent(in) :: offs_chd
+    integer, dimension(2,N_BDRY+1), intent(in) :: dims_chd
+    type(Lift_Stencil)                         :: st
+
+    integer, parameter :: OFF(2,12) = reshape ([1,0, 1,1, 2,1, 1,2, 0,1, -1,0, -1,1, -2,-1, -1,-1, 0,-1, -1,-2, 1,-1], [2,12])
+    integer            :: n
+
+    do n = 1, 12
+       st%node(n) = idx (i_chd+OFF(1,n), j_chd+OFF(2,n), offs_chd, dims_chd) + 1
+       st%wgt(n)  = dom%overl_areas%elts(st%node(n))%a(modulo (n-1, 4) + 1)
+    end do
+    st%hex_inv = dom%areas%elts(id_par+1)%hex_inv
+  end function lift_at
+
+
+  pure real(dp) function lift (st, wc)
+    ! The lift of one field, from its wavelets wc
+    implicit none
+    type(Lift_Stencil), intent(in) :: st
+    real(dp),           intent(in) :: wc(:)
+
+    associate (i => st%node, w => st%wgt)
+      lift = (wc(i(1)) * w(1) + wc(i(2))  * w(2)  + wc(i(3))  * w(3)  + wc(i(4))  * w(4) + &
+              wc(i(5)) * w(5) + wc(i(6))  * w(6)  + wc(i(7))  * w(7)  + wc(i(8))  * w(8) + &
+              wc(i(9)) * w(9) + wc(i(10)) * w(10) + wc(i(11)) * w(11) + wc(i(12)) * w(12)) * st%hex_inv
+    end associate
+  end function lift
 
 
   subroutine extra_row_visits (dom, l, velocity)
@@ -1727,7 +1610,7 @@ contains
 
 
   subroutine Compute_scalar_wavelets (dom, i_par, j_par, i_chd, j_chd, zlev, offs_par, dims_par, offs_chd, dims_chd)
-    ! Compute wavelet coefficients for scalars
+    ! Compute wavelet coefficients for scalars, at the odd children with mask >= ADJZONE (BLOCKS OF FIELDS)
     implicit none
 
     type(Domain),                   intent(inout) :: dom
@@ -1747,17 +1630,27 @@ contains
     id2W_chd  = idx (i_chd-2, j_chd,   offs_chd, dims_chd)
     id2NE_chd = idx (i_chd+2, j_chd+2, offs_chd, dims_chd)
 
-    if (dom%mask_n%elts(idE_chd+1) >= ADJZONE) &
-         wc_s(idE_chd+1) = scalar(idE_chd+1) - Interp_node (node_weights (dom, idE_chd), &
-              scalar(id_chd+1), scalar(id2E_chd+1), scalar(id2NE_chd+1), scalar(id2S_chd+1))
+    call wavelet_at (idE_chd,  id_chd,    id2E_chd, id2NE_chd, id2S_chd)
+    call wavelet_at (idNE_chd, id2NE_chd, id_chd,   id2E_chd,  id2N_chd)
+    call wavelet_at (idN_chd,  id_chd,    id2N_chd, id2W_chd,  id2NE_chd)
 
-    if (dom%mask_n%elts(idNE_chd+1) >= ADJZONE) &
-         wc_s(idNE_chd+1) = scalar(idNE_chd+1) - Interp_node (node_weights (dom, idNE_chd), &
-              scalar(id2NE_chd+1), scalar(id_chd+1), scalar(id2E_chd+1), scalar(id2N_chd+1))
+  contains
 
-    if (dom%mask_n%elts(idN_chd+1) >= ADJZONE) &
-         wc_s(idN_chd+1) = scalar(idN_chd+1) - Interp_node (node_weights (dom, idN_chd), &
-              scalar(id_chd+1), scalar(id2N_chd+1), scalar(id2W_chd+1), scalar(id2NE_chd+1))
+    subroutine wavelet_at (id, id1, id2, id3, id4)
+      ! The wavelet at node id, interpolated from nodes id1 .. id4
+      integer, intent(in) :: id, id1, id2, id3, id4
+
+      integer  :: m
+      real(dp) :: wgt(5)
+
+      if (dom%mask_n%elts(id+1) < ADJZONE) return
+      wgt = node_weights (dom, id)
+      do m = 1, n_blk
+         associate (x => blk(m)%x)
+           blk(m)%wc(id+1) = x(id+1) - Interp_node (wgt, x(id1+1), x(id2+1), x(id3+1), x(id4+1))
+         end associate
+      end do
+    end subroutine wavelet_at
   end subroutine Compute_scalar_wavelets
 
 
@@ -1822,7 +1715,7 @@ contains
 
   subroutine root_scalar_wavelets (dom)
     ! Scalar wavelets at a computational root level (ROOT_LEVEL == MIN_LEVEL): as Compute_scalar_wavelets at the
-    ! level below on legacy grids, which uses only root-level values (pointers scalar and wc_s)
+    ! level below on legacy grids, which uses only root-level values (BLOCKS OF FIELDS)
     implicit none
     type(Domain), intent(inout) :: dom
 
