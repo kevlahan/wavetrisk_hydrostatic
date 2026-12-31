@@ -200,11 +200,9 @@ contains
        do k = 1, size (wav)
           wav_drop(k)%data(d)%elts  = 0.0_dp
           velo_drop(k)%data(d)%elts = 0.0_dp
-       end do
-       do p = 2, grid(d)%patch%length
-          if (grid(d)%patch%elts(p)%level <= level_start) cycle
-          call patch_edges (d, p, i1, i2)
-          do k = 1, size (wav)
+          do p = 2, grid(d)%patch%length
+             if (grid(d)%patch%elts(p)%level <= level_start) cycle
+             call patch_edges (d, p, i1, i2)
              do i = i1, i2
                 if (grid(d)%mask_e%elts(i) >= ADJZONE) then
                    kept(1)%data(d)%elts(i) = 1.0_dp

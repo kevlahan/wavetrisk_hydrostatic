@@ -195,31 +195,25 @@ contains
 
 
   subroutine compress_wavelets (wav)
-    ! Sets wavelets associated with inactive grid points to zero
-    
+    ! Sets the scalar wavelets of inactive nodes to zero, in all layers (project_drop does so for the velocity)
     implicit none
-    
     type(Float_Field), intent(inout), target :: wav(:,:)
 
     integer :: d, k, l, v
 
     ! No exchange: compress reads only the masks and writes zeros (HALO RULES 1 and 2), and the caller's inverse
     ! transform exchanges the wavelets before reading them
-    
-    do k = 1, size (wav, 2)
-       do l = level_start+1, level_end
-          do d = 1, size (grid)
-             do v = scalars(1), scalars(2)
-                wc_s => wav(v,k)%data(d)%elts
+    do d = 1, size (grid)
+       do k = 1, size (wav, 2)
+          do v = scalars(1), scalars(2)
+             wc_s => wav(v,k)%data(d)%elts
+             do l = level_start+1, level_end
                 call apply_onescale_d (compress_scalar, grid(d), l, z_null, 0, 1)
-                nullify (wc_s)
              end do
-             wc_u => wav(S_VELO,k)%data(d)%elts
-             call apply_onescale_d (compress_vector, grid(d), l, z_null, 0, 0)
-             nullify (wc_u)
           end do
        end do
     end do
+    nullify (wc_s)
     wav%bdry_uptodate = .false.
   end subroutine compress_wavelets
 

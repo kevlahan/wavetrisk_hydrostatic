@@ -7,7 +7,7 @@ module mask_mod
   use comm_mpi_mod,   only : comm_masks_mpi, merge_halo_marks, sum_int, sync_pole_masks, update_bdry
   use dyn_arrays,     only : extend, init, Int_Array
   use domain_mod,     only : chd_offs, Domain, Float_Field, get_offs_Domain, grid, wav_coeff, idx, id_edge, is_penta
-  use domain_ops_mod, only : apply_bdry, apply_interscale, apply_onescale, apply_onescale__int
+  use domain_ops_mod, only : apply_bdry, apply_interscale, apply_onescale, apply_onescale__int, apply_to_pole2
   use patch_mod,      only : PATCH_SIZE
   
   use shared_mod, only : ROOT_LEVEL
@@ -33,13 +33,22 @@ module mask_mod
   logical,         allocatable :: interior(:)
   integer, parameter           :: STEPS(2,0:5) = reshape ([1,0, 1,1, 0,1, -1,0, -1,-1, 0,-1], [2,6]) ! to the six neighbours
 
-  ! mask_adjacent. The size of a wavelet is its magnitude over the threshold of its level, the largest over the layers (at a node
-  ! also over mass and temperature): 1 or more at an active point. A finer wavelet is kept if a wavelet of size >= RING(r) lies
-  ! within r neighbours of it, or if a parent has size >= PARENT, twice the threshold of the children (threshold_scale doubles
-  ! from one level to the next). size_n, size_e: the largest size within the rings done so far; ring_n, ring_e: with the next
+  ! The four nodes, as steps from its owner, that the scalar wavelet at the middle of an edge (RT, DG, UP) reads: the two ends of
+  ! the edge and the two nodes opposite to it
+  integer, parameter :: EDGE_STENCIL(2,4,RT:UP) = reshape ([ &
+       0,0, 1,0, 1,1, 0,-1, &
+       0,0, 1,1, 0,1, 1,0, &
+       0,0, 0,1, -1,0, 1,1], [2,4,3])
+
+  ! mask_active and mask_adjacent. The size of a wavelet (set_sizes) is its magnitude over the threshold of its level, the largest
+  ! over the layers (at a node also over mass and temperature): 1 or more at an active point. A finer wavelet is kept if a
+  ! wavelet of size >= RING(r) lies within r neighbours of it, or if a parent has size >= PARENT, twice the threshold of the
+  ! children (threshold_scale doubles from one level to the next). size_n, size_e: the size, then (mask_adjacent) the largest size
+  ! within the rings done so far; ring_n, ring_e: with the next ring. sizes_set: size_n and size_e are the sizes
   real(dp), parameter :: RING(4) = [0.6_dp, 0.7_dp, 0.8_dp, 0.9_dp], PARENT = 4.0_dp
   real(dp)            :: ring_limit
   type(Float_Field)   :: size_n, size_e, ring_n, ring_e
+  logical             :: sizes_set = .false.
   integer             :: n_kept ! kept nodes and edges of this rank (complete_masks)
 
   ! mask_restriction_support, per Domain, at every level: the nodes whose scalar trends a flux restriction reads
@@ -82,9 +91,10 @@ contains
     implicit none
     integer :: l
 
-    ! The wavelets' halos are not exchanged. mask_tol_vars sets a mask from the wavelets of its own node and edges only, so
-    ! what it sets in the halo is not reliable; comm_masks_mpi replaces it by the owner's mask before anything reads it: at
-    ! level l+1 before the parent passes of level l, and at every level at the end
+    ! mask_tol_vars sets a mask from the size of its own node and edges, in the halo also (set_sizes exchanges the sizes). The
+    ! marks of the parent passes reach the halos by comm_masks_mpi: at level l+1 before the parent passes of level l, and at every
+    ! level at the end
+    call set_sizes
 
     ! Set active grid at finest scale
     call apply_onescale (mask_tol_vars, level_end, z_null, 0, 1)
@@ -118,21 +128,12 @@ contains
     !   3. the wavelets within r neighbours of one of size >= RING(r), r = 1 to 4 (r = 1: the wavelet itself also): a structure
     !      moves by less than one cell in a step, and a wavelet far below the threshold does not reach it in one step.
     ! The neighbours of a node are the six nodes around it, those of an edge the other edges of its two triangles.
-    ! complete_masks then adds what the transforms need. Reads the active masks and the wavelets at the owned points only
+    ! complete_masks then adds what the transforms need. Reads the sizes, which mask_active leaves
     implicit none
     integer :: d, l, r
 
-    size_n = wav_coeff(S_MASS,1)
-    size_e = wav_coeff(S_VELO,1)
-    do d = 1, size (grid)
-       size_n%data(d)%elts = 0.0_dp
-       size_e%data(d)%elts = 0.0_dp
-    end do
-    do l = level_start, level_end
-       call apply_onescale (set_sizes, l, z_null, 0, 1)
-    end do
-    size_n%bdry_uptodate = .false.; call update_bdry (size_n, NONE)
-    size_e%bdry_uptodate = .false.; call update_bdry (size_e, NONE)
+    if (.not. sizes_set) call set_sizes ! the grid has new patches
+    sizes_set = .false. ! the rings overwrite them
 
     do l = level_start, level_end-1
        call apply_interscale (keep_children, l, z_null, 0, 1)
@@ -160,46 +161,78 @@ contains
   end subroutine mask_adjacent
 
 
-  subroutine set_sizes (dom, i, j, zlev, offs, dims)
-    ! mask_adjacent: size_n and size_e of an owned node and its edges
+  subroutine set_sizes
+    ! size_n and size_e at every level, from the wavelets at the owned points and at the poles. Then their halos
+    implicit none
+    integer :: d, id, j, k, l, v
+
+    size_n = wav_coeff(S_MASS,1)
+    size_e = wav_coeff(S_VELO,1)
+    do d = 1, size (grid)
+       size_n%data(d)%elts = 0.0_dp
+       size_e%data(d)%elts = 0.0_dp
+       do l = level_start, level_end
+          do j = 1, grid(d)%lev(l)%length
+             id = grid(d)%patch%elts(grid(d)%lev(l)%elts(j)+1)%elts_start
+             do k = 1, zlevels
+                do v = scalars(1), scalars(2)
+                   call enlarge (size_n%data(d)%elts, wav_coeff(v,k)%data(d)%elts, id, PATCH_SIZE**2, threshold(v,k), l)
+                end do
+                call enlarge (size_e%data(d)%elts, wav_coeff(S_VELO,k)%data(d)%elts, EDGE*id, EDGE*PATCH_SIZE**2, &
+                     threshold(S_VELO,k), l)
+             end do
+          end do
+       end do
+    end do
+    do l = level_start, level_end
+       call apply_to_pole2 (set_pole_size, l, z_null, .true.)
+    end do
+
+    size_n%bdry_uptodate = .false.; call update_bdry (size_n, NONE)
+    size_e%bdry_uptodate = .false.; call update_bdry (size_e, NONE)
+    sizes_set = .true.
+  end subroutine set_sizes
+
+
+  subroutine set_pole_size (dom, i, j, zlev, offs, dims)
+    ! set_sizes at a pole
     implicit none
     type(Domain), intent(inout) :: dom
     integer,      intent(in)    :: i, j, zlev
     integer,      intent(in)    :: offs(N_BDRY+1)
     integer,      intent(in)    :: dims(2,N_BDRY+1)
 
-    integer  :: d, e, id, k, l, v
-    real(dp) :: s
+    integer :: d, id, k, v
 
     d  = dom%id + 1
     id = idx (i, j, offs, dims)
-    l  = dom%level%elts(id+1)
-    s  = 0.0_dp
     do k = 1, zlevels
        do v = scalars(1), scalars(2)
-          s = max (s, ratio (wav_coeff(v,k)%data(d)%elts(id+1), threshold(v,k)))
+          call enlarge (size_n%data(d)%elts, wav_coeff(v,k)%data(d)%elts, id, 1, threshold(v,k), dom%level%elts(id+1))
        end do
     end do
-    size_n%data(d)%elts(id+1) = s
-    if (i >= PATCH_SIZE .or. j >= PATCH_SIZE) return ! the edges of owned nodes only
-    do e = 1, EDGE
-       s = 0.0_dp
-       do k = 1, zlevels
-          s = max (s, ratio (wav_coeff(S_VELO,k)%data(d)%elts(EDGE*id+e), threshold(S_VELO,k)))
-       end do
-       size_e%data(d)%elts(EDGE*id+e) = s
-    end do
-  contains
-    pure real(dp) function ratio (wc, thr)
-      real(dp), intent(in) :: thr, wc
+  end subroutine set_pole_size
 
-      if (thr > 0.0_dp .and. l >= level_fill) then
-         ratio = abs (wc) / (thr * threshold_scale(l))
-      else
-         ratio = huge (1.0_dp) ! every wavelet is active, as in mask_tol_vars
-      end if
-    end function ratio
-  end subroutine set_sizes
+
+  pure subroutine enlarge (s, wc, i0, n, thr, l)
+    ! s = max (s, size of the wavelets wc) at the n points after i0, whose level is l; thr: the threshold of max_level
+    implicit none
+    real(dp), intent(inout) :: s(:)
+    real(dp), intent(in)    :: thr, wc(:)
+    integer,  intent(in)    :: i0, l, n
+
+    integer  :: i
+    real(dp) :: limit
+
+    if (thr > 0.0_dp .and. l >= level_fill) then
+       limit = thr * threshold_scale(l)
+       do i = i0+1, i0+n
+          s(i) = max (s(i), abs (wc(i)) / limit)
+       end do
+    else
+       s(i0+1:i0+n) = huge (1.0_dp) ! every wavelet is active
+    end if
+  end subroutine enlarge
 
 
   subroutine keep_children (dom, i_par, j_par, i_chd, j_chd, zlev, offs_par, dims_par, offs_chd, dims_chd)
@@ -327,7 +360,7 @@ contains
     do
        do l = level_end, level_start+1, -1
           call apply_onescale (mask_nodes_if_any_edge, l, z_null, 0, 1)
-          call comm_masks_mpi (l)
+          call comm_masks_mpi (l, nodes_only = .true.)
           call apply_onescale (mask_edges_if_both_nodes, l, z_null, 0, 0)
           call comm_masks_mpi (l)
 
@@ -462,7 +495,7 @@ contains
     ! The velocity trend is restricted where the two halves of a coarse edge are kept (multi_level_mod du_restr).
     !
     ! Scalars. A kept node of level l+1 that is not a coarse node is the middle of a coarse edge P-Q; its wavelet reads the
-    ! coarse nodes P, Q and the two nodes opposite to the edge, O1 and O2 (edge_stencil).
+    ! coarse nodes P, Q and the two nodes opposite to the edge, O1 and O2 (EDGE_STENCIL).
     !   1. read_n: the coarse nodes read by the kept wavelets.
     !   2. lift_e: the coarse edges whose middle enters the restriction to a read_n node (one of P, Q, O1, O2 is a read_n
     !      node); lift_n: the coarse nodes that the wavelets at these middles read.
@@ -581,17 +614,6 @@ contains
   end function restricted_node
 
 
-  pure function edge_stencil (e) result (x)
-    ! The four nodes, as steps from its owner, that the scalar wavelet at the middle of edge e (RT, DG, UP) reads: the two
-    ! ends of the edge and the two nodes opposite to it
-    implicit none
-    integer, intent(in) :: e
-    integer             :: x(2,4)
-
-    x = reshape ([0, 0, STEPS(:,e), STEPS(:,modulo (e+1, 6)), STEPS(:,modulo (e-1, 6))], [2,4])
-  end function edge_stencil
-
-
   subroutine restriction_read (dom, i_par, j_par, i_chd, j_chd, zlev, offs_par, dims_par, offs_chd, dims_chd)
     ! set_restriction, step 1 (read_n), and the ends of the coarse edges with kept halves (restr_n)
     implicit none
@@ -605,7 +627,7 @@ contains
     d = dom%id + 1
     id_chd = idx (i_chd, j_chd, offs_chd, dims_chd)
     do e = RT, UP
-       x = edge_stencil (e)
+       x = EDGE_STENCIL(:,:,e)
        id_mid = idx (i_chd+x(1,2), j_chd+x(2,2), offs_chd, dims_chd)
        if (dom%mask_n%elts(id_mid+1) >= ADJZONE) then
           do k = 1, 4
@@ -637,7 +659,7 @@ contains
 
     d = dom%id + 1
     do e = RT, UP
-       x = edge_stencil (e)
+       x = EDGE_STENCIL(:,:,e)
        lift = .false.
        do k = 1, 4
           id(k) = -1
@@ -806,61 +828,34 @@ contains
 
   
   subroutine mask_tol_vars (dom, i, j, zlev, offs, dims)
-    ! Add nodes/edges to active mask
-    ! (do not adapt on soil layers zmin<=k<=0)
-    use utils_mod
+    ! The active nodes and edges: those with a wavelet as large as its threshold (size 1). The soil layers do not count
     implicit none
     type(Domain), intent(inout) :: dom
-    integer, intent(in) :: i, j, zlev
-    integer, dimension(N_BDRY+1), intent(in) :: offs
-    integer, dimension(2,N_BDRY+1), intent(in) :: dims
+    integer,      intent(in)    :: i, j, zlev
+    integer,      intent(in)    :: offs(N_BDRY+1)
+    integer,      intent(in)    :: dims(2,N_BDRY+1)
 
-    integer  :: d, e, id, id_e, id_i, k, l, v
-    real(dp) :: scale, wc
-    logical  :: active
+    integer :: d, e, id
 
-    d    = dom%id + 1
-    id   = idx (i, j, offs, dims)
-    id_i = id + 1
-    l    = dom%level%elts(id_i)
+    d  = dom%id + 1
+    id = idx (i, j, offs, dims)
+    if (dom%mask_n%elts(id+1) == FROZEN) return
 
-    if (dom%mask_n%elts(id_i) == FROZEN) return
-
-    scale = threshold_scale(l)
-
-    ! Scalars
-    active = .false.
-    do k = 1, zlevels
-       do v = scalars(1), scalars(2)
-          wc = wav_coeff(v,k)%data(d)%elts(id_i)
-          
-          if (abs (wc) >= threshold(v,k) * scale .or. l < level_fill) active = .true.
-       end do
+    call label (dom%mask_n%elts(id+1), size_n%data(d)%elts(id+1))
+    do e = EDGE*id+1, EDGE*id+EDGE
+       call label (dom%mask_e%elts(e), abs (size_e%data(d)%elts(e))) ! the exchange changes the sign at some halo edges
     end do
+  contains
+    subroutine label (mask, s)
+      integer,  intent(inout) :: mask
+      real(dp), intent(in)    :: s
 
-    if (active) then
-       dom%mask_n%elts(id_i) = TOLRNZ
-    else
-       if (dom%mask_n%elts(id_i) > ADJZONE) dom%mask_n%elts(id_i) = ADJZONE
-    end if
-
-    ! Vectors
-    do e = 1, EDGE
-       id_e = EDGE*id + e
-
-       active = .false.
-       do k = 1, zlevels
-          wc = wav_coeff(S_VELO,k)%data(d)%elts(id_e)
-          
-          if (abs (wc) >= threshold(S_VELO,k) * scale .or. l < level_fill) active = .true.
-       end do
-
-       if (active) then
-          dom%mask_e%elts(id_e) = TOLRNZ
-       else
-          if (dom%mask_e%elts(id_e) > ADJZONE) dom%mask_e%elts(id_e) = ADJZONE
-       end if
-    end do
+      if (s >= 1.0_dp) then
+         mask = TOLRNZ
+      else if (mask > ADJZONE) then
+         mask = ADJZONE
+      end if
+    end subroutine label
   end subroutine mask_tol_vars
 
   
@@ -1460,13 +1455,14 @@ contains
     integer, parameter :: REG(-1:1,-1:1) = reshape ([IJMINUS, JMINUS, IPLUSJMINUS, IMINUS, 0, IPLUS, IMINUSJPLUS, &
          JPLUS, IJPLUS], [3,3]) ! the boundary region of (si, sj), as idx
 
+    stored = .true.
+    if (min (i, j) >= 0 .and. max (i, j) < PATCH_SIZE) return
+
     si = 0; sj = 0
     if (i < 0)           si = -1
     if (i >= PATCH_SIZE) si =  1
     if (j < 0)           sj = -1
     if (j >= PATCH_SIZE) sj =  1
-    stored = .true.
-    if (si == 0 .and. sj == 0) return
 
     r = REG(si,sj) + 1
     stored = dims(1,r) > 0 .and. dims(2,r) > 0
