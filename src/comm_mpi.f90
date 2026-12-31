@@ -139,7 +139,7 @@
 !      1002, 1004   their wavelets             -2..+2             Restrict_scalar_inc
 !      968, 977, 971, 974, 986 fluxes          -2..+1             restriction (cpt_or_restr_flux) and divergence over (0,1)
 !      988          Laplacian of rot u         -1..+1             its vorticity (rotational_diffusion)
-!      1010-1014    velocity projection        -1..+1             Interp_outer_velo, Interp_inner_velo, triangles; 1013 (marks) all
+!      1010-1013    velocity projection        -1..+1             Interp_outer_velo, Interp_inner_velo, triangles; 1013 (marks) all
 !      dq, 980, 972, 975, 987 divergences      ALL_ROWS -2..+3    flux restriction of the coarser level
 !      982          state, vertical diffusion  s -1..+2, u -1..+1 Kv over (-1,2); shear
 !      983, 984     tke; Kv                    -1..+2; -1..+1     Kv over (-1,2); both ends of an edge
@@ -154,6 +154,11 @@
 !    The order of the terms depends on the Domains and ranks: a sum that must not depend on it needs terms whose sums are
 !    exact. A slot outside rows keeps its value, so rows must hold every slot that was added to. add_halo is a writer (rule 2).
 !    Its calls: velo_projection_mod, -1..+1 (Interp_outer_velo, Interp_inner_velo and the edges of a triangle).
+! 16. The exchange of listed edges. list_edge_exchange makes, for one level, the exchange of only those halo edges that a routine
+!    reads, exchange_edges makes the exchange, and add_edge_exchange its transpose (rule 15). They work on vectors x(layer, edge)
+!    of the edges in a list of the rank, not on Float_Fields: no flag or mark is involved, and rows play no part, because each
+!    edge that is read is asked for by name. A read edge that no exchange feeds (the pentagon slots of rule 6 (b)) keeps its value.
+!    The lists hold for one grid and one list of edges. Their calls: velo_projection_mod, in each iteration of the solver.
 
 module comm_mpi_mod
 
@@ -187,7 +192,7 @@ module comm_mpi_mod
   public :: recv_lengths, send_lengths,recv_offsets, send_offsets, req
   public :: gather_int, gather_vec, sum_int, sync_array, sync_max_real, sync_max_int, sync_min_int, sync_min_real, sum_real
   public :: XSUM_LIMBS, xsum_add, xsum_global, xsum_global_n
-  public :: add_halo
+  public :: add_halo, add_edge_exchange, Edge_Exchange, exchange_edges, list_edge_exchange
   public :: update_bdry, update_bdry1, update_bdry__finish, update_bdry__start
   public :: Halo_Free_Runs, get_halo_free_runs, halo_current, halo_epoch, keep_halo_below
   public :: Halo_Rows, ALL_ROWS, FORWARD_SCALAR, FORWARD_VELO, TREND_ROWS, state_rows
@@ -196,6 +201,7 @@ module comm_mpi_mod
   integer                         :: nreq
   type(Int_Array)                 :: recv_buf_i, send_buf_i
   type(Float_Array)               :: recv_buf,   send_buf
+  real(dp),           allocatable, asynchronous :: recv_layers(:,:), send_layers(:,:) ! post_edges
   type(MPI_Request),  allocatable :: req(:)
   integer,            allocatable :: recv_lengths(:), recv_offsets(:), send_lengths(:), send_offsets(:)
   real(dp), dimension(2)          :: times
@@ -204,6 +210,7 @@ module comm_mpi_mod
   integer,            parameter   :: TAG_BDRY_V = 1101
   integer,            parameter   :: TAG_BDRY_A = 1102
   integer,            parameter   :: TAG_ADD_HALO = 1103
+  integer,            parameter   :: TAG_EDGES    = 1104
   logical,            parameter   :: deadlock = .false. ! test for communication deadlocks (use for debug only as it is slow)
 
   ! Exact global sums (xsum_add, xsum_global). An accumulator integer(8) acc(0:XSUM_LIMBS) holds a sum of reals exactly,
@@ -313,6 +320,14 @@ module comm_mpi_mod
      type(Boundary_Group), allocatable :: unsent(:) ! halo poison build: the fed slots at these levels that the plan leaves out
      type(Boundary_Plan), pointer :: next => null()
   end type Boundary_Plan
+
+  ! The exchange of some of the edges of one level (HALO RULES 16), given by their places in a list of the rank's edges.
+  ! send, recv: the owners' edges and the halo edges, by rank, send_count and recv_count of each. from, to: the same, both on
+  ! this rank. sgn, sgn_to: the sign that the exchange gives to a halo edge
+  type :: Edge_Exchange
+     integer,  allocatable :: from(:), recv(:), recv_count(:), send(:), send_count(:), to(:)
+     real(dp), allocatable :: sgn(:), sgn_to(:)
+  end type Edge_Exchange
 
   type :: Boundary_Field
      type(Float_Field),   pointer :: field => null()
@@ -2537,6 +2552,197 @@ contains
     end do
     field%bdry_uptodate = .false.
   end subroutine add_halo
+
+
+  subroutine list_edge_exchange (ex, l, place, read)
+    ! The exchange that feeds the halo edges of level l marked in read. place: the place of each edge of a Domain in the
+    ! list of the rank's edges, 0 if it is not in the list. An edge that is fed must be in the list of its owner too
+    implicit none
+    type(Edge_Exchange), intent(out) :: ex
+    integer,             intent(in)  :: l
+    type(Int_Array),     intent(in)  :: place(:)
+    logical,             intent(in)  :: read(:)
+
+    integer                      :: at, g, i, n, n_recv, n_send, n_to
+    logical                      :: open(size (read)) ! read, and not yet fed
+    type(Boundary_Plan), pointer :: plan
+
+    plan => get_boundary_plan (l, l, ALL_ROWS)
+    allocate (ex%recv_count(n_process), ex%send_count(n_process), ex%recv(size (read)), ex%sgn(size (read)))
+    open = read
+
+    ! Ask for the edges: one number per slot of the exchange, in its order, back to the owners
+    send_lengths = plan%incoming_count(AT_EDGE,:)
+    recv_lengths = plan%outgoing_count(AT_EDGE,:)
+    send_buf%length = sum (send_lengths)
+    recv_buf%length = sum (recv_lengths)
+    send_offsets(1) = 0
+    recv_offsets(1) = 0
+    do i = 2, n_process
+       send_offsets(i) = send_offsets(i-1) + send_lengths(i-1)
+       recv_offsets(i) = recv_offsets(i-1) + recv_lengths(i-1)
+    end do
+    if (allocated (send_buf%elts)) then
+       if (size (send_buf%elts) < send_buf%length) deallocate (send_buf%elts)
+    end if
+    if (.not. allocated (send_buf%elts)) allocate (send_buf%elts(send_buf%length))
+
+    ex%recv_count = 0
+    n = 0
+    n_recv = 0
+    do g = 1, size (plan%incoming)
+       associate (h => plan%incoming(g))
+         do i = 1, h%slots(AT_EDGE)%length
+            n = n + 1
+            send_buf%elts(n) = 0.0_dp
+            at = place(h%domain)%elts(h%idx(AT_EDGE)%elts(i))
+            if (at == 0) cycle
+            if (.not. open(at)) cycle
+            open(at) = .false.
+            send_buf%elts(n) = 1.0_dp
+            n_recv = n_recv + 1
+            ex%recv(n_recv) = at
+            ex%sgn(n_recv)  = merge (-1.0_dp, 1.0_dp, h%neg(i))
+            ex%recv_count(h%peer) = ex%recv_count(h%peer) + 1
+         end do
+       end associate
+    end do
+    call post_boundary_exchange (TAG_ADD_HALO)
+
+    n = 0
+    do g = 1, size (plan%local)
+       n = n + plan%local(g)%to(AT_EDGE)%length
+    end do
+    allocate (ex%from(n), ex%to(n), ex%sgn_to(n))
+    n_to = 0
+    do g = 1, size (plan%local)
+       associate (h => plan%local(g))
+         do i = 1, h%to(AT_EDGE)%length
+            at = place(h%dest)%elts(abs (h%to(AT_EDGE)%elts(i))+1)
+            if (at == 0) cycle
+            if (.not. open(at)) cycle
+            open(at) = .false.
+            n_to = n_to + 1
+            ex%to(n_to)     = at
+            ex%from(n_to)   = place(h%src)%elts(h%from(AT_EDGE)%elts(i)+1)
+            ex%sgn_to(n_to) = merge (-1.0_dp, 1.0_dp, h%to(AT_EDGE)%elts(i) < 0)
+         end do
+       end associate
+    end do
+
+    if (nreq > 0) call MPI_Waitall (nreq, req(1:nreq), MPI_STATUSES_IGNORE)
+    nreq = 0
+    allocate (ex%send(recv_buf%length))
+    ex%send_count = 0
+    n = 0
+    n_send = 0
+    do g = 1, size (plan%outgoing)
+       associate (h => plan%outgoing(g))
+         do i = 1, h%slots(AT_EDGE)%length
+            n = n + 1
+            if (recv_buf%elts(n) == 0.0_dp) cycle
+            n_send = n_send + 1
+            ex%send(n_send) = place(h%domain)%elts(h%idx(AT_EDGE)%elts(i))
+            ex%send_count(h%peer) = ex%send_count(h%peer) + 1
+         end do
+       end associate
+    end do
+    ex%from   = ex%from(:n_to)
+    ex%recv   = ex%recv(:n_recv)
+    ex%send   = ex%send(:n_send)
+    ex%sgn    = ex%sgn(:n_recv)
+    ex%sgn_to = ex%sgn_to(:n_to)
+    ex%to     = ex%to(:n_to)
+    if (any (ex%send == 0) .or. any (ex%from == 0)) error stop 'list_edge_exchange: an edge is not in the list of its owner'
+  end subroutine list_edge_exchange
+
+
+  subroutine exchange_edges (ex, x)
+    ! Gives the halo edges of ex the values of their owners. x(:,i): the values, one per layer, of edge i of the list
+    implicit none
+    type(Edge_Exchange), intent(in)    :: ex
+    real(dp),            intent(inout) :: x(:,:)
+
+    integer :: i
+
+    call post_edges (size (x,1), ex%send, spread (1.0_dp, 1, size (ex%send)), ex%send_count, ex%recv_count, x)
+    do i = 1, size (ex%to)
+       x(:,ex%to(i)) = ex%sgn_to(i) * x(:,ex%from(i))
+    end do
+    if (nreq > 0) call MPI_Waitall (nreq, req(1:nreq), MPI_STATUSES_IGNORE)
+    nreq = 0
+    do i = 1, size (ex%recv)
+       x(:,ex%recv(i)) = ex%sgn(i) * recv_layers(:,i)
+    end do
+  end subroutine exchange_edges
+
+
+  subroutine add_edge_exchange (ex, x)
+    ! The transpose of exchange_edges: adds the values of the halo edges to those of their owners, and sets them to zero
+    implicit none
+    type(Edge_Exchange), intent(in)    :: ex
+    real(dp),            intent(inout) :: x(:,:)
+
+    integer :: i
+
+    call post_edges (size (x,1), ex%recv, ex%sgn, ex%recv_count, ex%send_count, x)
+    do i = 1, size (ex%to)
+       x(:,ex%from(i)) = x(:,ex%from(i)) + ex%sgn_to(i) * x(:,ex%to(i))
+       x(:,ex%to(i))   = 0.0_dp
+    end do
+    do i = 1, size (ex%recv)
+       x(:,ex%recv(i)) = 0.0_dp
+    end do
+    if (nreq > 0) call MPI_Waitall (nreq, req(1:nreq), MPI_STATUSES_IGNORE)
+    nreq = 0
+    do i = 1, size (ex%send)
+       x(:,ex%send(i)) = x(:,ex%send(i)) + recv_layers(:,i)
+    end do
+  end subroutine add_edge_exchange
+
+
+  subroutine post_edges (nz, list, sgn, n_out, n_in, x)
+    ! Sends the values x of the edges of list times sgn, n_out(i) of them to rank i-1, and posts the receives of n_in(i)
+    ! from it into recv_layers
+    implicit none
+    integer,  intent(in) :: nz, list(:), n_in(:), n_out(:)
+    real(dp), intent(in) :: sgn(:), x(:,:)
+
+    integer :: i, n_r, n_s
+
+    n_r = max (1, sum (n_in))
+    n_s = max (1, size (list))
+    call fit_layers (recv_layers, n_r)
+    call fit_layers (send_layers, n_s)
+    do i = 1, size (list)
+       send_layers(:,i) = sgn(i) * x(:,list(i))
+    end do
+    nreq = 0
+    n_r  = 0
+    do i = 1, n_process
+       if (n_in(i) == 0) cycle
+       nreq = nreq + 1
+       call MPI_Irecv (recv_layers(1,n_r+1), nz * n_in(i), MPI_DP, i-1, TAG_EDGES, comm, req(nreq))
+       n_r = n_r + n_in(i)
+    end do
+    n_s = 0
+    do i = 1, n_process
+       if (n_out(i) == 0) cycle
+       nreq = nreq + 1
+       call MPI_Isend (send_layers(1,n_s+1), nz * n_out(i), MPI_DP, i-1, TAG_EDGES, comm, req(nreq))
+       n_s = n_s + n_out(i)
+    end do
+  contains
+    subroutine fit_layers (buffer, n)
+      real(dp), allocatable, intent(inout) :: buffer(:,:)
+      integer,               intent(in)    :: n
+
+      if (allocated (buffer)) then
+         if (size (buffer,1) /= nz .or. size (buffer,2) < n) deallocate (buffer)
+      end if
+      if (.not. allocated (buffer)) allocate (buffer(nz,n))
+    end subroutine fit_layers
+  end subroutine post_edges
 
 
   subroutine update_bdry__finish_0(field, l)

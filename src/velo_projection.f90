@@ -26,11 +26,14 @@ module velo_projection_mod
   !   lie along the edge of the refined regions. Only for these is the system solved, by conjugate gradients, layer by layer,
   !   with the areas as preconditioner. The iterations keep the residual orthogonal to the velocity u of the kept wavelets, so
   !   that the scalar product <u, v> = <u, f>, the energy that u loses, is exact whatever the tolerance of the solver.
-  !   The interpolated edges and the means that E needs are listed once per grid
-  !   (type Projection, set_lists), with their stencils. If every wavelet is kept there are none, and nothing is solved.
+  !   If every wavelet is kept there are none, and nothing is solved.
+  !
+  !   COST. The edges that E needs, along the edge of the refined regions, are listed once per grid with their stencils (type
+  !   Projection, set_lists). The solver works on vectors over this list, with all layers of an edge together, and exchanges
+  !   only the halo edges in it (comm_mpi_mod, HALO RULES 16).
   !
   !   SAME RESULT ON ANY NUMBER OF TASKS and after a restart. The terms of E^T are added in an order that depends on the numbering
-  !   of the patches and on the exchange (comm_mpi_mod, add_halo). Each term is therefore rounded to a multiple of one unit, 2^-38
+  !   of the patches and on the exchange (comm_mpi_mod, add_edge_exchange). Each term is therefore rounded to a multiple of one unit, 2^-38
   !   times the largest term of the right side in the layer: sums of such numbers are exact, so that their order does not matter
   !   (round_to_unit). The scalar products are exact sums (xsum_add).
   !
@@ -41,8 +44,8 @@ module velo_projection_mod
        UPLT, z_null, zlevels
 
   use arch_mod,       only : rank
-  use comm_mpi_mod,   only : add_halo, ALL_ROWS, halo_epoch, Halo_Rows, sum_int, sync_max_real, update_bdry, update_bdry1, &
-       xsum_add, xsum_global_n, XSUM_LIMBS
+  use comm_mpi_mod,   only : add_edge_exchange, add_halo, ALL_ROWS, Edge_Exchange, exchange_edges, Halo_Rows, &
+       list_edge_exchange, sum_int, sync_max_real, update_bdry, xsum_add, xsum_global_n, XSUM_LIMBS
   use domain_mod,     only : Domain, ed_idx, Float_Field, get_offs_Domain, grid, idx, velo, wav_coeff, wc_u
   use domain_ops_mod, only : apply_interscale_d, apply_onescale_d, apply_to_penta_d
   use dyn_arrays,     only : Int_Array
@@ -56,37 +59,39 @@ module velo_projection_mod
   private
   public :: own_triangle, project_drop, project_velo, rotu_weight, set_projection
 
-  ! Edges with values that follow from those of other edges: e(1:n_e,n) = sum_i wgt(i,n) u(src(i,n)), i = 1 .. n_src.
+  ! The solver works on vectors x(:,i), all layers of one edge together, of the edges that E needs on this rank, halo edges
+  ! included: i is the place of the edge in this list (type Projection, at). An Edge_List holds places: the edges with values that
+  ! follow from those of other edges, x(e(1:n_e,n)) = sum_i wgt(i,n) x(src(i,n)), i = 1 .. n_src.
   !   outer  n_e = 2: the second and the first half of a coarse edge, src(1,n). The sum gives the second; the first is
   !                   twice the value of the coarse edge minus the second
   !   penta  n_e = 2: one further term at a pentagon for the same two halves, added to the second and subtracted from the first
   !   inner  n_e = 1: an edge between the middles of two coarse edges
   !   mean   n_e = 3: a coarse edge and its two halves, whose mean it has
-  ! norm and rhs are the areas of the edges e times their weights in the norm and on the right side
   type :: Edge_List
      integer               :: n = 0
      integer,  allocatable :: e(:,:), src(:,:)
-     real(dp), allocatable :: wgt(:,:), norm(:,:), rhs(:,:)
+     real(dp), allocatable :: wgt(:,:)
   end type Edge_List
 
   type :: Level_Lists
-     type(Edge_List) :: outer, penta, inner ! edges of this level that are interpolated from the level below
-     type(Edge_List) :: mean                ! edges of this level that have the mean of the level above
+     type(Edge_List)     :: outer, penta, inner ! edges of this level that are interpolated from the level below
+     type(Edge_List)     :: mean                ! edges of this level that have the mean of the level above
+     type(Edge_Exchange) :: halves              ! the halo edges of this level that inner reads (after outer and penta)
+     type(Edge_Exchange) :: coarse              ! those that the interpolations of the next level read
   end type Level_Lists
-
-  type :: Leaf_List
-     integer               :: n = 0, first = 0 ! the leaves of a Domain are elements first+1 .. first+n of the solver's vectors
-     integer,  allocatable :: e(:)
-     real(dp), allocatable :: area(:), norm(:), rhs(:)
-  end type Leaf_List
 
   type :: Projection
      type(Float_Field)              :: weight(1), rhs(1) ! weight of an edge in the norm, and of f on the right side
      type(Int_Array),   allocatable :: triangle(:)       ! REFINED and PARENT_REFINED flags of the triangles, per Domain
-     type(Level_Lists), allocatable :: level(:,:)        ! (Domain, level)
-     type(Leaf_List),   allocatable :: leaf(:)           ! coupled leaves, per Domain
-     integer                        :: n_leaf = 0        ! their number on this rank
+     type(Level_Lists), allocatable :: level(:)
      logical,           allocatable :: interpolated(:)   ! whether any rank has an interpolated edge at the level
+     integer                        :: n = 0             ! number of the edges that E needs on this rank
+     integer,           allocatable :: at(:,:)           ! their Domain and index
+     real(dp),          allocatable :: m_norm(:)         ! their areas times the weights in the norm and on the right side
+     real(dp),          allocatable :: m_rhs(:)
+     integer                        :: n_leaf = 0        ! the coupled leaves, their places and areas
+     integer,           allocatable :: leaf(:)
+     real(dp),          allocatable :: area(:)
   end type Projection
   type(Projection), target  :: rotu_projection, drop_projection
   type(Projection), pointer :: pr => null () ! the one that the kernels work on
@@ -100,9 +105,11 @@ module velo_projection_mod
   ! Work fields. kept: 1 at the edges that refine their triangles. need: 1 at the edges whose values E needs, -1 at those of them
   ! that have the mean of their halves
   type(Float_Field), target              :: kept(1), need(1)
-  type(Float_Field), allocatable, target :: u(:), ut(:)               ! arguments and results of E and E^T, per layer
   type(Float_Field), allocatable, target :: wav_drop(:), velo_drop(:) ! project_drop
-  integer                                :: epoch = -1                ! halo_epoch for which u and ut were set to zero
+  type(Int_Array),   allocatable         :: place(:)                  ! set_lists: place of an edge in the list, 0 if not in it
+  logical,           allocatable         :: read_halves(:), read_coarse(:) ! set_lists: places that inner reads at its own
+                                                                           ! level, and that the next level reads
+  real(dp),          allocatable         :: x(:,:), y(:,:)            ! arguments and results of E and E^T
   real(dp), allocatable                  :: round_to(:)               ! round_to_unit, per layer
 
 contains
@@ -165,18 +172,8 @@ contains
     type(Float_Field), intent(inout) :: f(:)
     type(Float_Field), intent(in)    :: u_kept(:)
 
-    integer  :: d, k
-    real(dp) :: w(rotu_projection%n_leaf,size (f))
-
     pr => rotu_projection
-    do k = 1, size (f)
-       do d = 1, size (grid)
-          associate (leaf => pr%leaf(d))
-            w(leaf%first+1:leaf%first+leaf%n,k) = u_kept(k)%data(d)%elts(leaf%e)
-          end associate
-       end do
-    end do
-    call solve_leaves (f, w)
+    call solve_leaves (f, u_kept)
     nullify (pr)
   end subroutine project_velo
 
@@ -188,9 +185,8 @@ contains
     implicit none
     type(Float_Field), intent(inout), target :: q(:), wav(:)
 
-    integer               :: d, i, i1, i2, k, l, p
-    real(dp)              :: largest
-    real(dp), allocatable :: w(:,:) ! the velocity of the kept wavelets at the leaves
+    integer  :: d, i, i1, i2, k, l, p
+    real(dp) :: largest
 
     if (level_end == level_start) return
     pr => drop_projection
@@ -236,15 +232,7 @@ contains
           pr%rhs(1)%data(d)%elts = pr%weight(1)%data(d)%elts
        end do
        call set_lists
-       allocate (w(pr%n_leaf,size (wav)))
-       do k = 1, size (wav)
-          do d = 1, size (grid)
-             associate (leaf => pr%leaf(d))
-               w(leaf%first+1:leaf%first+leaf%n,k) = q(k)%data(d)%elts(leaf%e)
-             end associate
-          end do
-       end do
-       call solve_leaves (velo_drop, w)
+       call solve_leaves (velo_drop, q)
 
        ! The velocity at the coarse edges with kept halves, then the wavelets
        do l = level_end-1, level_start, -1
@@ -335,26 +323,13 @@ contains
   !    Storage
   ! !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
   subroutine fit_fields
-    ! Storage for the present grid. After a change of the grid u and ut are zero: E never sets the corner slots of the pentagons
-    ! that no exchange feeds, and reads them as zero (wavelet_mod, zero_penta_corners); E^T adds to them, and nothing reads the sum
+    ! Storage for the present grid
     implicit none
-    integer :: d, k
 
     call fit_one (kept(1))
     call fit_one (need(1))
     call fit_one (pr%weight(1))
     call fit_one (pr%rhs(1))
-    call fit_layers (u, zlevels)
-    call fit_layers (ut, zlevels)
-    if (epoch /= halo_epoch) then
-       epoch = halo_epoch
-       do k = 1, zlevels
-          do d = 1, size (grid)
-             u(k)%data(d)%elts  = 0.0_dp
-             ut(k)%data(d)%elts = 0.0_dp
-          end do
-       end do
-    end if
   end subroutine fit_fields
 
 
@@ -383,7 +358,7 @@ contains
     ! One more entry of a list, whose storage doubles when it is full
     implicit none
     type(Edge_List), intent(inout) :: list
-    integer,         intent(in)    :: e(:), src(:)
+    integer,         intent(in)    :: e(:), src(:) ! places
     real(dp),        intent(in)    :: wgt(:)
 
     integer               :: n
@@ -404,6 +379,42 @@ contains
     list%src(:,list%n) = src
     list%wgt(:,list%n) = wgt
   end subroutine append_edges
+
+
+  integer function place_of (d, e)
+    ! The place in the list of edge e (from 1) of Domain d, which is added if it is not there yet
+    implicit none
+    integer, intent(in) :: d, e
+
+    integer              :: n
+    integer, allocatable :: at(:,:)
+    logical, allocatable :: r(:)
+
+    if (place(d)%elts(e) == 0) then
+       n = size (pr%at,2)
+       if (pr%n == n) then
+          allocate (at(2,2*n));               at(:,1:n) = pr%at;      call move_alloc (at, pr%at)
+          allocate (r(2*n), source = .false.); r(1:n)   = read_halves; call move_alloc (r, read_halves)
+          allocate (r(2*n), source = .false.); r(1:n)   = read_coarse; call move_alloc (r, read_coarse)
+       end if
+       pr%n = pr%n + 1
+       pr%at(:,pr%n) = [d, e]
+       place(d)%elts(e) = pr%n
+    end if
+    place_of = place(d)%elts(e)
+  end function place_of
+
+
+  function places (d, e)
+    ! place_of of several edges
+    implicit none
+    integer, intent(in) :: d, e(:)
+    integer             :: i, places(size (e))
+
+    do i = 1, size (e)
+       places(i) = place_of (d, e(i))
+    end do
+  end function places
 
 
   ! !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
@@ -570,11 +581,12 @@ contains
     ! well: they are interpolated themselves if they are not kept. Then, from the coarsest level up, a needed edge whose
     ! halves are kept has their mean, and needs them. The needed edges that remain are the coupled leaves
     implicit none
-    integer :: d, i, i1, i2, l, n_int(level_start:level_end), p
+    integer              :: d, e, i, i1, i2, l, n_int(level_start:level_end), p
+    integer, allocatable :: leaf(:)
 
     if (allocated (pr%level)) deallocate (pr%level)
-    if (allocated (pr%leaf))  deallocate (pr%leaf)
-    allocate (pr%level(size (grid),min_level:max_level), pr%leaf(size (grid)))
+    allocate (pr%level(min_level:max_level))
+    call start_list
 
     do d = 1, size (grid)
        need(1)%data(d)%elts = 0.0_dp
@@ -604,59 +616,96 @@ contains
        end do
     end do
 
+    allocate (leaf(1024))
     pr%n_leaf = 0
     do d = 1, size (grid)
-       do l = level_start, level_end
-          associate (lists => pr%level(d,l))
-            call set_areas (d, lists%outer)
-            call set_areas (d, lists%inner)
-            call set_areas (d, lists%mean)
-          end associate
+       do p = 2, grid(d)%patch%length
+          l = grid(d)%patch%elts(p)%level
+          if (l < level_start) cycle
+          call patch_edges (d, p, i1, i2)
+          do e = i1, i2
+             if (need(1)%data(d)%elts(e) <= 0.0_dp) cycle
+             if (l > level_start .and. grid(d)%mask_e%elts(e) < ADJZONE) cycle
+             if (pr%n_leaf == size (leaf)) leaf = [leaf, leaf]
+             pr%n_leaf = pr%n_leaf + 1
+             leaf(pr%n_leaf) = place_of (d, e)
+          end do
        end do
-       associate (leaf => pr%leaf(d), x => need(1)%data(d)%elts, mask => grid(d)%mask_e%elts)
-         leaf%first = pr%n_leaf
-         allocate (leaf%e(0))
-         do p = 2, grid(d)%patch%length
-            l = grid(d)%patch%elts(p)%level
-            if (l < level_start) cycle
-            call patch_edges (d, p, i1, i2)
-            leaf%e = [leaf%e, pack ([(i, i = i1, i2)], x(i1:i2) > 0.0_dp .and. (l == level_start .or. mask(i1:i2) >= ADJZONE))]
-         end do
-         leaf%n    = size (leaf%e)
-         leaf%area = grid(d)%len%elts(leaf%e) * grid(d)%pedlen%elts(leaf%e)
-         leaf%norm = leaf%area * pr%weight(1)%data(d)%elts(leaf%e)
-         leaf%rhs  = leaf%area * pr%rhs(1)%data(d)%elts(leaf%e)
-         pr%n_leaf = pr%n_leaf + leaf%n
-       end associate
     end do
+    pr%leaf = leaf(:pr%n_leaf)
 
     do l = level_start, level_end
-       n_int(l) = sum (pr%level(:,l)%outer%n) + sum (pr%level(:,l)%inner%n)
+       n_int(l) = pr%level(l)%outer%n + pr%level(l)%inner%n
     end do
     n_int = sum_int (n_int)
     if (allocated (pr%interpolated)) deallocate (pr%interpolated)
     allocate (pr%interpolated(level_start:level_end+1))
     pr%interpolated = [n_int > 0, .false.]
+    do l = level_start, level_end
+       if (pr%interpolated(l))   call list_edge_exchange (pr%level(l)%halves, l, place, read_halves(:pr%n))
+       if (pr%interpolated(l+1)) call list_edge_exchange (pr%level(l)%coarse, l, place, read_coarse(:pr%n))
+    end do
+    call set_areas
   end subroutine set_lists
 
 
-  subroutine set_areas (d, list)
-    ! norm and rhs of a list
+  subroutine start_list
+    ! An empty list of the edges that E needs
     implicit none
-    integer,         intent(in)    :: d
-    type(Edge_List), intent(inout) :: list
-    integer :: i, n
+    integer, parameter :: N_START = 1024
+    integer            :: d
 
-    if (list%n == 0) return
-    allocate (list%norm(size (list%e,1),list%n), list%rhs(size (list%e,1),list%n))
-    do n = 1, list%n
-       do i = 1, size (list%e,1)
-          associate (e => list%e(i,n))
-            list%norm(i,n) = grid(d)%len%elts(e) * grid(d)%pedlen%elts(e) * pr%weight(1)%data(d)%elts(e)
-            list%rhs(i,n)  = grid(d)%len%elts(e) * grid(d)%pedlen%elts(e) * pr%rhs(1)%data(d)%elts(e)
-          end associate
-       end do
+    if (allocated (place)) deallocate (place)
+    allocate (place(size (grid)))
+    do d = 1, size (grid)
+       allocate (place(d)%elts(size (need(1)%data(d)%elts)), source = 0)
     end do
+    if (allocated (pr%at)) deallocate (pr%at)
+    if (allocated (read_halves)) deallocate (read_halves, read_coarse)
+    allocate (pr%at(2,N_START))
+    allocate (read_halves(N_START), read_coarse(N_START), source = .false.)
+    pr%n = 0
+  end subroutine start_list
+
+
+  subroutine set_areas
+    ! The areas of the edges of the list times their weights, zero at the halo edges, and those of the leaves
+    implicit none
+    integer  :: i, l
+    real(dp) :: area
+
+    pr%m_norm = spread (0.0_dp, 1, pr%n)
+    pr%m_rhs  = pr%m_norm
+    do l = level_start, level_end
+       associate (lists => pr%level(l))
+         do i = 1, lists%outer%n
+            call set_area (lists%outer%e(1,i))
+            call set_area (lists%outer%e(2,i))
+         end do
+         do i = 1, lists%inner%n
+            call set_area (lists%inner%e(1,i))
+         end do
+         do i = 1, lists%mean%n
+            call set_area (lists%mean%e(1,i))
+            pr%m_norm(lists%mean%e(1,i)) = 0.0_dp
+         end do
+       end associate
+    end do
+    pr%area = spread (0.0_dp, 1, pr%n_leaf)
+    do i = 1, pr%n_leaf
+       call set_area (pr%leaf(i))
+       pr%area(i) = area
+    end do
+  contains
+    subroutine set_area (n)
+      integer, intent(in) :: n
+
+      associate (d => pr%at(1,n), e => pr%at(2,n))
+        area = grid(d)%len%elts(e) * grid(d)%pedlen%elts(e)
+        pr%m_norm(n) = area * pr%weight(1)%data(d)%elts(e)
+        pr%m_rhs(n)  = area * pr%rhs(1)%data(d)%elts(e)
+      end associate
+    end subroutine set_area
   end subroutine set_areas
 
 
@@ -678,7 +727,7 @@ contains
     integer,      intent(in)    :: offs_par(N_BDRY+1), offs_chd(N_BDRY+1)
     integer,      intent(in)    :: dims_par(2,N_BDRY+1), dims_chd(2,N_BDRY+1)
 
-    integer             :: d, e(6), idE, idN, idNE, n, src(5), t
+    integer             :: at(5), d, e(6), idE, idN, idNE, n, src(5), t
     real(dp)            :: wgt(5)
     type(Inner_Stencil) :: st
 
@@ -695,7 +744,10 @@ contains
        t   = merge (LORT, UPLT, n <= 3)
        src = [st%par(:,t), st%a(n), st%b(n)]
        wgt = [st%triarea(n) * st%len_par(:,t) / st%triarea_par(t), - st%len_a(n), - st%len_b(n)] / st%len(n)
-       call append_edges (pr%level(d,l)%inner, [st%edge(n)], src, wgt)
+       at  = places (d, src)
+       call append_edges (pr%level(l)%inner, [place_of (d, st%edge(n))], at, wgt)
+       read_coarse(at(1:3)) = .true.
+       read_halves(at(4:5)) = .true.
        need(1)%data(d)%elts(src) = 1.0_dp
     end do
   end subroutine list_inner
@@ -709,7 +761,7 @@ contains
     integer,      intent(in)    :: offs_par(N_BDRY+1), offs_chd(N_BDRY+1)
     integer,      intent(in)    :: dims_par(2,N_BDRY+1), dims_chd(2,N_BDRY+1)
 
-    integer             :: d, e, h(2)
+    integer             :: at(13), d, e, h(2)
     real(dp)            :: wgt(13)
     type(Outer_Stencil) :: st
 
@@ -722,7 +774,9 @@ contains
        wgt(1:5)     =   st%wgt(1:5)
        wgt(6:12:2)  =   st%wgt(6:9)
        wgt(7:13:2)  = - st%wgt(6:9)
-       call append_edges (pr%level(d,l)%outer, h, st%edge, wgt)
+       at = places (d, st%edge)
+       call append_edges (pr%level(l)%outer, places (d, h), at, wgt)
+       read_coarse(at) = .true.
        need(1)%data(d)%elts(st%edge) = 1.0_dp
     end do
   end subroutine list_outer
@@ -772,14 +826,16 @@ contains
       ! sgn x weight n of the edges src (from 0), for the halves e at the nodes node
       integer,  intent(in) :: e, n, node(2), src(:)
       real(dp), intent(in) :: sgn(:)
-      integer  :: h(2), i
+      integer  :: at(1), h(2), i
       real(dp) :: wgt
 
       h = EDGE*node + e + 1
       if (.not. interpolate (dom, h(1))) return
       wgt = Iu_Base_Wgt(n) + real (dom%I_u_wgt%elts(node(1)+1)%enc(n), dp)
       do i = 1, size (src)
-         call append_edges (pr%level(dom%id+1,l)%penta, h, [src(i)+1], [sgn(i) * wgt])
+         at = places (dom%id+1, [src(i)+1])
+         call append_edges (pr%level(l)%penta, places (dom%id+1, h), at, [sgn(i) * wgt])
+         read_coarse(at) = .true.
          need(1)%data(dom%id+1)%elts(src(i)+1) = 1.0_dp
       end do
     end subroutine terms
@@ -802,7 +858,7 @@ contains
        if (dom%mask_e%elts(h(1)) < ADJZONE) cycle
        e_par = EDGE*idx (i_par, j_par, offs_par, dims_par) + e
        if (need(1)%data(d)%elts(e_par) == 0.0_dp .and. pr%rhs(1)%data(d)%elts(e_par) == 0.0_dp) cycle
-       call append_edges (pr%level(d,l)%mean, [e_par, h], [integer ::], [real(dp) ::])
+       call append_edges (pr%level(l)%mean, places (d, [e_par, h]), [integer ::], [real(dp) ::])
        need(1)%data(d)%elts(h)     =  1.0_dp
        need(1)%data(d)%elts(e_par) = -1.0_dp
     end do
@@ -812,81 +868,89 @@ contains
   ! !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
   !    The solver
   ! !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
-  subroutine solve_leaves (f, w)
+  subroutine solve_leaves (f, u_kept)
     ! Solves E^T M E v = E^T M f at the coupled leaves, where f takes the value v. The residual stays orthogonal to w, the velocity
-    ! of the kept wavelets at these leaves: conjugate gradients in which w is the first search direction, and each further
-    ! one is made conjugate to it (deflation). w is scaled
+    ! u_kept of the kept wavelets at these leaves: conjugate gradients in which w is the first search direction, and each further
+    ! one is made conjugate to it (deflation)
     implicit none
     type(Float_Field), intent(inout) :: f(:)
-    real(dp),          intent(inout) :: w(:,:)
+    type(Float_Field), intent(in)    :: u_kept(:)
 
-    integer                                 :: d, it, k
+    integer                                 :: i, it, k
     logical                                 :: active(size (f))
-    real(dp), dimension(size (f))           :: g, g_new, goal, step, waw, waz
-    real(dp), dimension(pr%n_leaf,size (f)) :: aw, p, q, r, v, z
+    real(dp), dimension(size (f))           :: beta, g, g_new, gamma, goal, step, waw, waz
+    real(dp), dimension(size (f),pr%n_leaf) :: aw, p, q, r, v, w, z
 
     if (.not. any (pr%interpolated)) return
+    if (allocated (x)) deallocate (x, y)
+    allocate (x(size (f),pr%n), y(size (f),pr%n), source = 0.0_dp)
 
     call right_side (f, r)
     v = 0.0_dp
     call precondition
     goal = TOLERANCE**2 * scalar_products (r, z)
 
-    call scale_to_unit (w)
-    call apply_normal (w, aw, spread (.true., 1, size (f)))
-    call scalar_products_2 (w, aw, r, waw, step)
     do k = 1, size (f)
-       if (waw(k) <= 0.0_dp) cycle ! no velocity
-       step(k) = step(k) / waw(k)
-       v(:,k) = step(k) * w(:,k)
-       r(:,k) = r(:,k) - step(k) * aw(:,k)
+       do i = 1, pr%n_leaf
+          w(k,i) = u_kept(k)%data(pr%at(1,pr%leaf(i)))%elts(pr%at(2,pr%leaf(i)))
+       end do
+    end do
+    call scale_to_unit (w)
+    call apply_normal (w, aw)
+    call scalar_products_2 (w, aw, r, waw, step)
+    where (waw > 0.0_dp)
+       step = step / waw
+    elsewhere ! no velocity
+       step = 0.0_dp
+    end where
+    do i = 1, pr%n_leaf
+       v(:,i) = step * w(:,i)
+       r(:,i) = r(:,i) - step * aw(:,i)
     end do
 
     p = 0.0_dp
     g = 1.0_dp
-    active = .true.
     do it = 0, MAX_ITERATIONS
        call precondition
        call scalar_products_2 (z, r, aw, g_new, waz)
        active = g_new > goal
        if (.not. any (active) .or. it == MAX_ITERATIONS) exit
-       do k = 1, size (f)
-          if (.not. active(k)) cycle
-          p(:,k) = z(:,k) + g_new(k) / g(k) * p(:,k)
-          if (waw(k) > 0.0_dp) p(:,k) = p(:,k) - waz(k) / waw(k) * w(:,k)
+       beta  = g_new / g
+       gamma = 0.0_dp
+       where (waw > 0.0_dp) gamma = waz / waw
+       do i = 1, pr%n_leaf
+          p(:,i) = z(:,i) + beta * p(:,i) - gamma * w(:,i)
        end do
        g = g_new
-       call apply_normal (p, q, active)
+       call apply_normal (p, q)
        step = scalar_products (p, q)
-       do k = 1, size (f)
-          if (.not. active(k)) cycle
-          step(k) = g(k) / step(k)
-          v(:,k) = v(:,k) + step(k) * p(:,k)
-          r(:,k) = r(:,k) - step(k) * q(:,k)
+       where (active)
+          step = g / step
+       elsewhere
+          step = 0.0_dp
+       end where
+       do i = 1, pr%n_leaf
+          v(:,i) = v(:,i) + step * p(:,i)
+          r(:,i) = r(:,i) - step * q(:,i)
        end do
     end do
     if (rank == 0 .and. any (active)) write (6,'(a,i0,a,es8.2)') "WARNING: velocity projection not converged after ", &
          MAX_ITERATIONS, " iterations: residual / right side = ", sqrt (maxval (g_new / goal, mask = active)) * TOLERANCE
 
     do k = 1, size (f)
-       do d = 1, size (grid)
-          associate (leaf => pr%leaf(d))
-            f(k)%data(d)%elts(leaf%e) = v(leaf%first+1:leaf%first+leaf%n,k)
-          end associate
+       do i = 1, pr%n_leaf
+          f(k)%data(pr%at(1,pr%leaf(i)))%elts(pr%at(2,pr%leaf(i))) = v(k,i)
        end do
     end do
     f%bdry_uptodate = .false.
+    deallocate (x, y)
   contains
     subroutine precondition
       ! z = r / area
-      integer :: d, k
+      integer :: i
 
-      do k = 1, size (f)
-         do d = 1, size (grid)
-            associate (leaf => pr%leaf(d))
-              z(leaf%first+1:leaf%first+leaf%n,k) = r(leaf%first+1:leaf%first+leaf%n,k) / leaf%area
-            end associate
-         end do
+      do i = 1, pr%n_leaf
+         z(:,i) = r(:,i) / pr%area(i)
       end do
     end subroutine precondition
   end subroutine solve_leaves
@@ -898,61 +962,58 @@ contains
     implicit none
     real(dp), intent(inout) :: w(:,:)
 
-    integer  :: d, k
-    real(dp) :: largest(size (w,2))
+    integer  :: i, k
+    real(dp) :: factor(size (w,1)), largest(size (w,1))
 
     largest = 0.0_dp
-    do k = 1, size (w,2)
-       do d = 1, size (grid)
-          associate (leaf => pr%leaf(d))
-            if (leaf%n > 0) largest(k) = max (largest(k), maxval (leaf%area * abs (w(leaf%first+1:leaf%first+leaf%n,k))))
-          end associate
-       end do
+    do i = 1, pr%n_leaf
+       largest = max (largest, pr%area(i) * abs (w(:,i)))
     end do
     largest = sync_max_real (largest)
-    do k = 1, size (w,2)
-       if (largest(k) > 0.0_dp .and. round_to(k) > 0.0_dp) then
-          w(:,k) = scale (w(:,k), exponent (round_to(k)) - 15 - exponent (largest(k)))
-       else
-          w(:,k) = 0.0_dp
-       end if
+    factor = 0.0_dp
+    do k = 1, size (w,1)
+       if (largest(k) > 0.0_dp .and. round_to(k) > 0.0_dp) &
+            factor(k) = scale (1.0_dp, exponent (round_to(k)) - 15 - exponent (largest(k)))
+    end do
+    do i = 1, pr%n_leaf
+       w(:,i) = factor * w(:,i)
     end do
   end subroutine scale_to_unit
 
 
-  function scalar_products (x, y) result (s)
-    ! The exact sum of x y over the leaves of all ranks, for each layer
+  function scalar_products (a, b) result (s)
+    ! The exact sum of a b over the leaves of all ranks, for each layer
     implicit none
-    real(dp), intent(in) :: x(:,:), y(:,:)
-    real(dp)             :: s(size (x,2))
+    real(dp), intent(in) :: a(:,:), b(:,:)
+    real(dp)             :: s(size (a,1))
     integer              :: i, k
-    integer(8)           :: acc(0:XSUM_LIMBS,size (x,2))
+    integer(8)           :: acc(0:XSUM_LIMBS,size (a,1))
 
     acc = 0
-    do k = 1, size (x,2)
-       do i = 1, size (x,1)
-          call xsum_add (acc(:,k), x(i,k) * y(i,k))
+    do i = 1, size (a,2)
+       do k = 1, size (a,1)
+          call xsum_add (acc(:,k), a(k,i) * b(k,i))
        end do
     end do
-    call xsum_global_n (size (x,2), acc, s)
+    call xsum_global_n (size (a,1), acc, s)
   end function scalar_products
 
 
-  subroutine scalar_products_2 (x, y1, y2, s1, s2)
-    ! s1 = scalar_products (x, y1) and s2 = scalar_products (x, y2) in one global sum
+  subroutine scalar_products_2 (a, b1, b2, s1, s2)
+    ! s1 = scalar_products (a, b1) and s2 = scalar_products (a, b2) in one global sum
     implicit none
-    real(dp), intent(in)  :: x(:,:), y1(:,:), y2(:,:)
+    real(dp), intent(in)  :: a(:,:), b1(:,:), b2(:,:)
     real(dp), intent(out) :: s1(:), s2(:)
     integer               :: i, k, n
-    integer(8)            :: acc(0:XSUM_LIMBS,2*size (x,2))
-    real(dp)              :: s(2*size (x,2))
+    integer(8)            :: acc(0:XSUM_LIMBS,2*size (a,1))
+    real(dp)              :: s(2*size (a,1))
 
-    n = size (x,2)
+    n = size (a,1)
     acc = 0
-    do k = 1, n
-       do i = 1, size (x,1)
-          call xsum_add (acc(:,k),   x(i,k) * y1(i,k))
-          call xsum_add (acc(:,n+k), x(i,k) * y2(i,k))
+    do i = 1, size (a,2)
+       do k = 1, n
+          call xsum_add (acc(:,k),   a(k,i) * b1(k,i))
+          call xsum_add (acc(:,n+k), a(k,i) * b2(k,i))
        end do
     end do
     call xsum_global_n (2*n, acc, s)
@@ -961,12 +1022,12 @@ contains
   end subroutine scalar_products_2
 
 
-  elemental real(dp) function round_to_unit (x, big)
-    ! x rounded to a multiple of the unit of the layer, big = 1.5 x 2^52 units
+  elemental real(dp) function round_to_unit (a, big)
+    ! a rounded to a multiple of the unit of the layer, big = 1.5 x 2^52 units
     implicit none
-    real(dp), intent(in) :: big, x
+    real(dp), intent(in) :: a, big
 
-    round_to_unit = (x + big) - big
+    round_to_unit = (a + big) - big
   end function round_to_unit
 
 
@@ -977,269 +1038,142 @@ contains
     type(Float_Field), intent(in)  :: f(:)
     real(dp),          intent(out) :: b(:,:)
 
-    integer  :: d, i, k, l
+    integer  :: i, k
     real(dp) :: largest(size (f))
 
     largest = 0.0_dp
     do k = 1, size (f)
-       do d = 1, size (grid)
-          associate (x => f(k)%data(d)%elts, y => ut(k)%data(d)%elts, leaf => pr%leaf(d))
-            do l = level_start, level_end
-               call set_terms (pr%level(d,l)%outer, x, y, largest(k))
-               call set_terms (pr%level(d,l)%inner, x, y, largest(k))
-               call set_terms (pr%level(d,l)%mean,  x, y, largest(k))
-            end do
-            do i = 1, leaf%n
-               y(leaf%e(i)) = leaf%rhs(i) * x(leaf%e(i))
-               largest(k)   = max (largest(k), abs (y(leaf%e(i))))
-            end do
-          end associate
+       do i = 1, pr%n
+          if (pr%m_rhs(i) == 0.0_dp) cycle ! f may not be set there
+          y(k,i) = pr%m_rhs(i) * f(k)%data(pr%at(1,i))%elts(pr%at(2,i))
+          largest(k) = max (largest(k), abs (y(k,i)))
        end do
     end do
     largest = sync_max_real (largest)
-    if (.not. allocated (round_to)) allocate (round_to(size (f)))
-    round_to = 0.0_dp
+    if (allocated (round_to)) deallocate (round_to)
+    allocate (round_to(size (f)), source = 0.0_dp)
     where (largest > 0.0_dp) round_to = 1.5_dp * scale (1.0_dp, exponent (largest) + 14)
-
-    do k = 1, size (f)
-       do d = 1, size (grid)
-          associate (y => ut(k)%data(d)%elts, leaf => pr%leaf(d))
-            do l = level_start, level_end
-               call round_terms (pr%level(d,l)%outer, y, round_to(k))
-               call round_terms (pr%level(d,l)%inner, y, round_to(k))
-               call round_terms (pr%level(d,l)%mean,  y, round_to(k), 1)
-            end do
-            y(leaf%e) = round_to_unit (y(leaf%e), round_to(k))
-          end associate
-       end do
+    do i = 1, pr%n
+       y(:,i) = round_to_unit (y(:,i), round_to)
     end do
-    call interpolate_transpose (b, spread (.true., 1, size (f)))
+    call interpolate_transpose (b)
   end subroutine right_side
 
 
-  subroutine set_terms (list, x, y, largest)
-    ! right_side: y = rhs x at the edges of a list (at the coarse edge only, for a mean), and the largest of these terms
+  subroutine apply_normal (a, b)
+    ! b = E^T M E a
     implicit none
-    type(Edge_List), intent(in)    :: list
-    real(dp),        intent(in)    :: x(:)
-    real(dp),        intent(inout) :: largest, y(:)
-    integer :: i, n, n_e
+    real(dp), intent(in)  :: a(:,:)
+    real(dp), intent(out) :: b(:,:)
+    integer :: i
 
-    if (list%n == 0) return
-    n_e = size (list%e,1)
-    if (n_e == 3) n_e = 1
-    do n = 1, list%n
-       do i = 1, n_e
-          y(list%e(i,n)) = list%rhs(i,n) * x(list%e(i,n))
-          largest = max (largest, abs (y(list%e(i,n))))
-       end do
+    call interpolate_leaves (a)
+    do i = 1, pr%n
+       y(:,i) = round_to_unit (pr%m_norm(i) * x(:,i), round_to)
     end do
-  end subroutine set_terms
-
-
-  subroutine round_terms (list, y, big, n_first)
-    ! Rounds y at the edges of a list (at the first n_first of each entry) to the unit
-    implicit none
-    type(Edge_List),   intent(in)    :: list
-    real(dp),          intent(inout) :: y(:)
-    real(dp),          intent(in)    :: big
-    integer, optional, intent(in)    :: n_first
-    integer :: i, n, n_e
-
-    if (list%n == 0) return
-    n_e = size (list%e,1)
-    if (present (n_first)) n_e = n_first
-    do n = 1, list%n
-       do i = 1, n_e
-          y(list%e(i,n)) = round_to_unit (y(list%e(i,n)), big)
-       end do
-    end do
-  end subroutine round_terms
-
-
-  subroutine apply_normal (p, q, active)
-    ! q = E^T M E p, for the active layers
-    implicit none
-    real(dp), intent(in)  :: p(:,:)
-    real(dp), intent(out) :: q(:,:)
-    logical,  intent(in)  :: active(:)
-
-    integer :: d, i, k, l, n
-
-    call interpolate_leaves (p, active)
-    do k = 1, size (p,2)
-       if (.not. active(k)) cycle
-       do d = 1, size (grid)
-          associate (x => u(k)%data(d)%elts, y => ut(k)%data(d)%elts, leaf => pr%leaf(d), big => round_to(k))
-            do l = level_start+1, level_end
-               associate (outer => pr%level(d,l)%outer, inner => pr%level(d,l)%inner)
-                 do n = 1, outer%n
-                    do i = 1, 2
-                       y(outer%e(i,n)) = round_to_unit (outer%norm(i,n) * x(outer%e(i,n)), big)
-                    end do
-                 end do
-                 do n = 1, inner%n
-                    y(inner%e(1,n)) = round_to_unit (inner%norm(1,n) * x(inner%e(1,n)), big)
-                 end do
-               end associate
-            end do
-            do i = 1, leaf%n
-               y(leaf%e(i)) = round_to_unit (leaf%norm(i) * x(leaf%e(i)), big)
-            end do
-          end associate
-       end do
-    end do
-    call interpolate_transpose (q, active)
+    call interpolate_transpose (b)
   end subroutine apply_normal
 
 
-  subroutine interpolate_leaves (v, active)
-    ! u = E v at the needed edges, for the active layers
+  subroutine interpolate_leaves (v)
+    ! x = E v at the edges of the list
     implicit none
     real(dp), intent(in) :: v(:,:)
-    logical,  intent(in) :: active(:)
 
-    integer  :: d, i, k, l, n
-    real(dp) :: s
+    integer  :: i, l, n
+    real(dp) :: s(size (v,1))
 
-    do k = 1, size (v,2)
-       if (.not. active(k)) cycle
-       do d = 1, size (grid)
-          associate (x => u(k)%data(d)%elts, leaf => pr%leaf(d))
-            do i = 1, leaf%n
-               x(leaf%e(i)) = v(leaf%first+i,k)
-            end do
-            do l = level_end-1, level_start, -1
-               associate (mean => pr%level(d,l)%mean)
-                 do n = 1, mean%n
-                    x(mean%e(1,n)) = 0.5_dp * (x(mean%e(2,n)) + x(mean%e(3,n)))
-                 end do
-               end associate
-            end do
-          end associate
-       end do
+    do i = 1, pr%n_leaf
+       x(:,pr%leaf(i)) = v(:,i)
+    end do
+    do l = level_end-1, level_start, -1
+       associate (mean => pr%level(l)%mean)
+         do n = 1, mean%n
+            x(:,mean%e(1,n)) = 0.5_dp * (x(:,mean%e(2,n)) + x(:,mean%e(3,n)))
+         end do
+       end associate
     end do
 
     do l = level_start, level_end
-       if (pr%interpolated(l)) then
-          do k = 1, size (v,2)
-             if (.not. active(k)) cycle
-             do d = 1, size (grid)
-                associate (x => u(k)%data(d)%elts, outer => pr%level(d,l)%outer, penta => pr%level(d,l)%penta)
-                  do n = 1, outer%n
-                     s = 0.0_dp
-                     do i = 1, 13
-                        s = s + outer%wgt(i,n) * x(outer%src(i,n))
-                     end do
-                     x(outer%e(1,n)) = s
-                     x(outer%e(2,n)) = 2 * x(outer%src(1,n)) - s
-                  end do
-                  do n = 1, penta%n
-                     s = penta%wgt(1,n) * x(penta%src(1,n))
-                     x(penta%e(1,n)) = x(penta%e(1,n)) + s
-                     x(penta%e(2,n)) = x(penta%e(2,n)) - s
-                  end do
-                end associate
-             end do
-          end do
-          call exchange (l)
-          do k = 1, size (v,2)
-             if (.not. active(k)) cycle
-             do d = 1, size (grid)
-                associate (x => u(k)%data(d)%elts, inner => pr%level(d,l)%inner)
-                  do n = 1, inner%n
-                     s = 0.0_dp
-                     do i = 1, 5
-                        s = s + inner%wgt(i,n) * x(inner%src(i,n))
-                     end do
-                     x(inner%e(1,n)) = s
-                  end do
-                end associate
-             end do
-          end do
-       end if
-       if (pr%interpolated(l+1)) call exchange (l)
+       associate (lists => pr%level(l))
+         if (pr%interpolated(l)) then
+            associate (outer => lists%outer, penta => lists%penta, inner => lists%inner)
+              do n = 1, outer%n
+                 s = 0.0_dp
+                 do i = 1, 13
+                    s = s + outer%wgt(i,n) * x(:,outer%src(i,n))
+                 end do
+                 x(:,outer%e(1,n)) = s
+                 x(:,outer%e(2,n)) = 2 * x(:,outer%src(1,n)) - s
+              end do
+              do n = 1, penta%n
+                 s = penta%wgt(1,n) * x(:,penta%src(1,n))
+                 x(:,penta%e(1,n)) = x(:,penta%e(1,n)) + s
+                 x(:,penta%e(2,n)) = x(:,penta%e(2,n)) - s
+              end do
+              call exchange_edges (lists%halves, x)
+              do n = 1, inner%n
+                 s = 0.0_dp
+                 do i = 1, 5
+                    s = s + inner%wgt(i,n) * x(:,inner%src(i,n))
+                 end do
+                 x(:,inner%e(1,n)) = s
+              end do
+            end associate
+         end if
+         if (pr%interpolated(l+1)) call exchange_edges (lists%coarse, x)
+       end associate
     end do
-  contains
-    subroutine exchange (l)
-      integer, intent(in) :: l
-
-      u%bdry_uptodate = .false.
-      call update_bdry1 (u(1:size (v,2)), l, l, 1014, rows=NEAR)
-    end subroutine exchange
   end subroutine interpolate_leaves
 
 
-  subroutine interpolate_transpose (v, active)
-    ! v = E^T ut, for the active layers: the steps of interpolate_leaves in reverse, each transposed. Every edge passes its
-    ! value on to those it was computed from, and becomes zero, so that ut is zero at the needed edges at the end
+  subroutine interpolate_transpose (v)
+    ! v = E^T y: the steps of interpolate_leaves in reverse, each transposed. Every edge passes its value on to those it was
+    ! computed from
     implicit none
     real(dp), intent(out) :: v(:,:)
-    logical,  intent(in)  :: active(:)
 
-    integer  :: d, i, k, l, n
-    real(dp) :: s
+    integer  :: i, l, n
+    real(dp) :: s(size (v,1))
 
     do l = level_end, level_start, -1
-       if (pr%interpolated(l+1)) call add_halo (ut(1:size (v,2)), l, NEAR)
-       if (.not. pr%interpolated(l)) cycle
-       do k = 1, size (v,2)
-          if (.not. active(k)) cycle
-          do d = 1, size (grid)
-             associate (y => ut(k)%data(d)%elts, inner => pr%level(d,l)%inner, big => round_to(k))
-               do n = 1, inner%n
-                  s = y(inner%e(1,n))
-                  y(inner%e(1,n)) = 0.0_dp
-                  do i = 1, 5
-                     y(inner%src(i,n)) = y(inner%src(i,n)) + round_to_unit (inner%wgt(i,n) * s, big)
-                  end do
-               end do
-             end associate
-          end do
-       end do
-       call add_halo (ut(1:size (v,2)), l, NEAR)
-       do k = 1, size (v,2)
-          if (.not. active(k)) cycle
-          do d = 1, size (grid)
-             associate (y => ut(k)%data(d)%elts, outer => pr%level(d,l)%outer, penta => pr%level(d,l)%penta, big => round_to(k))
-               do n = 1, penta%n
-                  s = y(penta%e(1,n)) - y(penta%e(2,n))
-                  y(penta%src(1,n)) = y(penta%src(1,n)) + round_to_unit (penta%wgt(1,n) * s, big)
-               end do
-               do n = 1, outer%n
-                  s = y(outer%e(1,n)) - y(outer%e(2,n))
-                  y(outer%src(1,n)) = y(outer%src(1,n)) + 2 * y(outer%e(2,n))
-                  y(outer%e(:,n))   = 0.0_dp
-                  do i = 1, 13
-                     y(outer%src(i,n)) = y(outer%src(i,n)) + round_to_unit (outer%wgt(i,n) * s, big)
-                  end do
-               end do
-             end associate
-          end do
-       end do
+       associate (lists => pr%level(l))
+         if (pr%interpolated(l+1)) call add_edge_exchange (lists%coarse, y)
+         if (.not. pr%interpolated(l)) cycle
+         associate (outer => lists%outer, penta => lists%penta, inner => lists%inner)
+           do n = 1, inner%n
+              s = y(:,inner%e(1,n))
+              do i = 1, 5
+                 y(:,inner%src(i,n)) = y(:,inner%src(i,n)) + round_to_unit (inner%wgt(i,n) * s, round_to)
+              end do
+           end do
+           call add_edge_exchange (lists%halves, y)
+           do n = 1, penta%n
+              s = y(:,penta%e(1,n)) - y(:,penta%e(2,n))
+              y(:,penta%src(1,n)) = y(:,penta%src(1,n)) + round_to_unit (penta%wgt(1,n) * s, round_to)
+           end do
+           do n = 1, outer%n
+              s = y(:,outer%e(1,n)) - y(:,outer%e(2,n))
+              y(:,outer%src(1,n)) = y(:,outer%src(1,n)) + 2 * y(:,outer%e(2,n))
+              do i = 1, 13
+                 y(:,outer%src(i,n)) = y(:,outer%src(i,n)) + round_to_unit (outer%wgt(i,n) * s, round_to)
+              end do
+           end do
+         end associate
+       end associate
     end do
 
-    v = 0.0_dp
-    do k = 1, size (v,2)
-       if (.not. active(k)) cycle
-       do d = 1, size (grid)
-          associate (y => ut(k)%data(d)%elts, leaf => pr%leaf(d), big => round_to(k))
-            do l = level_start, level_end-1
-               associate (mean => pr%level(d,l)%mean)
-                 do n = 1, mean%n
-                    s = round_to_unit (0.5_dp * y(mean%e(1,n)), big)
-                    y(mean%e(1,n)) = 0.0_dp
-                    y(mean%e(2,n)) = y(mean%e(2,n)) + s
-                    y(mean%e(3,n)) = y(mean%e(3,n)) + s
-                 end do
-               end associate
-            end do
-            do i = 1, leaf%n
-               v(leaf%first+i,k) = y(leaf%e(i))
-               y(leaf%e(i)) = 0.0_dp
-            end do
-          end associate
-       end do
+    do l = level_start, level_end-1
+       associate (mean => pr%level(l)%mean)
+         do n = 1, mean%n
+            s = round_to_unit (0.5_dp * y(:,mean%e(1,n)), round_to)
+            y(:,mean%e(2,n)) = y(:,mean%e(2,n)) + s
+            y(:,mean%e(3,n)) = y(:,mean%e(3,n)) + s
+         end do
+       end associate
+    end do
+    do i = 1, pr%n_leaf
+       v(:,i) = y(:,pr%leaf(i))
     end do
   end subroutine interpolate_transpose
 
