@@ -383,7 +383,6 @@ contains
     read (fid,*) varname, resume_init
     close(fid)
 
-    allocate (pressure_save(1))
     dt_write = dt_write * DAY
     time_end = time_end * DAY
     resume   = resume_init
@@ -416,7 +415,6 @@ contains
        write (6,'(A,L1)')     "adapt_dt            = ", adapt_dt
        write (6,'(A,es10.4)') "cfl_safety             = ", cfl_safety
        write (6,'(a,a)')      "timeint_type        = ", trim (timeint_type)
-       write (6,'(A,es10.4)') "pressure_save (hPa) = ", pressure_save(1)/100
        write (6,'(A,i4)')     "n_diffuse           = ", n_diffuse
        write (6,'(A,es10.4)') "dt_write (min)      = ", dt_write/DAY
        write (6,'(A,i6)')     "CP_EVERY            = ", CP_EVERY

@@ -438,7 +438,6 @@ contains
        write (6,'(A,L1)')     "adapt_dt            = ", adapt_dt
        write (6,'(A,es10.4)') "cfl_safety             = ", cfl_safety
        write (6,'(a,a)')      "timeint_type        = ", trim (timeint_type)
-       write (6,'(A,es10.4)') "pressure_save (hPa) = ", pressure_save(1)/100
        write (6,'(A,es10.4)') "dt_write (days)     = ", dt_write/DAY
        write (6,'(A,i6)')     "CP_EVERY            = ", CP_EVERY
        write (6,'(A,es10.4)') "time_end (days)     = ", time_end/DAY

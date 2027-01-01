@@ -510,7 +510,7 @@ module shared_mod
   !
   ! !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
   integer,   allocatable  :: n_domain(:), n_node_old(:), n_patch_old(:)
-  real(dp),  allocatable  :: Area_avg(:), dx_avg(:), pressure_save(:)
+  real(dp),  allocatable  :: Area_avg(:), dx_avg(:)
   real(dp),  allocatable  :: a_vert(:), b_vert(:), a_vert_mass(:), b_vert_mass(:)
   real(dp),  allocatable  :: C_visc(:,:), lnorm(:,:), threshold(:,:), threshold_def(:,:)
   real(dp),  allocatable  :: threshold_scale(:) ! thresholds of level l: threshold * threshold_scale(l) (adapt_mod set_thresholds)

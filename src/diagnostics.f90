@@ -6,7 +6,7 @@ module diagnostics_mod
   use shared_mod, only : MIN_LEVEL_PATCH ! first patch at MIN_LEVEL
   use shared_mod, only : ADJZONE, EDGE, MATH_PI, N_BDRY, N_VARIABLE, RT, DG, UP, S_MASS, S_TEMP, S_VELO, TRIAG, LORT, UPLT, &
        IJMINUS, IJPLUS, IMINUSJPLUS, IPLUSJMINUS, &
-       c_p, compressible, grav_accel, H_rho, kappa, mode_split, omega, p_0, pressure_save, R_d, radius, ref_density, zlevels, &
+       c_p, compressible, grav_accel, H_rho, kappa, mode_split, omega, p_0, R_d, radius, ref_density, zlevels, &
        is_zero, p_top, z_null, BDRY_THICKNESS, TRSK, level_end, level_start
 
   use domain_ops_mod, only : apply, apply_onescale_to_patch, compute_onescale, compute_onescale_to_patch
@@ -16,7 +16,7 @@ module diagnostics_mod
   use utils_mod,      only : dz_l, interp, phi_node, porous_density, pressure_i, z_i
 
   use domain_mod,     only : Domain, Float_Field, dscalar, exner, exner_fun, grid, h_flux, ke, mass, temp, mean_m, mean_t, scalar, &
-       sol, sol_mean, topography, trend, velo, velo1, velo2, vort, idx
+       sol, sol_mean, topography, velo, velo1, velo2, vort, idx
 
   implicit none
 
@@ -27,7 +27,7 @@ module diagnostics_mod
   public :: theta2temp, temp2theta
   public :: buoyancy, cal_buoyancy, density_i, density_e, potential_density, potential_buoyancy, theta_i
   public :: f_coriolis_edge, f_coriolis_node
-  public :: cal_density, cal_div, cal_geopot, cal_surf_press, cal_temp, cal_vort, post_vort, integrate_pressure_up
+  public :: cal_density, cal_div, cal_surf_press, cal_temp, cal_vort, post_vort, integrate_pressure_up
   public :: curlv_e, div_at, gradi_e
   public :: kinetic_energy, layer_ke, pot_energy, pot_enstrophy, topo, total_ke, u_mag, umag
   public :: layer1_ke, layer2_ke, one_layer_ke, barotropic_ke, baroclinic_velocity, barotropic_velocity
@@ -272,51 +272,6 @@ contains
   end subroutine cal_div
 
 
-  subroutine cal_geopot (dom, i, j, zlev, offs, dims)
-    ! Geopotential height [m] of the pressure level pressure_save(1) in the compressible case, stored in geopot_lower:
-    ! the surface height plus the hypsometric thickness R_d T / g * log (p_lower / p_upper) of each layer below the level.
-    ! Assumes that the temperature of each layer has already been calculated and stored in exner_fun (cal_temp), and
-    ! that pressure_save(1) lies between the surface pressure and the pressure at the top of the model
-
-    implicit none
-
-    type(Domain), intent(inout) :: dom
-    integer,      intent(in)    :: i, j, zlev
-    integer,      intent(in)    :: offs(N_BDRY+1) 
-    integer,      intent(in)    :: dims(2,N_BDRY+1) 
-
-    integer :: id, d, k
-    real(dp) :: rho_dz, pressure_lower, pressure_upper
-
-    d = dom%id + 1
-    id = idx(i, j, offs, dims) + 1
-
-    ! Integrate geopotential upwards from surface
-    rho_dz = sol_mean(S_MASS,1)%data(d)%elts(id) + sol(S_MASS,1)%data(d)%elts(id)
-
-    pressure_lower = dom%surf_press%elts(id)
-    pressure_upper = pressure_lower - grav_accel * rho_dz
-
-    dom%geopot_lower%elts(id) = surf_geopot (d, id) / grav_accel
-
-    k = 1
-    do while (pressure_upper > pressure_save(1))
-       dom%geopot_lower%elts(id) = dom%geopot_lower%elts(id) + &
-            R_d/grav_accel * exner_fun(k)%data(d)%elts(id) * (log(pressure_lower)-log(pressure_upper))
-
-       k = k+1
-       rho_dz = sol_mean(S_MASS,k)%data(d)%elts(id) + sol(S_MASS,k)%data(d)%elts(id)
-
-       pressure_lower = pressure_upper
-       pressure_upper = pressure_lower - grav_accel * rho_dz
-    end do
-
-    ! Add additional contribution up to pressure level pressure_save(1)
-    dom%geopot_lower%elts(id) = dom%geopot_lower%elts(id) &
-         + R_d/grav_accel * exner_fun(k)%data(d)%elts(id) * (log(pressure_lower) - log(pressure_save(1)))
-  end subroutine cal_geopot
-
-
   subroutine cal_surf_press (q)
     ! Compute surface pressure and save in press_lower for upward integration
     ! Set geopotential to surface geopotential for upward integration
@@ -448,7 +403,7 @@ contains
 
 
   subroutine cal_temp (dom, i, j, zlev, offs, dims)
-    ! Compute temperature in compressible case
+    ! Temperature of every layer in the compressible case, stored in exner_fun
 
     implicit none
 
@@ -473,20 +428,12 @@ contains
        p(k) = p(k-1) - grav_accel * interp (rho_dz, rho_dz_lower)
     end do
 
-    ! Temperature at all vertical levels (saved in exner_fun)
+    ! Temperature of the layers
     do k = 1, zlevels
        rho_dz = sol_mean(S_MASS,k)%data(d)%elts(id) + sol(S_MASS,k)%data(d)%elts(id)
        rho_dz_theta = sol_mean(S_TEMP,k)%data(d)%elts(id) + sol(S_TEMP,k)%data(d)%elts(id)
 
        exner_fun(k)%data(d)%elts(id) = rho_dz_theta / rho_dz * (p(k)/p_0)**kappa
-    end do
-
-    ! Temperature at save levels (saved in trend)
-    do k = 1, zlevels
-       rho_dz = sol_mean(S_MASS,k)%data(d)%elts(id) + sol(S_MASS,k)%data(d)%elts(id)
-       rho_dz_theta = sol_mean(S_TEMP,k)%data(d)%elts(id) + sol(S_TEMP,k)%data(d)%elts(id)
-
-       trend(1,k)%data(d)%elts(id) = rho_dz_theta / rho_dz * (pressure_save(k) / p_0)**kappa
     end do
   end subroutine cal_temp
 
