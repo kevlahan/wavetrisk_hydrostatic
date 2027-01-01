@@ -1,6 +1,9 @@
+import base64
 import os
+import re
 import sys
 import fnmatch
+import zlib
 import numpy as np
 import math
 import vtk
@@ -131,6 +134,61 @@ def sphere_point_areas(data, cell_area=None):
     share = np.repeat(np.divide(cell_area, size, out=np.zeros(len(size)), where=size > 0), size)
     return np.bincount(vtk_to_numpy(cells.GetConnectivityArray()), weights=share,
                        minlength=data.GetNumberOfPoints())
+
+
+class VtpFields:
+    """Cell fields of a .vtp file as VTK writes it (appended, base64, zlib), each read on its own: the file server sends only
+    what is asked for. Raises ValueError for any other format: read the file with VTK then."""
+
+    def __init__(self, path):
+        self.file = os.open(path, os.O_RDONLY)
+        if hasattr(os, "posix_fadvise"):   # no read-ahead into the fields that are not needed
+            os.posix_fadvise(self.file, 0, 0, os.POSIX_FADV_RANDOM)
+        head = os.pread(self.file, 65536, 0)
+        i = head.find(b"<AppendedData")
+        text = head[:i].decode("latin1")
+        if (i < 0 or not head[i:].startswith(b'<AppendedData encoding="base64">') or 'byte_order="LittleEndian"' not in text
+                or 'compressor="vtkZLibDataCompressor"' not in text or text.count("<Piece ") != 1):
+            self.close()
+            raise ValueError(f"{path}: not an appended, zlib-compressed .vtp file")
+        self.start = head.index(b"_", i) + 1
+        self.word = "<u8" if 'header_type="UInt64"' in text else "<u4"
+        self.polys = int(re.search(r'NumberOfPolys="(\d+)"', text)[1])
+        cells = text[text.index("<CellData"):text.index("</CellData>")]
+        self.arrays = {name: (type, int(offset)) for type, name, offset in
+                       re.findall(r'<DataArray type="(\w+)" Name="([^"]+)"[^>]*?offset="(\d+)"', cells)}
+        self.grid = [int(x) for part in ("Points", "Polys") for x in
+                     re.findall(r'offset="(\d+)"', text[text.index(f"<{part}>"):text.index(f"</{part}>")])]
+
+    def close(self):
+        os.close(self.file)
+
+    def header(self, offset):
+        """Position of the data of an array and the header: number of blocks, block size, last block size, compressed sizes."""
+        size = np.dtype(self.word).itemsize
+        first = np.frombuffer(base64.b64decode(os.pread(self.file, 4 * size, self.start + offset)), self.word, 1)
+        length = 4 * ((int(3 + first[0]) * size + 2) // 3)
+        words = base64.b64decode(os.pread(self.file, length, self.start + offset))
+        return self.start + offset + length, np.frombuffer(words, self.word)
+
+    def grid_key(self):
+        """Compressed size of every block of the points and polygons: equal for two files with the same grid."""
+        return self.polys, [self.header(offset)[1].tobytes() for offset in self.grid]
+
+    def read(self, name):
+        type, offset = self.arrays[name]
+        position, sizes = self.header(offset)
+        ends = np.cumsum(sizes[3:].astype(int))
+        length = 4 * ((int(ends[-1]) + 2) // 3)
+        data = b""
+        while len(data) < length:
+            part = os.pread(self.file, length - len(data), position + len(data))
+            if not part:
+                raise ValueError(f"{name}: the file is truncated")
+            data += part
+        data = base64.b64decode(data)
+        raw = b"".join(zlib.decompress(data[a:b]) for a, b in zip(np.r_[0, ends[:-1]], ends))
+        return np.frombuffer(raw, {"Float32": "<f4", "Float64": "<f8", "Int32": "<i4", "Int64": "<i8"}[type])
 
 
 def extract_band_with_area(data, lat1, lat2):

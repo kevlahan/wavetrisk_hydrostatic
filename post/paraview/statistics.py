@@ -158,35 +158,60 @@ def energy_profile(dz, density, u, v, w, area, options, surface_height=0.0):
 
 
 def energy_snapshot(run, layers, t, lat1, lat2, options):
-    """Mean height and the five instantaneous diagnostics of one snapshot."""
+    """Mean height and the five instantaneous diagnostics of one snapshot.
+
+    The grid is read from the first layer's file. From the files of the other layers only the needed fields are read, if their
+    grid is the same one (VtpFields); otherwise the whole file is read and the columns are compared.
+    """
     fields = {name: [] for name in ("dz", "Density", "u", "v", "w", "Area")}
-    reference_xy, surface_height = None, 0.0
+    reference_xy, surface_height, grid = None, 0.0, None
     for k in layers:
         path = Path(f"{run}_tri_lonlat_{k:03d}_{t:04d}.vtp").expanduser()
         print(f"Processing file: {path}", flush=True)
         if not path.is_file():
             raise FileNotFoundError(f"file not found: {path}")
-        reader = vtk.vtkXMLPolyDataReader(); reader.SetFileName(str(path)); reader.Update()
-        band = extract_band_with_area(reader.GetOutput(), lat1, lat2)
-        cells = band.GetCellData()
+        try:
+            part = VtpFields(path)
+            layer_grid = part.grid_key()
+        except ValueError:
+            part = layer_grid = None
+        same_grid = grid is not None and layer_grid == grid
+        if not same_grid:
+            grid = None   # from here on every file is read whole
+            reader = vtk.vtkXMLPolyDataReader(); reader.SetFileName(str(path)); reader.Update()
+            data = reader.GetOutput()
+            number = numpy_to_vtk(np.arange(data.GetNumberOfCells()), deep=True); number.SetName("CellNumber")
+            data.GetCellData().AddArray(number)
+            band = extract_band_with_area(data, lat1, lat2)
+            cells = band.GetCellData()
         def values(name):
-            a = get_vertical_velocity(cells) if name == "w" else cells.GetArray(name)
-            if a is None or a.GetNumberOfComponents() != 1:
-                raise ValueError(f"{path}: missing scalar {name} (w requires Vertical_Velocity; Eta: see --flat-surface)")
-            vals = vtk_to_numpy(a).astype(float)
+            if same_grid and name != "Area":
+                if name == "w":
+                    name = "Vertical_Velocity" if "Vertical_Velocity" in part.arrays else "Velocity_Vertical"
+                a = part.read(name) if name in part.arrays else None
+                if a is None or len(a) != part.polys:
+                    raise ValueError(f"{path}: missing scalar {name}")
+                vals = a[band_cells].astype(float)
+            else:
+                a = get_vertical_velocity(cells) if name == "w" else cells.GetArray(name)
+                if a is None or a.GetNumberOfComponents() != 1:
+                    raise ValueError(f"{path}: missing scalar {name} (w requires Vertical_Velocity; Eta: see --flat-surface)")
+                vals = vtk_to_numpy(a).astype(float)
             if not np.all(np.isfinite(vals)):
                 raise ValueError(f"{path}: non-finite {name}")
             return vals
         area = values("Area")
         active = area > 0
-        if cells.GetArray("Penalization") is not None:
+        if ("Penalization" in part.arrays if same_grid else cells.GetArray("Penalization") is not None):
             active &= values("Penalization") < options.penalization_max
         if not np.any(active):
             raise ValueError(f"{path}: no ocean cells of positive area in latitude band")
-        centers = vtk.vtkCellCenters(); centers.SetInputData(band); centers.Update()
-        xy = vtk_to_numpy(centers.GetOutput().GetPoints().GetData())[active, :2].astype(float)
+        if not same_grid:
+            centers = vtk.vtkCellCenters(); centers.SetInputData(band); centers.Update()
+            centres = vtk_to_numpy(centers.GetOutput().GetPoints().GetData())[:, :2].astype(float)
+        xy = centres[active]
         if reference_xy is None:
-            reference_xy = xy
+            reference_xy, grid, band_cells = xy, layer_grid, vtk_to_numpy(cells.GetArray("CellNumber"))
             if not options.flat_surface:
                 surface_height = values("Eta")[active]
         elif xy.shape != reference_xy.shape or not np.allclose(xy, reference_xy, rtol=0, atol=1e-8):
@@ -195,6 +220,8 @@ def energy_snapshot(run, layers, t, lat1, lat2, options):
                           ("u", "Velocity_Zonal"), ("v", "Velocity_Meridional"),
                           ("w", "w"), ("Area", "Area")):
             fields[key].append(values(name)[active])
+        if part is not None:
+            part.close()
     return energy_profile(*(np.array(fields[key]) for key in
                             ("dz", "Density", "u", "v", "w", "Area")), options, surface_height)
 
