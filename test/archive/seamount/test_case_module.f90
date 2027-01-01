@@ -620,7 +620,7 @@ contains
     integer,      intent(in)    :: offs(N_BDRY+1)
     integer,      intent(in)    :: dims(2,N_BDRY+1)
 
-    integer :: d, id, idE, idN, idNE, idS, idSW, idW
+    integer :: d, id, idE, idN, idNE
     real(8) :: r_loc
 
     id   = idx (i,   j,   offs, dims)

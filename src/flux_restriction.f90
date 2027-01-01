@@ -15,7 +15,7 @@ module flux_restriction_mod
   use kind_mod,   only : dp
   use shared_mod, only : bfly_no2, nghb_pt, hex_sides, hex_s_offs, N_BDRY, N_CHDRN, &
        ADJZONE, EDGE, MM, MP, PM, PP, UMZ, UPZ, UZM, UZP, VMM, VMPP, VMP, VPM, VPMM, VPP, WMM, WMP, WPM, WPP, WMMM, WPPP, &
-       level_end, level_start, RT, DG, UP, z_null
+       is_zero, level_end, level_start, RT, DG, UP, z_null
 
   use domain_ops_mod,  only : apply_interscale_to_patch, apply_interscale_to_patch3, apply_onescale_to_patch, &
        compute_owned_onescale_to_patch, kept_owner
@@ -99,18 +99,16 @@ contains
     real(dp),     intent(in)    :: div_sign
 
     type(restriction_plan) :: one_pass
-    real(dp), pointer, contiguous :: flux(:) ! h_flux: a pointer not known to be contiguous would be copied at the call
 
-    flux => h_flux
     if (allocated(rhs_plan)) then
        associate(plan => rhs_plan(dom%id+1,l))
          if (.not.allocated(plan%point)) call build_restriction_plan(dom, l, plan)
-         call apply_restriction_plan(dom, plan, flux, div_fine, div_sign)
+         call apply_restriction_plan(dom, plan, h_flux, div_fine, div_sign)
        end associate
     else
        ! Standalone callers have no enclosing fixed-grid lifetime.
        call build_restriction_plan(dom, l, one_pass)
-       call apply_restriction_plan(dom, one_pass, flux, div_fine, div_sign)
+       call apply_restriction_plan(dom, one_pass, h_flux, div_fine, div_sign)
     end if
   end subroutine cpt_or_restr_flux
 
@@ -229,10 +227,10 @@ contains
 
     ! Beside a pentagon a second neighbour can be a slot that stands for no node: its weight is zero, and its value may be
     ! invalid (HALO RULES 6 (b)). A term of zero weight reads mz or pz instead
-    if (edge%ol_flux(2) == 0.0_dp) edge%pp2 = edge%mz
-    if (edge%ol_flux(3) == 0.0_dp) edge%pm2 = edge%mz
-    if (edge%ol_flux(4) == 0.0_dp) edge%mp2 = edge%pz
-    if (edge%ol_flux(5) == 0.0_dp) edge%mm2 = edge%pz
+    if (is_zero (edge%ol_flux(2))) edge%pp2 = edge%mz
+    if (is_zero (edge%ol_flux(3))) edge%pm2 = edge%mz
+    if (is_zero (edge%ol_flux(4))) edge%mp2 = edge%pz
+    if (is_zero (edge%ol_flux(5))) edge%mm2 = edge%pz
   end subroutine coarse_factors
 
 

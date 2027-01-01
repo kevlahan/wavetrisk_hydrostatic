@@ -524,10 +524,11 @@ contains
     !
     !   is_zero (x, scale)   x is zero to round-off. scale has the units of x and the size of the numbers x was computed from
     !                        (not of x): radius for a length found from coordinates, radius**2 for an area
-    !   is_zero (x)          x cannot be a divisor: exactly zero (never set, or equal points), or so small that 1/x overflows
+    !   is_zero (x)          x cannot be a divisor: exactly zero (never set, or equal points), or so small that 1/x overflows.
+    !                        Also for a number set to zero as a mark (no weight, not needed) and never computed
     !
     ! NaN is not zero, so that it is not hidden. No test is needed where the loop cannot meet a zero or the formula holds for
-    ! it. A number set to zero as a mark, and never computed, is compared with 0 directly
+    ! it. A direct comparison (x == 0) does not compile with DEBUG=check
     implicit none
     real(dp), intent(in)           :: x
     real(dp), intent(in), optional :: scale

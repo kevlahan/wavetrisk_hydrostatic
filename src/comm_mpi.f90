@@ -2640,7 +2640,7 @@ contains
        associate (h => plan%outgoing(g))
          do i = 1, h%slots(AT_EDGE)%length
             n = n + 1
-            if (recv_buf%elts(n) == 0.0_dp) cycle
+            if (is_zero (recv_buf%elts(n))) cycle
             n_send = n_send + 1
             ex%send(n_send) = place(h%domain)%elts(h%idx(AT_EDGE)%elts(i))
             ex%send_count(h%peer) = ex%send_count(h%peer) + 1

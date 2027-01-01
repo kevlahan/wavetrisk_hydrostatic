@@ -147,7 +147,8 @@ module domain_mod
   type(Float_Field), dimension(:,:), allocatable, target :: sol, sol_mean, trend
   type(Float_Field), dimension(:,:), allocatable, target :: wav_coeff
 
-  real(dp), dimension(:), pointer :: diag, mass, mass1, h_flux, h_mflux
+  real(dp), dimension(:), pointer :: diag, mass, mass1, h_mflux
+  real(dp), pointer, contiguous   :: h_flux(:) ! contiguous: passed without a copy
   real(dp), dimension(:), pointer :: dmass, dtemp, dscalar, scalar, scalar_2d, temp, temp1
   real(dp), dimension(:), pointer :: velo, velo1, velo2, velo_2d, dvelo, dvelo_2d
   real(dp), dimension(:), pointer :: mean_m, mean_t

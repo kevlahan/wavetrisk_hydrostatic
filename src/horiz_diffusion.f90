@@ -35,7 +35,7 @@ module horiz_diffusion_mod
   use kind_mod,   only : dp
   use shared_mod, only : C_visc, EDGE, N_BDRY, N_VARIABLE, LORT, UPLT, TRIAG, RT, DG, UP, NONE, AT_NODE, &
        S_MASS, S_TEMP, S_VELO, S_DIVU, S_ROTU, Laplace_divu, Laplace_rotu, Laplace_sclr, MIN_LEVEL_PATCH, &
-       dt, dx_avg, level_end, level_start, max_level, r_dif, scalars, z_null, zlevels
+       dt, dx_avg, is_zero, level_end, level_start, max_level, r_dif, scalars, z_null, zlevels
 
   use comm_mpi_mod,         only : add_halo, ALL_ROWS, Halo_Rows, update_bdry
   use diagnostics_mod,      only : cal_div, post_vort
@@ -408,7 +408,7 @@ contains
          val(DG+1) = - factor(m) * ((vort(TRIAG*id+LORT+1)  - vort(TRIAG*id +UPLT+1)) / pe(DG+1))
          val(UP+1) = - factor(m) * ((vort(TRIAG*idW+LORT+1) - vort(TRIAG*id +UPLT+1)) / pe(UP+1))
        end associate
-       flux_blk(m)%flux(EDGE*id+RT+1:EDGE*id+UP+1) = merge (0.0_dp, w * val, w == 0.0_dp)
+       flux_blk(m)%flux(EDGE*id+RT+1:EDGE*id+UP+1) = merge (0.0_dp, w * val, is_zero (w))
     end do
   end subroutine curl
 

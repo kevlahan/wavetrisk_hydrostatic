@@ -3,7 +3,7 @@ module sso_mod
 
   use kind_mod,   only : dp
   use shared_mod, only : Coord, EDGE, MATH_PI, N_BDRY, S_GAMMA, S_MU, S_SIGMA, S_THETA, S_MASS, S_TEMP, S_VELO, RT, DG, UP, &
-       gamma, radius, topo_file, topo_max_level, zlevels
+       gamma, is_zero, radius, topo_file, topo_max_level, zlevels
 
   use arch_mod,        only : abort_run, glo_id, rank
 
@@ -272,7 +272,7 @@ contains
        end if
     end do
 
-    if (total_area == 0.0_dp .and. iand (ior (i, j), -PATCH_SIZE) == 0) then ! empty disk at a node of the patch itself
+    if (is_zero (total_area) .and. iand (ior (i, j), -PATCH_SIZE) == 0) then ! empty disk at a node of the patch itself
        write (0,'(/,3a,i2,a,i6,a,es10.3,a,/)') "ERROR: SSO parameters: topography file ", trim (topo_file), &
             " has no finest-level node within the cell radius of a node at level ", dom%level%elts(id+1), " of domain ", &
             glo_id(rank+1,d)+1, " (radius ", dx, " m) ... aborting"

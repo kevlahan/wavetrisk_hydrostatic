@@ -40,8 +40,8 @@ module velo_projection_mod
   ! !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
   use kind_mod,       only : dp
   use shared_mod,     only : ADJZONE, AT_EDGE, DG, EDGE, end_pt, hex_s_offs, hex_sides, IJMINUS, IMINUSJPLUS, IPLUSJMINUS, &
-       Laplace_rotu, level_end, level_start, LORT, max_level, min_level, N_BDRY, NONE, opp_no, RT, S_VELO, TRIAG, TRSK, UP, &
-       UPLT, z_null, zlevels
+       is_zero, Laplace_rotu, level_end, level_start, LORT, max_level, min_level, N_BDRY, NONE, opp_no, RT, S_VELO, TRIAG, &
+       TRSK, UP, UPLT, z_null, zlevels
 
   use arch_mod,       only : rank
   use comm_mpi_mod,   only : add_edge_exchange, add_halo, ALL_ROWS, Edge_Exchange, exchange_edges, Halo_Rows, &
@@ -207,7 +207,7 @@ contains
              do i = i1, i2
                 if (grid(d)%mask_e%elts(i) >= ADJZONE) then
                    kept(1)%data(d)%elts(i) = 1.0_dp
-                else if (wav(k)%data(d)%elts(i) /= 0.0_dp) then
+                else if (.not. is_zero (wav(k)%data(d)%elts(i))) then
                    kept(1)%data(d)%elts(i)     = 1.0_dp
                    wav_drop(k)%data(d)%elts(i) = wav(k)%data(d)%elts(i)
                    wav(k)%data(d)%elts(i)      = 0.0_dp
@@ -485,7 +485,7 @@ contains
                  EDGE*idN+RT, EDGE*idN+DG, EDGE*idNE+UP]
             c = [TRIAG*id+UPLT, TRIAG*idN+UPLT, TRIAG*idNE+UPLT, TRIAG*idN+LORT]
          end if
-         if (any (x(e+1) /= 0.0_dp) .or. any (btest (flags(c+1), REFINED))) then
+         if (any (.not. is_zero (x(e+1))) .or. any (btest (flags(c+1), REFINED))) then
             flags(TRIAG*id_par+t+1) = ibset (flags(TRIAG*id_par+t+1), REFINED)
             flags(c+1)              = ibset (flags(c+1), PARENT_REFINED)
          end if
@@ -538,7 +538,7 @@ contains
     call update_bdry (pr%rhs, NONE, 1013, rows=ALL_ROWS)
     do d = 1, size (grid)
        associate (n => grid(d)%mask_e%length)
-         where (pr%rhs(1)%data(d)%elts(1:n) /= 0.0_dp) grid(d)%mask_e%elts(1:n) = max (grid(d)%mask_e%elts(1:n), TRSK)
+         where (.not. is_zero (pr%rhs(1)%data(d)%elts(1:n))) grid(d)%mask_e%elts(1:n) = max (grid(d)%mask_e%elts(1:n), TRSK)
        end associate
     end do
   end subroutine set_read_edges
@@ -557,15 +557,15 @@ contains
 
     id = idx (i, j, offs, dims)
     associate (w => pr%weight(1)%data(dom%id+1)%elts, r => pr%rhs(1)%data(dom%id+1)%elts)
-      on = w(EDGE*id+RT+1:EDGE*id+UP+1) /= 0.0_dp
+      on = .not. is_zero (w(EDGE*id+RT+1:EDGE*id+UP+1))
       if (Laplace_rotu == 2) then
          idE = idx (i+1, j,   offs, dims)
          idN = idx (i,   j+1, offs, dims)
          idW = idx (i-1, j,   offs, dims)
          idS = idx (i,   j-1, offs, dims)
-         on(RT+1) = any (w([EDGE*id+RT, EDGE*id+DG, EDGE*idE+UP, EDGE*idS+UP, EDGE*idS+DG]+1) /= 0.0_dp)
-         on(DG+1) = any (w([EDGE*id+DG, EDGE*id+RT, EDGE*idE+UP, EDGE*id +UP, EDGE*idN+RT]+1) /= 0.0_dp)
-         on(UP+1) = any (w([EDGE*id+UP, EDGE*id+DG, EDGE*idN+RT, EDGE*idW+RT, EDGE*idW+DG]+1) /= 0.0_dp)
+         on(RT+1) = any (.not. is_zero (w([EDGE*id+RT, EDGE*id+DG, EDGE*idE+UP, EDGE*idS+UP, EDGE*idS+DG]+1)))
+         on(DG+1) = any (.not. is_zero (w([EDGE*id+DG, EDGE*id+RT, EDGE*idE+UP, EDGE*id +UP, EDGE*idN+RT]+1)))
+         on(UP+1) = any (.not. is_zero (w([EDGE*id+UP, EDGE*id+DG, EDGE*idN+RT, EDGE*idW+RT, EDGE*idW+DG]+1)))
       end if
       where (on) r(EDGE*id+RT+1:EDGE*id+UP+1) = 1.0_dp
     end associate
@@ -581,7 +581,7 @@ contains
     ! well: they are interpolated themselves if they are not kept. Then, from the coarsest level up, a needed edge whose
     ! halves are kept has their mean, and needs them. The needed edges that remain are the coupled leaves
     implicit none
-    integer              :: d, e, i, i1, i2, l, n_int(level_start:level_end), p
+    integer              :: d, e, i1, i2, l, n_int(level_start:level_end), p
     integer, allocatable :: leaf(:)
 
     if (allocated (pr%level)) deallocate (pr%level)
@@ -594,7 +594,7 @@ contains
           if (grid(d)%patch%elts(p)%level <= level_start) cycle
           call patch_edges (d, p, i1, i2)
           where (grid(d)%mask_e%elts(i1:i2) < ADJZONE .and. &
-               (pr%weight(1)%data(d)%elts(i1:i2) /= 0.0_dp .or. pr%rhs(1)%data(d)%elts(i1:i2) /= 0.0_dp)) &
+               .not. (is_zero (pr%weight(1)%data(d)%elts(i1:i2)) .and. is_zero (pr%rhs(1)%data(d)%elts(i1:i2)))) &
                need(1)%data(d)%elts(i1:i2) = 1.0_dp
        end do
     end do
@@ -857,7 +857,7 @@ contains
        h = halves (i_chd, j_chd, e, offs_chd, dims_chd)
        if (dom%mask_e%elts(h(1)) < ADJZONE) cycle
        e_par = EDGE*idx (i_par, j_par, offs_par, dims_par) + e
-       if (need(1)%data(d)%elts(e_par) == 0.0_dp .and. pr%rhs(1)%data(d)%elts(e_par) == 0.0_dp) cycle
+       if (is_zero (need(1)%data(d)%elts(e_par)) .and. is_zero (pr%rhs(1)%data(d)%elts(e_par))) cycle
        call append_edges (pr%level(l)%mean, places (d, [e_par, h]), [integer ::], [real(dp) ::])
        need(1)%data(d)%elts(h)     =  1.0_dp
        need(1)%data(d)%elts(e_par) = -1.0_dp
@@ -1046,7 +1046,7 @@ contains
     largest = 0.0_dp
     do k = 1, size (f)
        do i = 1, pr%n
-          if (pr%m_rhs(i) == 0.0_dp) cycle ! f may not be set there
+          if (is_zero (pr%m_rhs(i))) cycle ! f may not be set there
           y(k,i) = pr%m_rhs(i) * f(k)%data(pr%at(1,i))%elts(pr%at(2,i))
           largest(k) = max (largest(k), abs (y(k,i)))
        end do
