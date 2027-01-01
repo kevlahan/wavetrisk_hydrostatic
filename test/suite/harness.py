@@ -7,6 +7,8 @@ switches read from environment variables. Unset, every switch leaves the stock b
   WT_NSTEPS=n   the run stops after n time steps (default: no limit; the stock loop 'do while (time < time_end)' stays)
   WT_SAVES=n    the run stops after the step that writes its n-th checkpoint (the initial checkpoint is not counted)
   thr.txt       rank 0 writes the adaptive thresholds of every layer after each step, in hex, one line per layer
+  mass.txt      climate: rank 0 writes the minimum relative layer mass over the active nodes after each step, in hex (it
+                depends on the solution, also in a dense run, whose thresholds are 0)
   WT_TKE=1      drake: tke_closure = .true. (stock .false.)
   WT_ENERGY=1   log_total_mass = .true. (main_mod prints the relative mass error each step); drake: rank 0 also writes
                 step, time, total kinetic energy in J (diagnostics_mod/total_ke) and, with the TKE closure, the tke range on
@@ -57,6 +59,9 @@ THR = ('     if (rank == 0) then ! TEST ONLY (suite harness): thresholds of ever
        '        end do\n'
        '        flush (wt_u)\n'
        '     end if\n')
+MASS = ("     if (rank == 0) write (wt_m,'(i6,1x,z16.16)') wt_step, min_mass ! TEST ONLY (suite harness)\n"
+        '     if (rank == 0) flush (wt_m)\n')
+OPENM = "  if (rank == 0) open (newunit = wt_m, file = 'mass.txt', action = 'WRITE', status = 'REPLACE') ! TEST ONLY\n"
 STOP = '     if (wt_saves > 0 .and. cp_idx - wt_cp0 >= wt_saves) exit ! TEST ONLY: WT_SAVES\n'
 
 # ---- drake
@@ -103,11 +108,11 @@ drv.write_text(t)
 drv = tree / 'test/climate/climate.f90'; t = drv.read_text(); w = str(drv)
 sub('  use kind_mod,   only : dp\n',
     '  use kind_mod,   only : dp\n'
-    '  use shared_mod, only : cp_idx, log_total_mass, regrid_ratio, threshold ! TEST ONLY (suite harness)\n', w)
-sub('  implicit none\n', '  implicit none\n' + DECL, w)
+    '  use shared_mod, only : cp_idx, log_total_mass, min_mass, regrid_ratio, threshold ! TEST ONLY (suite harness)\n', w)
+sub('  implicit none\n', '  implicit none\n' + DECL + '  integer :: wt_m ! TEST ONLY\n', w)
 sub('  call initialize (run_id)\n', ENV + '  call initialize (run_id)\n', w)
-sub('  do while (time < time_end)\n', HEAD.replace(HEAD.splitlines(True)[2], ''), w)
-sub('     call print_log\n  end do\n', '     call print_log\n' + THR + STOP + '  end do\n', w)
+sub('  do while (time < time_end)\n', HEAD.replace(HEAD.splitlines(True)[2], OPENM), w)
+sub('     call print_log\n  end do\n', '     call print_log\n' + THR + MASS + STOP + '  end do\n', w)
 lines = [l for l in t.splitlines() if 'wt_' in l or 'TEST ONLY' in l]
 assert all(len(l) <= 132 for l in lines), 'climate harness line over 132 characters'
 drv.write_text(t)

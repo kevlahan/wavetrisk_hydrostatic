@@ -34,8 +34,9 @@ one() { # case param check (plain, poison: ZERO_POISON, halo: HALO_POISON)
   local exe=$d/build/$1-param_$2-false$x/$1
   grep -q -- '-ffp-contract=off' "$d/build.log" && ! grep -q -- '-O3' "$d/build.log" || {
     echo "BUILD $tag FLAGS: -ffp-contract=off missing or -O3 present"; return 1; }
-  cp -p "$exe" "$W/bin/$tag"
-  echo "BUILD $tag ok $(sha256sum "$W/bin/$tag" 2>/dev/null | cut -c1-12 || shasum -a 256 "$W/bin/$tag" | cut -c1-12)"
+  cp -p "$exe" "$W/bin/$tag" || { echo "BUILD $tag FAILED: cannot copy $exe"; return 1; }
+  local sum; sum=$(sha256sum "$W/bin/$tag" 2>/dev/null || shasum -a 256 "$W/bin/$tag")
+  echo "BUILD $tag ok ${sum:0:12}"
 }
 t0=$(date +%s)
 for c in "drake J6 plain" "climate J5 plain" "climate J5_640 plain" "drake J6 poison" "climate J5 poison" \
@@ -51,4 +52,4 @@ cat "$W"/build-*.out
   grep -h '^BUILD' "$W"/build-*.out
 } > "$W/bin/BUILDINFO"
 cat "$W/bin/BUILDINFO"
-! grep -q 'FAILED\|FLAGS' "$W"/build-*.out
+! grep -q 'FAILED\|FLAGS' "$W"/build-*.out && [ "$(cat "$W"/build-*.out | grep -c '^BUILD .* ok ')" -eq 7 ]

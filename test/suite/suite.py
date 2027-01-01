@@ -178,7 +178,7 @@ def execute(r):
         with LOCK: RES[r['name']] = dict(rc=-1, wall=0, err=str(ex))
         return
     env = dict(os.environ, OPENBLAS_NUM_THREADS='1', OMP_NUM_THREADS='1', GFORTRAN_UNBUFFERED_PRECONNECTED='y')
-    for v in ('WT_EXPORT', 'WT_NSTEPS', 'WT_SAVES', 'WT_TKE', 'WT_ENERGY', 'WT_REGRID'): env.pop(v, None)
+    for v in [v for v in env if v.startswith('WT_')]: del env[v]   # switches left in the caller's shell
     env.update(r['env'])
     cmd = launch_cmd(r, d)
     (d / 'command.txt').write_text(' '.join(f'{k}={v}' for k, v in sorted(r['env'].items())) + ' ' + ' '.join(cmd) + '\n')
@@ -307,10 +307,13 @@ def by_domain(u, v):   # a checkpoint's Domains one by one (header 3 int64, load
                    if bad else 'bytes after the Domain records differ')
 
 
-def ck_same(a, b, names=None):   # checkpoints of a == those of b with the same names
+def ck_same(a, b, names=None):   # checkpoints of a == those of b: the same set of files, or names
     ca = {p.name: p for p in ck_files(W / 'runs' / a)}; cb = {p.name: p for p in ck_files(W / 'runs' / b)}
-    names = sorted(set(ca) & set(cb)) if names is None else names
-    if not names: return False, f'no common checkpoints ({len(ca)}/{len(cb)})'
+    if names is None:
+        if set(ca) != set(cb): return False, f'checkpoints of one run only: {", ".join(sorted(set(ca) ^ set(cb)))}'
+        if not new_cks(a): return False, f'{a} wrote no checkpoint to compare'
+        names = sorted(ca)
+    if not names: return False, 'no checkpoint to compare'
     msg = []
     for k in names:
         if k not in ca or k not in cb: return False, f'{k} missing'
@@ -328,10 +331,26 @@ def ok_run(t):
     if r.get('err'): return False, f'{t}: {r["err"]}'
     lg = rd(t) or ''
     nan = sum(len(re.findall(r'\bnan\b', l, re.I)) for l in lg.splitlines() if 'HALO POISON build' not in l)
-    if r['rc'] != 0 or 'Fortran runtime error' in lg or nan or ' cpu = ' not in lg:
-        tail = ' / '.join(x.strip() for x in lg.splitlines()[-3:])
-        return False, f'{t} rc={r["rc"]} NaN={nan} rows={len(rows(t) or [])}: {tail[:200]}'
+    n = len(rows(t) or []); want = nsteps(t); tail = ' / '.join(x.strip() for x in lg.splitlines()[-3:])
+    if r['rc'] != 0 or 'Fortran runtime error' in lg or nan or not n:
+        return False, f'{t} rc={r["rc"]} NaN={nan} rows={n}: {tail[:200]}'
+    if want is not None and n != want: return False, f'{t} made {n} steps, not {want}: {tail[:200]}'
+    if 'Total cpu time' not in lg: return False, f'{t} did not reach its end: {tail[:200]}'
+    if not thr(t): return False, f'{t} wrote no thresholds (thr.txt)'
+    k = RUNS[t]['env'].get('WT_SAVES')
+    if k and len(new_cks(t)) < int(k): return False, f'{t} wrote {len(new_cks(t))} checkpoints, not {k}'
     return True, ''
+
+
+def nsteps(t):   # steps run t had to make: its command line's (a restart's number is known only when it starts)
+    m = re.search(r'\bWT_NSTEPS=(\d+)', rd(t, 'command.txt') or '')
+    return int(m.group(1)) if m else None
+
+
+def new_cks(t):   # names of the checkpoints run t wrote: without the one it started from and a fresh start's checkpoint 0
+    m = re.search(r'(?m)^resume[ \t]+(-?\d+)', rd(t, 'test_case.in') or '')
+    old = max(int(m.group(1)), 0) if m else 0
+    return [p.name for p in ck_files(W / 'runs' / t) if not re.search(rf'_checkpoint_{old:04d}\b', p.name)]
 
 
 def runs_ok(label, *ts):
@@ -360,18 +379,23 @@ def same(label, a, b, ck=False, ke_rel=1e-12):   # a == b: rows, thresholds, ene
 
 def restart(label, r, a):   # r restarted from a's first save: its rows, thresholds and checkpoints == a's after that save
     if not runs_ok(label, r, a): return
-    k = first_save(rd(a)); want = rows_after_save(a, k); got = rows(r)
+    k = first_save(rd(a))
+    if k is None: verdict(label, False, [f'{a} wrote no checkpoint during its steps']); return
+    want = rows_after_save(a, k); got = rows(r)
     L = nlayers(a); ta = thr(a); tr = thr(r)
     s0 = len(rows(a)) - len(want)
     msg = [f'restart from checkpoint {k} at step {s0}, {len(got)} steps on {RUNS[r]["n"]} tasks (source {RUNS[a]["n"]})']
     ok = True
     w = row_where(got, want, s0) or thr_where(tr, ta[s0 * L:], L, s0)
     if w: ok = False; msg.append(w)
-    names = [p.name for p in ck_files(W / 'runs' / r) if not re.search(rf'_checkpoint_{k:04d}\b', p.name)]
-    if names:
-        o, m = ck_same(r, a, names); ok &= o; msg.append(m)
-    else:
+    # every checkpoint the source run wrote after the save, and no other
+    later = [n for n in new_cks(a) if int(re.search(r'_checkpoint_(\d{4})\b', n).group(1)) > k]
+    if not later:
         msg.append('no later checkpoint to compare'); ok = False
+    elif sorted(later) != sorted(new_cks(r)):
+        msg.append(f'checkpoints {sorted(new_cks(r))}, the uninterrupted run wrote {sorted(later)}'); ok = False
+    else:
+        o, m = ck_same(r, a, later); ok &= o; msg.append(m)
     verdict(label, ok, msg)
 
 
@@ -386,34 +410,41 @@ def mass(label, m, b, tol):
     if not runs_ok(label, m, b): return
     e = [float(x) for x in re.findall(r'Relative total mass error[^=]*=\s*(\S+)', rd(m))]
     if not e: verdict(label, False, ['no mass error lines']); return
-    i = max(range(len(e)), key=lambda j: abs(e[j]))
-    ok = abs(e[i]) <= tol; ra, rb = rows(m), rows(b)
+    ra, rb = rows(m), rows(b)
+    if len(e) != len(ra): verdict(label, False, [f'{len(e)} mass error lines in {len(ra)} steps (must be one each)']); return
+    i = next((j for j, x in enumerate(e) if x != x), max(range(len(e)), key=lambda j: abs(e[j])))
+    ok = abs(e[i]) <= tol   # False for NaN
     w = row_where(ra, rb)
     msg = [f'max |relative mass error| {abs(e[i]):.2e} at step {i + 1} of {len(e)} (bound {tol:.0e})']
     if w: ok = False; msg.append('logging the mass changed the run: ' + w)
     verdict(label, ok, msg)
 
 
-def poison(label, z, s):
+def poison(label, z, s, ck=False):
     ok_z, m = ok_run(z)
     lg = rd(z) or ''
     zx = [x.strip() for x in lg.splitlines() if 'ZXNAN' in x]
     if zx:
         verdict(label, False, [f'{len(zx)} ZXNAN lines (NaN at computed nodes); first: {zx[0]}']); return
     if not ok_z: verdict(label, False, [m]); return
-    same(label, z, s)
+    same(label, z, s, ck)
 
 
-def halo_control(label, z, s):   # z sends too few halo rows on purpose: it must stop or differ from run s
-    ok_z, m = ok_run(z)
-    if 'HALO POISON' not in (rd(z) or ''): verdict(label, False, ['the run did not write the invalid values']); return
-    if not ok_z: verdict(label, True, [f'found: the run stopped ({m})']); return
-    a, b = thr(z), thr(s)
-    if a and all(x == y for x, y in zip(a, b)): verdict(label, False, ['too few rows were sent and the results are identical'])
+def halo_control(label, z, s):   # z sends too few halo rows on purpose: it must stop on bad values or differ from run s
+    if not runs_ok(label, s): return
+    ok_z, m = ok_run(z); lg = rd(z) or ''
+    if 'HALO POISON' not in lg: verdict(label, False, ['the run did not write the invalid values']); return
+    if not ok_z:   # a stop counts only if the invalid values caused it, not e.g. a launch failure or a full disk
+        why = [w for w, x in (('a collapsed layer', r'A layer has collapsed'), ('NaN', r'(?i)\bnan\b'))
+               if any(re.search(x, l) for l in lg.splitlines() if 'HALO POISON build' not in l)]
+        verdict(label, bool(why), [f'found: the run stopped on {why[0]}' if why else
+                                   f'the run stopped, but not on a collapsed layer or NaN ({m})']); return
+    a, b = thr(z), thr(s)[:len(thr(z))]
+    if a == b: verdict(label, False, ['too few rows were sent and the results are identical'])
     else: verdict(label, True, ['found: the thresholds differ'])
 
 
-def layout(label, x, a):   # J5_640 run x vs J5 run a: thresholds identical, dof identical each step
+def layout(label, x, a):   # J5_640 run x vs J5 run a: thresholds, dof and minimum relative mass identical each step
     if not runs_ok(label, x, a): return
     ok = True; msg = []
     w = thr_where(thr(x), thr(a), nlayers(a))
@@ -426,8 +457,12 @@ def layout(label, x, a):   # J5_640 run x vs J5 run a: thresholds identical, dof
     mask = lambda t: [re.sub(r'Jmax\s*=\s*\d+', 'Jmax = X', l) for l in rows(t)]
     w = row_where(mask(x), mask(a))
     if w: ok = False; msg.append(w)
+    mx, ma = (rd(t, 'mass.txt').splitlines() for t in (x, a))   # the only one that depends on the solution in a dense run
+    i = first_diff(mx, ma)
+    if i is not None: ok = False; msg.append(f'minimum relative mass first differs at step {i + 1}: {mx[i:i+1]} vs {ma[i:i+1]}')
+    if len(ma) != len(da) or len(set(l.split()[1] for l in ma)) < 2: ok = False; msg.append('the minimum relative mass does not vary')
     nj = sum(p != q for p, q in zip(jx(x), jx(a)))
-    msg.insert(0, f'{len(da)} steps, thresholds and dof ' + ('identical' if ok else 'DIFFER'))
+    msg.insert(0, f'{len(da)} steps, thresholds, dof and minimum relative mass ' + ('identical' if ok else 'DIFFER'))
     if nj: msg.append(f'INFO printed Jmax differs at {nj} steps (an allocated empty level; label only)')
     verdict(label, ok, msg)
 
@@ -450,15 +485,18 @@ def halo_vtk(label, v, a):   # both runs export: the export files too
 # Tolerances, from the same runs built with gcc 13.2 + netlib LAPACK against references from gcc 16.2 + OpenBLAS
 # (bbserv, 23 Dec 2026): thresholds of every variable within 1e-15 relative, except drake's mass thresholds (variable 1:
 # norms of the small layer-mass perturbation, which the free-surface solve sets only to its tolerance) within 3.2e-7;
-# kinetic energy within 1.2e-10; dof and dt identical
-TOL = dict(thr=1e-8, thr_mass_drake=1e-5, dof=0.01, dt=1e-6, ke=1e-8)
+# kinetic energy within 1.2e-10; dof and dt identical. The tke range (the other columns of energy.txt) was not measured
+# then: pointwise extremes, given the larger bound 1e-6
+TOL = dict(thr=1e-8, thr_mass_drake=1e-5, dof=0.01, dt=1e-6, ke=1e-8, tke=1e-6)
 
 
 def store_ref():
+    bad = [(t, m) for t in REFERENCE_RUNS for ok, m in (ok_run(t),) if not ok]
+    if bad:   # all or none: BUILDINFO names one build for every reference
+        for t, m in bad: verdict(f'store reference {t}', False, [m])
+        print('no reference result was stored'); return
     REF.mkdir(exist_ok=True)
     for t in REFERENCE_RUNS:
-        ok, m = ok_run(t)
-        if not ok: print(f'reference {t} not stored: {m}'); continue
         for f, data in (('rows', rows(t)), ('thr', thr(t)), ('energy', energy(t) if rd(t, 'energy.txt') else None)):
             if data is None: continue
             with gzip.open(REF / f'{t}.{f}.gz', 'wt') as g: g.write('\n'.join(data) + '\n')
@@ -480,7 +518,10 @@ def reference(label, t):
     if not runs_ok(label, t): return
     rr, rt, re_ = refload(t, 'rows'), refload(t, 'thr'), refload(t, 'energy')
     if rr is None: verdict(label, False, [f'no stored reference for {t} in {REF}']); return
-    ra, ta = rows(t), thr(t); ea = energy(t) if re_ is not None else None
+    if rt is None: verdict(label, False, [f'no stored thresholds for {t} in {REF}']); return
+    ra, ta = rows(t), thr(t); ea = energy(t)
+    if (ea is None) != (re_ is None):
+        verdict(label, False, ['energy.txt ' + ('has no stored reference' if re_ is None else 'was not written')]); return
     if ra == rr and ta == rt and ea == re_:
         verdict(label, True, [f'{len(ra)} steps bitwise identical to the stored reference']); return
     msg = []; ok = len(ra) == len(rr) and len(ta) == len(rt)
@@ -490,22 +531,30 @@ def reference(label, t):
     for i, (x, y) in enumerate(zip(ta, rt)):
         for j, (p, q) in enumerate(zip(x.split()[1:], y.split()[1:])):
             fp, fq = hexf(p), hexf(q); d = abs(fp - fq) / max(abs(fq), 1e-300)
-            if d > worst.get(j + 1, (-1.0,))[0]: worst[j + 1] = (d, f'step {i // L + 1}, layer {x.split()[0]}')
+            if d != d or d > worst.get(j + 1, (-1.0,))[0]: worst[j + 1] = (d, f'step {i // L + 1}, layer {x.split()[0]}')
+            if d != d: break   # NaN: kept, and outside every tolerance
+        else: continue
+        break
     dd = max(abs(num(x, 'dof') - num(y, 'dof')) / num(y, 'dof') for x, y in zip(ra, rr))
     dt_key = r'dt \[s\]' if t.startswith('d') else r'dt'
     ddt = max(abs(num(x, dt_key) - num(y, dt_key)) / abs(num(y, dt_key)) for x, y in zip(ra, rr))
     tol = {v: TOL['thr_mass_drake'] if v == 1 and RUNS[t]['case'] == 'drake' else TOL['thr'] for v in worst}
     msg.append('thresholds max rel diff by variable ' + ', '.join(
-        f'{v}: {d:.1e}' + (f' ({w}) > {tol[v]:.0e}' if d > tol[v] else '') for v, (d, w) in sorted(worst.items())))
+        f'{v}: {d:.1e}' + (f' ({w}) > {tol[v]:.0e}' if not d <= tol[v] else '') for v, (d, w) in sorted(worst.items())))
     msg.append(f'dof max rel diff {dd:.1e}, dt max rel diff {ddt:.1e}')
     ok = all(d <= tol[v] for v, (d, _) in worst.items()) and dd <= TOL['dof'] and ddt <= TOL['dt']
     if re_ is not None:
-        dk = max((abs(float(x.split()[0]) - float(y.split()[0])) / abs(float(y.split()[0]))
-                  for x, y in zip(ea, re_) if float(y.split()[0])), default=0.0)
-        msg.append(f'KE max rel diff {dk:.1e}'); ok &= dk <= TOL['ke']
+        xe, ye = ([[float(v) for v in l.split()] for l in e] for e in (ea, re_))
+        if [len(l) for l in xe] != [len(l) for l in ye]:
+            ok = False; msg.append(f'energy.txt has {len(xe)} lines or other columns than the reference ({len(ye)})')
+        else:
+            for j, name in enumerate(('KE', 'tke surface min', 'tke surface max', 'tke interior min', 'tke interior max')):
+                d = [abs(x[j] - y[j]) / max(abs(y[j]), 1e-300) for x, y in zip(xe, ye)]
+                w = next((v for v in d if v != v), max(d, default=0.0)); ok &= w <= TOL['tke' if j else 'ke']
+                msg.append(f'{name} max rel diff {w:.1e}')
     msg.insert(0, f'not bitwise; {len(ra)} steps ' + ('within' if ok else 'OUTSIDE') +
                f' tolerances (thresholds {TOL["thr"]:.0e}, drake mass thresholds {TOL["thr_mass_drake"]:.0e}, dof {TOL["dof"]:.0e},'
-               f' dt {TOL["dt"]:.0e}, KE {TOL["ke"]:.0e})')
+               f' dt {TOL["dt"]:.0e}, KE {TOL["ke"]:.0e}, tke {TOL["tke"]:.0e})')
     verdict(label, ok, msg)
 
 
@@ -527,7 +576,7 @@ def valgrind(label, t):
     if r is None or r.get('err'): verdict(label, False, [f'{t} not run' + (f': {r["err"]}' if r else '')]); return
     files = sorted((W / 'runs' / t).glob('vg-*.xml'))
     if not files: verdict(label, False, [f'no valgrind output (rc {r["rc"]})']); return
-    ours, lib = {}, {}; nmpi = nother = nproc = nfork = 0
+    r_tasks = RUNS[t]['n']; ours, lib = {}, {}; nmpi = nother = nproc = nfork = 0
     for p in files:
         try: root = ET.parse(p).getroot()
         except ET.ParseError:
@@ -546,8 +595,8 @@ def valgrind(label, t):
             obj = (frs[0].findtext('obj') or '').split('/')[-1]
             key = key + ((frs[0].findtext('fn') or obj),)
             lib[key] = lib.get(key, 0) + 1
-    ok = not ours and r['rc'] == 0
-    msg = [f'{nproc} processes ({nfork} forked for zstd skipped), rc {r["rc"]}: errors in WAVETRISK {sum(ours.values())} '
+    ok = not ours and r['rc'] == 0 and nproc >= r_tasks
+    msg = [f'{nproc} processes of {r_tasks} tasks ({nfork} forked for zstd skipped), rc {r["rc"]}: errors in WAVETRISK {sum(ours.values())} '
            f'({len(ours)} sites), in other libraries called from it {sum(lib.values())} ({len(lib)} sites), inside MPI '
            f'{nmpi}, without a WAVETRISK frame {nother}']
     for k, n in sorted(ours.items(), key=lambda x: -x[1])[:8]: msg.append(f'{k[0]} in {k[1]} ({k[2]}) x{n}')
@@ -583,7 +632,7 @@ TESTS = {
         ('drake TKE on: mass conservation', mass, ('dT-M', 'dT-B', 1e-12), {})],
     'poison': [
         ('poison climate HS J5J7 (day-1 state)', poison, ('zH', 'cH-B'), {}),
-        ('poison climate dense J5J7', poison, ('zD', 'mD-A'), {}),
+        ('poison climate dense J5J7 (checkpoints: the thresholds are 0)', poison, ('zD', 'mD-A'), dict(ck=True)),
         ('poison drake TKE on', poison, ('zT', 'dT-B'), {})],
     'halo': [x for v, bad in (('n', 'NaN'), ('p', '1e30'), ('m', '-1e30')) for x in (
         (f'halo {bad} climate HS J5J7 (day-1 state), saves and exports', halo_vtk, (f'hH-{v}', 'cH-V'), {}),
@@ -644,6 +693,7 @@ def main():
         A.launch = ('srun --exact --kill-on-bad-exit=1 -n {n} -c1 --cpu-bind=cores --distribution=block:cyclic'
                     if os.environ.get('SLURM_JOB_ID') else 'mpirun -n {n}')
     groups = [g for g in A.groups.split(',') if g]; A.reuse = set(A.reuse.split(','))
+    if not groups: raise SystemExit(f'no group given; groups: {", ".join(TESTS)}')
     for g in groups:
         if g not in TESTS: raise SystemExit(f'unknown group {g}; groups: {", ".join(TESTS)}')
     names = needed(groups)
