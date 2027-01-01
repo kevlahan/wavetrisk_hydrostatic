@@ -778,6 +778,8 @@ The test case spherical_harmonics provides tools for computing spherical harmoni
 
 `SHTOOLS` requires the libraries `lapack, blas and fftw3`.
 
+For `spec_type = latlon` the layers are shared among the tasks: every task takes part in the projection of each layer's fields onto the longitude-latitude grid, and the serial expansion in spherical harmonics (`SHExpandDH`) of layer `k` is done by task `mod(k-1,n)` of `n`. Rank 0 writes all files. The spectra do not depend on the number of tasks.
+
 The matlab script `post/matlab/spherical_harmonic_analysis.m` plots the spectra produced by this test case (the archive `run_spec.tgz`): energy spectra of chosen layers against wavelength, with power-law fits over set wavelength ranges, the normalized energy flux, and the power-law exponent against depth. The run, the spectrum type (`u`, `curlu`, `divu`, `flux` or `topo`), the layers and the fit ranges are set at its top.
  
 

@@ -134,6 +134,13 @@ program spherical_harmonics
   integer                             :: nmax
   real(dp), dimension(:), allocatable :: data
 
+  ! LAYERS IN PARALLEL (latlon spectra and fluxes). The projection of a field onto the longitude-latitude grid is shared by all
+  ! tasks, but SHExpandDH is serial. Task layer_task(k) therefore keeps the projected fields of layer k (keep_field), and after
+  ! every n_process layers, or the last one, all tasks expand the fields that they hold at the same time (expand_kept). Rank 0
+  ! receives the results and writes every file, in the order of the layers
+  real(dp), allocatable :: kept(:,:,:)     ! fields of the layer of this task, latitudes from north to south by longitudes
+  real(dp), allocatable :: coeff(:,:,:,:)  ! their coefficients: coeff(1,l+1,m+1,:) cosine, coeff(2,l+1,m+1,:) sine
+
   call init_arch_mod
   call init_comm_mpi_mod
   call read_test_case_parameters
@@ -233,10 +240,13 @@ contains
     ! of vorticity and div(u) respectively.
   
     implicit none
-    
-    integer :: d, j, k, l
+
+    character(5), parameter :: names(3) = ["curlu", "divu ", "u    "]
+
+    integer :: d, f, j, k, kk, l
 
     call initialize_projection (N)
+    allocate (kept(N/2,N,3), coeff(2,N/4,N/4,3))
 
     ! Fill up grid to level l and inverse wavelet transform onto the uniform grid at level l
     l = level_fill
@@ -246,7 +256,11 @@ contains
     ! Spectrum of topography
     field2d = 0d0
     call project_array_onto_plane ("topo", l, 0d0)
-    if (rank == 0) call spectrum_lon_lat ("topo", 0)
+    if (rank == 0) then
+       call project_to_kept (1)
+       call expand (1)
+       call spectrum_lon_lat ("topo", 0, coeff(:,:,:,1))
+    end if
     
     do k = 1, zlevels
        if (rank == 0) write (6,'(a,i3,a,i6,a,f10.2,a)') "Energy spectrum of vertical layer ", k, &
@@ -274,22 +288,94 @@ contains
        end do
        field2d = 0d0
        call project_array_onto_plane ("press_lower", l, 1d0)
-       if (rank == 0) call spectrum_lon_lat ("curlu", k)
+       call keep_field (k, 1)
 
        ! Divergence at hexagon points
        call cal_divu_ml (sol(S_VELO,k))
        field2d = 0d0
        call project_array_onto_plane ("divu", l, 1d0)
-       if (rank == 0) call spectrum_lon_lat ("divu", k)
+       call keep_field (k, 2)
 
        ! Velocity magnitude at hexagon points
        call umag (sol(S_VELO,k))
        field2d = 0d0
        call project_array_onto_plane ("ke", l, 1d0)
-       if (rank == 0) call spectrum_lon_lat ("u", k)
+       call keep_field (k, 3)
+
+       if (.not. batch_end (k)) cycle
+       call expand_kept (k)
+       do kk = k - layer_task (k), k
+          call to_root (coeff, size (coeff), layer_task (kk))
+          if (rank /= 0) cycle
+          do f = 1, 3
+             call spectrum_lon_lat (trim (names(f)), kk, coeff(:,:,:,f))
+          end do
+       end do
     end do
-    deallocate (field2d)
+    deallocate (field2d, kept, coeff)
   end subroutine spec_latlon_1layer
+
+
+  integer function layer_task (k)
+    ! The task that expands the fields of layer k (LAYERS IN PARALLEL)
+    implicit none
+    integer, intent(in) :: k
+
+    layer_task = mod (k-1, n_process)
+  end function layer_task
+
+
+  logical function batch_end (k)
+    ! Every task holds a layer, or k is the last layer
+    implicit none
+    integer, intent(in) :: k
+
+    batch_end = layer_task (k) == n_process-1 .or. k == zlevels
+  end function batch_end
+
+
+  subroutine keep_field (k, f)
+    ! Keep the projected field field2d as field f of layer k, on the task of this layer
+    implicit none
+    integer, intent(in) :: f, k
+
+    if (rank == layer_task (k)) call project_to_kept (f)
+  end subroutine keep_field
+
+
+  subroutine project_to_kept (f)
+    ! The grid that SHExpandDH expects: latitudes from north to south, without the south pole and the second date line
+    implicit none
+    integer, intent(in) :: f
+
+    kept(:,:,f) = transpose (field2d(Nx(1):Nx(2)-1,Ny(2):Ny(1)+1:-1))
+  end subroutine project_to_kept
+
+
+  subroutine expand_kept (k)
+    ! Expand the kept fields; k is the last layer of the batch: the tasks after layer_task(k) hold none
+    implicit none
+    integer, intent(in) :: k
+
+    integer :: f
+
+    if (rank > layer_task (k)) return
+    do f = 1, size (kept,3)
+       call expand (f)
+    end do
+  end subroutine expand_kept
+
+
+  subroutine to_root (val, n_val, task)
+    ! Send the values of a task to rank 0, which receives them in the same array
+    implicit none
+    integer,  intent(in)    :: n_val, task
+    real(dp), intent(inout) :: val(n_val)
+
+    if (task == 0) return
+    if (rank == task) call MPI_Send (val, n_val, MPI_DP, 0,    task, comm)
+    if (rank == 0)    call MPI_Recv (val, n_val, MPI_DP, task, task, comm, MPI_STATUS_IGNORE)
+  end subroutine to_root
 
 
   subroutine compute_all_nodes
@@ -312,13 +398,8 @@ contains
 
     implicit none
 
-    integer      :: d, j, k, lmax, ll, mm
+    integer      :: d, j, k, kk, lmax, ll, mm
     character(4) :: var_file1, var_file2
-    
-    ! Spherical harmonic coefficients
-    ! u_lm(1,l+1,m+1) are cosine coefficients C_lm, l = 0, ... , lmax, m = 0, ..., l
-    ! u_lm(2,l+1,m+1) are sine   coefficients S_lm, l = 0, ... , lmax, m = 0, ..., l
-    real(dp), allocatable :: u_lm(:,:,:), v_lm(:,:,:), nl_u_lm(:,:,:), nl_v_lm(:,:,:)
 
     ! Spectral transfer function T
     real(dp), allocatable :: transfer_l(:)
@@ -329,7 +410,7 @@ contains
     write (var_file1, '(i4.4)') cp_idx
 
     lmax = N/4 - 1
-    allocate (u_lm(2, lmax+1, lmax+1), v_lm(2, lmax+1, lmax+1), nl_u_lm(2, lmax+1, lmax+1), nl_v_lm(2, lmax+1, lmax+1))
+    allocate (kept(N/2,N,4), coeff(2,lmax+1,lmax+1,4)) ! zonal and meridional velocity, then those of the nonlinear term
     allocate (flux_l(0:lmax), transfer_l(0:lmax))
     
     call initialize_projection (N)
@@ -348,11 +429,11 @@ contains
        end do
        field2d = 0d0
        call project_array_onto_plane ("u_zonal", level_fill, 0.0_dp)
-       if (rank == 0) call expand (u_lm)
+       call keep_field (k, 1)
 
        field2d = 0d0
        call project_array_onto_plane ("v_merid", level_fill, 0.0_dp)
-       if (rank == 0) call expand (v_lm)
+       call keep_field (k, 2)
 
        ! Compute spherical harmonics coefficients of zonal and meridional components of nonlinear term
        do d = 1, size(grid)
@@ -399,66 +480,75 @@ contains
        end do
        field2d = 0d0
        call project_array_onto_plane ("u_zonal", level_fill, 0.0_dp)
-       if (rank == 0) call expand (nl_u_lm)
+       call keep_field (k, 3)
 
        field2d = 0d0
        call project_array_onto_plane ("v_merid", level_fill, 0.0_dp)
-       if (rank == 0) call expand (nl_v_lm)
-       if (rank /= 0) cycle
+       call keep_field (k, 4)
 
-       ! Spectral transfer at each total spherical wavenumber ll for current layer
+       if (.not. batch_end (k)) cycle
+       call expand_kept (k)
+
+       ! Spectral transfer at each total spherical wavenumber ll for the layer of this task
        ! T_ll = sum_m Re[ u_lm^* N_u,lm + v_lm^* N_v,lm ]
        transfer_l = 0.0_dp
+       if (rank <= layer_task (k)) then
+          associate (u_lm => coeff(:,:,:,1), v_lm => coeff(:,:,:,2), nl_u_lm => coeff(:,:,:,3), nl_v_lm => coeff(:,:,:,4))
+            do ll = 0, lmax
+               do mm = 0, ll
+                  transfer_l(ll) = transfer_l(ll) &
+                       + u_lm(1,ll+1,mm+1) * nl_u_lm(1,ll+1,mm+1) &
+                       + v_lm(1,ll+1,mm+1) * nl_v_lm(1,ll+1,mm+1)
 
-       do ll = 0, lmax
-          do mm = 0, ll
-             transfer_l(ll) = transfer_l(ll) &
-                  + u_lm(1,ll+1,mm+1) * nl_u_lm(1,ll+1,mm+1) &
-                  + v_lm(1,ll+1,mm+1) * nl_v_lm(1,ll+1,mm+1)
+                  if (mm > 0) then
+                     transfer_l(ll) = transfer_l(ll) &
+                          + u_lm(2,ll+1,mm+1) * nl_u_lm(2,ll+1,mm+1) &
+                          + v_lm(2,ll+1,mm+1) * nl_v_lm(2,ll+1,mm+1)
+                  end if
+               end do
+            end do
+          end associate
+       end if
 
-             if (mm > 0) then
-                transfer_l(ll) = transfer_l(ll) &
-                     + u_lm(2,ll+1,mm+1) * nl_u_lm(2,ll+1,mm+1) &
-                     + v_lm(2,ll+1,mm+1) * nl_v_lm(2,ll+1,mm+1)
-             end if
+       do kk = k - layer_task (k), k
+          call to_root (transfer_l, lmax+1, layer_task (kk))
+          if (rank /= 0) cycle
+
+          ! Cumulative spectral flux:
+          !
+          ! flux_l(ll) = - sum_{j=0}^{ll} transfer_l(j)
+          !
+          ! Positive flux_l means net transfer from degrees <= ll to degrees > ll,
+          flux_l = 0.0_dp
+
+          flux_l(0) = -transfer_l(0)
+          do ll = 1, lmax
+             flux_l(ll) = flux_l(ll-1) - transfer_l(ll)
           end do
-       end do
 
-       ! Cumulative spectral flux:
-       !
-       ! flux_l(ll) = - sum_{j=0}^{ll} transfer_l(j)
-       !
-       ! Positive flux_l means net transfer from degrees <= ll to degrees > ll,
-       flux_l = 0.0_dp
-
-       flux_l(0) = -transfer_l(0)
-       do ll = 1, lmax
-          flux_l(ll) = flux_l(ll-1) - transfer_l(ll)
+          ! Save data
+          write (var_file2, '(i4.4)') kk
+          open (unit=10, file=trim(run_id)//'_'//var_file1//'_'//var_file2//'_transfer_spec', form="FORMATTED", status="REPLACE")
+          open (unit=11, file=trim(run_id)//'_'//var_file1//'_'//var_file2//'_flux_spec',     form="FORMATTED", status="REPLACE")
+          do ll = 0, lmax
+             write (10,'(i6,1x,es16.8)') ll, transfer_l(ll)
+             write (11,'(i6,1x,es16.8)') ll, flux_l(ll)
+          end do
+          close (10); close (11)
        end do
-       
-       ! Save data
-       write (var_file2, '(i4.4)') k
-       open (unit=10, file=trim(run_id)//'_'//var_file1//'_'//var_file2//'_transfer_spec', form="FORMATTED", status="REPLACE")
-       open (unit=11, file=trim(run_id)//'_'//var_file1//'_'//var_file2//'_flux_spec',     form="FORMATTED", status="REPLACE")
-       do ll = 0, lmax
-          write (10,'(i6,1x,es16.8)') ll, transfer_l(ll)
-          write (11,'(i6,1x,es16.8)') ll, flux_l(ll)
-       end do
-       close (10); close (11)
     end do
+    deallocate (kept, coeff)
   end subroutine flux_latlon_1layer
 
 
-  subroutine expand (coeff)
-    ! Spherical harmonic coefficients of the projected field field2d (rows from north to south), degrees 0 to N/4-1
+  subroutine expand (f)
+    ! Spherical harmonic coefficients of the kept field f, degrees 0 to N/4-1
     implicit none
-
-    real(dp), intent(out) :: coeff(2,N/4,N/4)
+    integer, intent(in) :: f
 
     integer :: ierr, lmax
 
-    call SHExpandDH (transpose(dble(field2d(Nx(1):Nx(2)-1,Ny(2):Ny(1)+1:-1))), N/2, coeff, lmax, norm=1, sampling=2, &
-         exitstatus=ierr)
+    call SHExpandDH (kept(:,:,f), N/2, coeff(:,:,:,f), lmax, norm=1, sampling=2, exitstatus=ierr)
     if (ierr /= 0) write (6,'(a,i0,a)') "Error status = ", ierr, " for routine SHExpandDH"
   end subroutine expand
 
@@ -566,48 +656,28 @@ contains
   !   deallocate (mtse, mtse_av, sd, sd_av)
   ! end subroutine avg_local_spec
 
-  subroutine spectrum_lon_lat (data_type, k)
-    !  Input: 
-    !  A 2D equally sampled (n,n) grid  (default) or equally spaced grid (n,2*n) that conforms to the sampling theorem of Driscoll and Healy (1994).
-    !  The first latitudinal band corresponds to 90 N, the latitudinal band for 90 S is not included, and the latitudinal sampling interval is 180/n degrees.
-    !  The first longitudinal band is 0 E, the longitude band for 360 E is not included, and the longitudinal sampling interval is 360/n
-    !  for an equally sampled grid and 180/n for an equally spaced grid, respectively.
-    !    n (integer): size of data griddh (n,2*n) or (n,n)
-    !
-    !  Output: 
-    !  cilm (real(dp), dimension (2,n/2,n/2) or (2, lmax_calc+1, lmax_calc+1)):
-    !  The real spherical harmonic coefficients of the function. These will be exact if the function is bandlimited to degree lmax=n/2-1.
-    !  The coefficients c1lm and c2lm refer to the cosine (clm) and sine (slm) coefficients, respectively, with clm=cilm(1,l+1,m+1) and slm=cilm(2,l+1,m+1).
-    !
-    !  lmax (integer):     
-    !  The maximum spherical harmonic bandwidth of the input grid, which is n/2-1.
-    !  If the optional parameter lmax_calc is not specified, this corresponds to the maximum spherical harmonic degree of the output coefficients cilm.
+  subroutine spectrum_lon_lat (data_type, k, cilm)
+    ! Power spectrum, global and if requested local, of a field of layer k (0: no layer) from its spherical harmonic coefficients
+    ! (expand):
+    !   cilm(1,l+1,m+1) are cosine coefficients C_lm, l = 0, ... , lmax, m = 0, ..., l
+    !   cilm(2,l+1,m+1) are sine   coefficients S_lm, l = 0, ... , lmax, m = 0, ..., l
+    ! They are exact if the function is bandlimited to degree lmax = N/4-1 (sampling theorem of Driscoll and Healy 1994)
 
     implicit none
 
     integer,      intent(in) :: k
     character(*), intent(in) :: data_type
+    real(dp),     intent(in) :: cilm(2,N/4,N/4)
 
-    integer  :: ierr, l, lmax
-    real(dp) :: area, power_l, rms_l
-
-    ! Spherical harmonic coefficients
-    ! cilm(1,l+1,m+1) are cosine coefficients C_lm, l = 0, ... , lmax, m = 0, ..., l
-    ! cilm(2,l+1,m+1) are sine   coefficients S_lm, l = 0, ... , lmax, m = 0, ..., l
-    real(dp), dimension (:,:,:), allocatable :: cilm
-    
-    real(dp), dimension (:),     allocatable :: pspectrum ! global power spectrum of the function
-    character(4)                            :: var_file1, var_file2
+    integer               :: ierr, l, lmax
+    real(dp)              :: area, power_l, rms_l
+    real(dp), allocatable :: pspectrum(:) ! global power spectrum of the function
+    character(4)          :: var_file1, var_file2
     
     write (var_file1, '(i4.4)') cp_idx
     write (var_file2, '(i4.4)') k
    
     lmax = N/4 - 1
-    allocate (cilm(2, lmax+1, lmax+1))
-
-    ! Expand latitude-longitude data in spherical harmonics (reorder elements in latitude from N to S)
-    call SHExpandDH (transpose(dble(field2d(Nx(1):Nx(2)-1,Ny(2):Ny(1)+1:-1))), N/2, cilm, lmax, norm=1, sampling=2, exitstatus=ierr)
-    if (ierr /= 0) write(6,'(a,i1,a)') "Error status = ", ierr, " for routine SHExpandDH"
 
     ! Calculate power spectrum
     allocate (pspectrum(0:lmax))
@@ -650,7 +720,7 @@ contains
        ! Compute local spectrum and associated error
        call local_spectrum (cilm, lmax)
     end if
-    deallocate (cilm, pspectrum)
+    deallocate (pspectrum)
   end subroutine spectrum_lon_lat
 
 
