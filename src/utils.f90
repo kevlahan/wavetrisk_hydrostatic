@@ -4,7 +4,7 @@ module utils_mod
   use kind_mod,   only : dp
   use shared_mod, only : ADJZONE, Coord, EDGE, N_BDRY, LORT, UPLT, S_MASS, S_TEMP, RT, DG, UP, compressible, &
        z_null, zlevels, min_level, max_level, grav_accel, MATH_PI, radius, level_start, level_end, AT_EDGE, AT_NODE, TRIAG, omega, S_VELO, p_0, p_top, kappa, &
-       ref_density, porosity, c_p, a_vert, b_vert, exp__flush, is_zero
+       ref_density, porosity, c_p, a_vert, b_vert, is_zero
   
   use arch_mod,       only : abort_run, rank
   use comm_mpi_mod,   only : Halo_Rows, sync_max_real, update_bdry1
@@ -1050,7 +1050,7 @@ contains
 
     alph = 1 / (dx * dble(npts))
 
-    val = exp__flush (-(alph*r)**2)
+    val = exp (-(alph*r)**2)
   end function radial_basis_fun
 
 

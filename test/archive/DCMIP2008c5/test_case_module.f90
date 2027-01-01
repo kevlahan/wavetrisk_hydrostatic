@@ -241,7 +241,7 @@ contains
 
     rgrc = radius*acos(sin(lat_c)*sin(lat)+cos(lat_c)*cos(lat)*cos(lon-lon_c))
 
-    surf_geopot_case = grav_accel*h_0 * exp__flush(-rgrc**2/d2)
+    surf_geopot_case = grav_accel*h_0 * exp(-rgrc**2/d2)
   end function surf_geopot_case
 
   real(8) function surf_pressure (d, id)
@@ -257,7 +257,7 @@ contains
     ! Find latitude and longitude from Cartesian coordinates
     call cart2sph (x_i, lon, lat)
 
-    surf_pressure = ref_surf_press * exp__flush ( &
+    surf_pressure = ref_surf_press * exp ( &
          - radius*N_freq**2*u_0/(2*grav_accel**2*kappa)*(u_0/radius+2*omega)*(sin(lat)**2-1.0_8) &
          - N_freq**2/(grav_accel**2*kappa)*surf_geopot_case (d, id) )
   end function surf_pressure

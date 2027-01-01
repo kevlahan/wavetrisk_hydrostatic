@@ -291,7 +291,7 @@ contains
     ! Great circle distance
     rgrc = radius*acos(sin(lat_c)*sin(lat)+cos(lat_c)*cos(lat)*cos(lon-lon_c))
 
-    u = u_0*cos(sigma_v)**1.5*sin(2*lat)**2 + u_p*exp__flush(-(rgrc/R_pert)**2)  ! Zonal velocity component
+    u = u_0*cos(sigma_v)**1.5*sin(2*lat)**2 + u_p*exp(-(rgrc/R_pert)**2)  ! Zonal velocity component
     v = 0.0_8         ! Meridional velocity component
   end subroutine vel_fun
 

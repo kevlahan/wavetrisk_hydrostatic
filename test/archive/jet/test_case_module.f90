@@ -1159,7 +1159,7 @@ contains
 
     call cart2sph (p, lon, lat)
 
-    mask = exp__flush (- abs((lat/DEG+90_8)/width_S)**n_smth_S) + exp__flush (- abs((lat/DEG-90_8)/width_N)**n_smth_N)
+    mask = exp (- abs((lat/DEG+90_8)/width_S)**n_smth_S) + exp (- abs((lat/DEG-90_8)/width_N)**n_smth_N)
   end function mask
 
   subroutine wind_stress (lon, lat, tau_zonal, tau_merid)

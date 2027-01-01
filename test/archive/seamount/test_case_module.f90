@@ -500,7 +500,7 @@ contains
 
     rgrc = radius*acos(sin(lat_c)*sin(lat)+cos(lat_c)*cos(lat)*cos(lon-lon_c))
 
-    surf_geopot_case = grav_accel*h0 * exp__flush (-(rgrc/width)**2)
+    surf_geopot_case = grav_accel*h0 * exp (-(rgrc/width)**2)
   end function surf_geopot_case
 
   real(8) function init_free_surface (x_i)
@@ -539,7 +539,7 @@ contains
     if (trim(stratification) == "linear") then 
        density_init = ref_density + drho * (max_depth-z)/max_depth
     elseif (trim(stratification) == "exponential") then
-       density_init = ref_density + drho * exp__flush (z/delta)
+       density_init = ref_density + drho * exp (z/delta)
     end if
   end function density_init
 

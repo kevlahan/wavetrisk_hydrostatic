@@ -539,20 +539,5 @@ contains
     is_zero = abs (x) <= limit
   end function is_zero
 
-
-  function exp__flush (x) result(val)
-
-    implicit none
-
-    real(dp) :: x
-    real(dp) :: val
-
-    if (x > -1.0d2) then
-       val = exp (x)
-    else
-       val = 0.0_dp
-    end if
-  end function exp__flush
-
   
 end module shared_mod
