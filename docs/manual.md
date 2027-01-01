@@ -47,6 +47,8 @@ Results of `drake` and `climate` differ from those of 3.0.1.
 - `climate` remaps the vertical coordinate at least every 2 steps ([Section 7.4](#markdown-header-74-vertical-coordinates)).
 - Checkpoints also hold the masks of the kept wavelets (version 7). Those of 3.0 (version 6) and legacy checkpoints still load ([Section 2.2](#markdown-header-22-checkpointing-and-restarting)).
 - Each save prints the number of computed nodes, the measure of the cost of a step ([Section 1.1](#markdown-header-11-load-balancing)).
+- The archived test cases use the routines of 3.1, and run and restart again; their physical results are not validated ([Section 4.5](#markdown-header-45-archived-test-cases)).
+- `DEBUG=check` builds again, for every test case.
 
 ##### WAVETRISK 3.0.1
 Less time per step than 3.0, with identical results: 3.5-6.7 % less at 160 tasks and 4.3-5.6 % less at 640 tasks on Trillium ([Section 1.3](#markdown-header-13-coarsest-grid)). The trend kernels no longer build small temporary arrays, the potential vorticity is computed once per triangle, and the inverse wavelet transform works by blocks of layers and variables.
@@ -783,7 +785,7 @@ Test cases are defined in separate subdirectories of `test/` (e.g. `test/climate
 3. An example input parameter file: file `test_case.in`. This file is test-case specific and defines parameters that are likely to be modified for different runs.
 New test cases can be defined by including a new sub-directory in `~/wavetrisk_hydrostatic/test` and adding the three files above.
 
-The maintained test cases are `climate`, `drake`, `make_NCAR_topo` and `spherical_harmonics`. `drake` is the standard model for an ocean (incompressible, `compressible = .false.`) case and `climate` the standard model for an atmosphere (compressible, `compressible = .true.`) case: a new case should start from a copy of the one of its kind, whose settings are those validated in production. The other test cases are archived and no longer maintained ([Section 4.5](#markdown-header-45-archived-test-cases)).
+The maintained test cases are `climate`, `drake`, `make_NCAR_topo` and `spherical_harmonics`. `drake` is the standard model for an ocean (incompressible, `compressible = .false.`) case and `climate` the standard model for an atmosphere (compressible, `compressible = .true.`) case: a new case should start from a copy of the one of its kind, whose settings are those validated in production. The other test cases are archived ([Section 4.5](#markdown-header-45-archived-test-cases)).
 <a id="markdown-header-41-climate"></a>
 ### 4.1 climate
 The standard atmosphere (compressible) test case, and the template for a new atmosphere case. Climate simulation for global atmosphere using Held and Suarez (1994) or Simple Physics (Hourdin 1993) subgrid scale model. Can also use multiscale NCAR topography. See [Section 5](#markdown-header-5-atmosphere-model-specifics)  for details of the sub-models. 
@@ -808,7 +810,12 @@ Computes and saves NCAR topography data (see [Section 5.2](#markdown-header-52-n
 Uses SHTOOLS package to compute global and local spherical harmonics power spectra from checkpoint data interpolated to a uniform grid and projected to a uniform latitude longitude grid ([Wieczorek  and F. J. Simons 2007](http:/doi.org/10.1007/s00041-006-6904-1)). 
 <a id="markdown-header-45-archived-test-cases"></a>
 ### 4.5 Archived test cases
-The test cases in `test/archive` are kept for reference only: they are not maintained or validated with the current version. The `Makefile` still builds them (for example `make TEST_CASE=jet PARAM=param_J5`), taking the sources from `test/archive/<TEST_CASE>`.
+The test cases in `test/archive` are kept for reference. They use the routines of the current version (thresholds, horizontal diffusion, remap interval, halo updates), and the `Makefile` builds them like the others, taking the sources from `test/archive/<TEST_CASE>`:
+
+    make TEST_CASE=jet PARAM=param_J5
+
+They run and restart: each case was checked over at least 20 time steps at low resolution (J4-J5, `tke1d` J4), and a restart half way, on one and on four tasks, gives the same checkpoint bit for bit as the run without a restart. Their physical results are not validated, and the standard test suite ([Section 4.6](#markdown-header-46-standard-test-suite)) does not run them. They may not reproduce the papers that used them, because the thresholds and the horizontal diffusion differ from the papers' versions: `test/archive/README.md` lists the differences. A new case should start from `climate` or `drake`, not from an archived case.
+
 - `DCMIP2008c5`: DCMIP 2008 test case 5, mountain-induced Rossby wave.
 - `DCMIP2012c4`: DCMIP 2012 test case 4, baroclinic instability (Jablonowski and Williamson 2006, QJR Meteorol Soc 132, 2943–2975).
 - `jet`: baroclinic jet on the beta plane configuration of Soufflet et al (Ocean Modelling 98, 36-50, 2016), used in [Kevlahan and Lemarié (2022)](http:doi.org/10.5194/gmd-15-6521-2022).
