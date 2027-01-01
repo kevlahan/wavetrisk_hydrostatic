@@ -8,7 +8,7 @@ cp_end	        365          ! last  checkpoint to analyze
 max_level	7            ! maximum level of resolution
 zlevels         30           ! number of vertical levels
 level_fill      7            ! resolution level to interpolate to
-N               512          ! resolution of interpolated grid (N/2 latitude x N longitude), N  <= sqrt(20*4^J)
+N               512          ! resolution of interpolated grid (N/2 latitude x N longitude), N  <= sqrt(20*4^J), a multiple of 4
 local_spec      F            ! compute local power spectrum
 lat0            0.0          ! latitude (in degrees) of local region
 lon0            0.0          ! longitude (in degrees) of local region	

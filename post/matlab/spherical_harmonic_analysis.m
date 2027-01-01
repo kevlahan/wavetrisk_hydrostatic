@@ -37,7 +37,7 @@ tanh_strat    = true;        % tanh profile (or linear) for drake case
 test_case     = "drake";        % prefix for test case
 level         = 8;           % resolution level
 zlevels       = 60;          % number of vertical layers
-type          = "u";      % u, curlu, divu, flux or topo
+type          = "u";      % u (kinetic energy of the velocity), curlu, divu, flux or topo
 avg           = true;       % analyze average spectrum or individual spectra
 power_law_fit = true;       % plot power law fit
 plot_spec     = true;        % plot spectrum
@@ -74,13 +74,17 @@ range = zeros(zlevels,2);
 if tanh_strat
     range( 1:19,1) = 250; range( 1:19,2) =  60;
     range(20:26,1) = 250; range(20:26,2) = 100;
-    range(27:60,1) = 180; range(27:60,2) =  60;
+    range(27:32,1) = 250; range(27:32,2) =  80;
+    range(33:60,1) = 180; range(33:60,2) =  60;
 else
     range( 1:30,1) = 170; range( 1:30,2) = 50;
     range(31:60,1) = 140; range(31:60,2) = 50;
 end
 if strcmp(type,"topo")
     range(:,1) = 1000; range(:,2) = 100;
+end
+if any(type == ["flux", "transfer"])
+    power_law_fit = false; % these have both signs
 end
 
 plot_scales = false ;     % plot length scales
@@ -150,7 +154,8 @@ for cp_id = cp_min:cp_max
         % Load data
         k = compose("%04d",zlev);
         if strcmp(type,"topo")
-            file_base = run_id+"_"+cp+"_"+type;
+            topo = builtin("dir",tmpdir+"/"+run_id+"_*_topo_spec"); % one file, named after the first checkpoint
+            file_base = erase(topo(1).name,"_spec");
         else
             if avg % average spectrum
                 file_base = run_id+"_"+k+"_"+type;
@@ -163,19 +168,18 @@ for cp_id = cp_min:cp_max
         % Skip mean mode
         scales = 2*pi*radius/1e3./sqrt(pspec(2:end,1).*(pspec(2:end,1)+1)); % equivalent length scale (Jeans relation)
         power  = pspec(2:end,2); % power (variance) spectrum (equivalent to usual amplitude squared integrated over shells)
-        rms    = pspec(2:end,3); % RMS power spectrum used in geodesy rms = sqrt(power/(2l+1))
 
         %disp([scales(20) zlev Z_tanh(zlev) sign(power(20))])
 
-        % Normalized flux at z=-200m
-        layer_fluxes(ilev) = power(33+1)/max(abs(power)); Z_fluxes(ilev) = Z(zlev);
+        % Normalized flux at one degree
+        layer_fluxes(ilev) = power(34)/max(abs(power)); % degree 34 (the mean mode is left out) Z_fluxes(ilev) = Z(zlev);
 
         % Plot energy spectra
 
         % Convert vorticity/divergence spectrum to equivalent velocity
         % spectrum
         if any(strcmp(type, ["divu","curlu"]))
-            power = power./pspec(2:end,1).^2;
+            power = power./(pspec(2:end,1).*(pspec(2:end,1)+1));
         end
            
         % Fit power law
@@ -295,35 +299,36 @@ xline(-600,'m-','linewidth',3)
 
 yline(0,'k-','linewidth',1)
 
-xlabel("\lambda [km]");
+xlabel("z [m]");
 ylabel("\Pi(\lambda)/\Pi_{max}")
-title("Normalized flux at z = -200 m")
+title("Normalized flux at degree 34")
 
 %% Plot power law profile with depth
-if strcmp(test_case,"drake")
-    cp1 = 34; cp2 = 34;
-    z = -H + H/zlevels * (0.5 + (0:59)); % evenly spaced
-else
-    cp1 = 271; cp2 = 271;
-    z = [-1.25 -3.75 -6.27 -8.82 -11.4 -14.1 -16.8 -19.6 -22.4 -25.4 -28.6 ...
-        -31.9 -35.3 -39 -42.8 -47 -51.4 -56.1 -61.3 -66.8 -73 -79.3 -86.4 ...
-        -94.2 -103 -112 -122 -134 -146 -160 -176 -193 -212 -233 -257 -283 ...
-        -313 -345 -382 -423 -469 -520 -578 -642 -715 -795 -886 -988 -1100 -1230 ...
-        -1370 -1540 -1720 -1920 -2150 -2400 -2690 -3010 -3380 -3780];
-    z = flipud(z');
-end
+if power_law_fit
+    if strcmp(test_case,"drake")
+        cp1 = 34; cp2 = 34;
+        z = -H + H/zlevels * (0.5 + (0:59)); % evenly spaced
+    else
+        cp1 = 271; cp2 = 271;
+        z = [-1.25 -3.75 -6.27 -8.82 -11.4 -14.1 -16.8 -19.6 -22.4 -25.4 -28.6 ...
+            -31.9 -35.3 -39 -42.8 -47 -51.4 -56.1 -61.3 -66.8 -73 -79.3 -86.4 ...
+            -94.2 -103 -112 -122 -134 -146 -160 -176 -193 -212 -233 -257 -283 ...
+            -313 -345 -382 -423 -469 -520 -578 -642 -715 -795 -886 -988 -1100 -1230 ...
+            -1370 -1540 -1720 -1920 -2150 -2400 -2690 -3010 -3380 -3780];
+        z = flipud(z');
+    end
 
-% Rows of pow_law: the checkpoints cp_min:cp_max (one row for an average spectrum)
-if avg
-    rows = 1;
-else
-    rows = (max(cp1,cp_min):min(cp2,cp_max)) - cp_min + 1;
-    if isempty(rows), rows = 1:size(pow_law,1); end % none of cp1:cp2 was analyzed: all that were
+    % Rows of pow_law: the checkpoints cp_min:cp_max (one row for an average spectrum)
+    if avg
+        rows = 1;
+    else
+        rows = (max(cp1,cp_min):min(cp2,cp_max)) - cp_min + 1;
+        if isempty(rows), rows = 1:size(pow_law,1); end % none of cp1:cp2 was analyzed: all that were
+    end
+    plot(mean(pow_law(rows,layers),1),z(layers),'ro-','linewidth',2);grid on;hold on;
+    axis([-3.5 -1 -H 0])
+    xlabel('$p, E(k)\propto k^{p}$','interpreter','latex');ylabel('z [m]');set(gca,'fontsize',18)
 end
-plot(mean(pow_law(rows,layers),1),z(layers),'ro-','linewidth',2);grid on;hold on;
-axis([-3.5 -1 -H 0])
-xlabel('$p, E(k)\propto k^{p}$','interpreter','latex');ylabel('z [m]');set(gca,'fontsize',18)
-
 
 %%
 function powerlaw (scales, power, range, p)

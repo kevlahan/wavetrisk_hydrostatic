@@ -52,7 +52,7 @@ Results of `drake` and `climate` differ from those of 3.0.1.
 - An error while a checkpoint is written or read, for example a full disk, ends the run on every task with a message, and a run stops if the checkpoint was made with another number of layers or another physics model ([Section 2.2](#markdown-header-22-checkpointing-and-restarting)).
 - Post-processing: means over the sphere and over latitudes are weighted by the area (`lonlat_to_3D.py`; the global mean of the `.csv` file was unweighted, too cold by about 10 K for a typical temperature), exports are dated in years of 365 days, and averages and differences of exports stop if the grids differ. `native_zonal_statistics.py` takes about half the time per export, with identical results ([Section 3.2](#markdown-header-32-data-analysis-of-vtk-files-using-python-scripts)).
 - The drag of the unresolved mountains (`sso`) follows the scheme of the Japan Meteorological Agency throughout and works with both physics packages. `make_NCAR_topo` computes the statistics it needs: make the topography file again to use it ([Section 5.3](#markdown-header-53-subgrid-scale-orography)).
-- Spherical harmonics: the longitude-latitude grid of the projection has the right spacing, and the spectral fluxes use the layers' thickness in every layer.
+- Spherical harmonics: the kinetic energy spectrum `u` is that of the velocity, no longer that of the speed; the spectral fluxes weight the vorticity term correctly (earlier fluxes are not valid), use vector spherical harmonics, so that each degree is one scale, and use the layers' thickness in every layer; the longitude-latitude grid of the projection has the right spacing; the local window of `spec_type = sphere` is at the given longitude, and its spectrum has the units of the other option ([Section 3.3](#markdown-header-33-spherical-harmonics-global-and-local-spectral-analysis)). The option `sphere` solves for fewer degrees (its spectra were wrong by orders of magnitude), local spectra have their averages with the error of the estimate, and the program stops for input that it cannot use.
 
 ##### WAVETRISK 3.0.1
 Less time per step than 3.0, with identical results: 3.5-6.7 % less at 160 tasks and 4.3-5.6 % less at 640 tasks on Trillium ([Section 1.3](#markdown-header-13-coarsest-grid)). The trend kernels no longer build small temporary arrays, the potential vorticity is computed once per triangle, and the inverse wavelet transform works by blocks of layers and variables.
@@ -777,6 +777,72 @@ The test case spherical_harmonics provides tools for computing spherical harmoni
 * Wieczorek, M. A. and Meschede, M. 2018 SHTools: Tools for Working with Spherical Harmonics. Geochemistry, Geophysics, *Geosystems*, **19**(8), 2574-2592.
 
 `SHTOOLS` requires the libraries `lapack, blas and fftw3`.
+
+**Method** (`spec_type = latlon`). The solution is filled up to the uniform level `level_fill`, and the fields of each layer are projected onto a longitude-latitude grid and expanded in spherical harmonics, $f=\sum_{l,m} f_{lm}Y_{lm}$, normalized so that the mean of $f^2$ over the sphere is $\sum_{l,m}|f_{lm}|^2$. Degree $l$ corresponds to the wavelength (Jeans' rule), with $a$ the radius of the planet,
+
+```math
+\lambda_l = \frac{2\pi a}{\sqrt{l(l+1)}} .
+```
+
+**Kinetic energy spectrum.** The spectrum is that of the velocity vector, from its vorticity $\zeta$ and divergence $\delta$:
+
+```math
+E_l = \frac{a^2}{2\,l(l+1)} \sum_{m} \left( |\zeta_{lm}|^2 + |\delta_{lm}|^2 \right), \qquad
+\sum_{l} E_l = \left\langle \tfrac{1}{2} |\mathbf{u}|^2 \right\rangle ,
+```
+
+where $\langle\cdot\rangle$ is the mean over the sphere. The sum is the mean kinetic energy per unit mass of the layer (m<sup>2</sup>/s<sup>2</sup>). The term in $\zeta$ is the energy of the rotational part of the flow and the term in $\delta$ that of the divergent part. Vorticity and divergence are used because the three edge velocities $U$, $V$, $W$ are components of one vector: they depend on each other and have no separate spectra. The circulation around a triangle and the flux out of a hexagon have one value each, and together they determine the velocity. The zonal and meridional velocities are not expanded as two scalars either: the result would depend on the position of the poles, and the energy of a zonal jet would spread over many degrees. The spectrum of the speed $|\mathbf{u}|$ is not a kinetic energy spectrum: it has the same sum, but the modulus moves energy to other degrees.
+
+**Spectral transfer and flux** (incompressible cases). The horizontal nonlinear terms of the velocity equation of a layer are, without the rotation of the planet,
+
+```math
+\mathbf{N} = -\zeta\,\mathbf{k}\times\mathbf{u} - \nabla K , \qquad K = \tfrac{1}{2}|\mathbf{u}|^2 ,
+```
+
+computed with the operators of the model. The transfer is the rate at which these terms change $E_l$, and the flux is the energy that they move from the degrees up to $l$ to the larger degrees:
+
+```math
+T_l = \sum_{m} \mathrm{Re}\left( \mathbf{u}_{lm}^{*}\cdot\mathbf{N}_{lm} \right), \qquad
+\Pi_l = - \sum_{n=1}^{l} T_n ,
+```
+
+where $\mathbf{u}_{lm}$ and $\mathbf{N}_{lm}$ are the coefficients, rotational and divergent, of the vector fields in vector spherical harmonics, the normalized $\mathbf{k}\times\nabla Y_{lm}$ and $\nabla Y_{lm}$. In these, $E_l=\frac{1}{2}\sum_m|\mathbf{u}_{lm}|^2$ is the spectrum above.
+
+Both are in m<sup>2</sup>/s<sup>3</sup> = W/kg, as are the vertical terms of the kinetic energy budget, with which they can be compared. $\Pi_l>0$ is a transfer to smaller scales (downscale) and $\Pi_l<0$ a transfer to larger scales (upscale).
+
+The flux does not vanish at the largest degree where the horizontal flow is divergent. Its last value is
+
+```math
+\Pi_{l_{max}} = \left\langle \mathbf{u}\cdot\nabla K \right\rangle = - \left\langle K\,\delta \right\rangle ,
+```
+
+the kinetic energy that the layer exchanges with the vertical motion, since $\delta=-\partial w/\partial z$ in an incompressible flow. Where this value is not small compared with the largest $|\Pi_l|$, a positive flux is not by itself a cascade to small scales.
+
+**Files.** For one checkpoint `cccc` the archive `run_spec.tgz` holds the files `run_cccc_kkkk_type_spec` of each layer `kkkk`, one line per degree with the degree first. For several checkpoints it holds instead their averages `run_kkkk_type_spec`: the time mean (second column) and the standard deviation in time (third column) of the second column below. The averages of local spectra have a fourth column, the error of the estimate at one checkpoint (root mean square over the checkpoints).
+
+| `type` | Second column | Third column |
+|---|---|---|
+| `curlu`, `divu` | power of vorticity, divergence times the area of the sphere, $4\pi a^2\sum_m\vert\zeta_{lm}\vert^2$ | square root of (second column divided by $2l+1$) |
+| `u` | $E_l$ | its rotational part |
+| `transfer` | $T_l$ | |
+| `flux` | $\Pi_l$ | |
+| `topo` (only with `NCAR_topo = T`; no layer number, first checkpoint only) | power of the topography times the area of the sphere | as `curlu` |
+
+With `local_spec = T` the files `curlu_local`, `divu_local` and `u_local` hold the spectra over the spherical cap (multitaper estimate) and their errors; `u_local` is formed from the local spectra of vorticity and divergence with the same factor $a^2/(2l(l+1))$.
+
+For `spec_type = sphere` the vorticity on the triangles is expanded directly, by least squares, without a longitude-latitude grid (type `vort_lsq`, in the units of `curlu`). The number of coefficients is a quarter of the number of triangles $n = 20\cdot 4^{\,level\_fill}$, so the largest degree is $\sqrt{n}/2-1$ (70 at level 5). The size of the system grows as $16^{\,level\_fill}$ (about 1 GB at level 5, 13 GB at level 6): it is a check of the projection at coarse levels, and `latlon` is the option for production. Since it uses neither the average over the hexagons nor the interpolation, it is the more accurate of the two near the grid scale: at level 5 (`climate`) its power at degrees 26-34 is 0.98 of that of a level 7 analysis, against 0.67 for `latlon` at level 5.
+
+**Accuracy and choice of the grid.** Use `spec_type = latlon` with `level_fill = max_level` and `N` a multiple of 4, at most $\sqrt{20\cdot 4^{\,level\_fill}}$ (1440 at level 8). `level_fill` must lie between the coarsest level of the build (`PARAM`) and `max_level`; the program stops otherwise. For smooth flows with a known spectrum the energies are right to 0.003 % and the fluxes to 0.02 % of their largest values at level 8, and the errors decrease by a factor of 4 per level. Near the grid scale the spectra are damped, because vorticity is averaged to the hexagons and all fields are interpolated linearly to the longitude-latitude grid. At level 8 and `N = 1440` the fraction of $E_l$ that remains was measured with single degrees:
+
+| Rotational flow: wavelength / mean distance of the nodes | 36 | 20 | 12 | 8.3 | 5.5 |
+|---|---|---|---|---|---|
+| fraction of $E_l$ | 0.99 | 0.97 | 0.92 | 0.83 | 0.66 |
+
+| Divergent flow: wavelength / mean distance of the nodes | 28 | 16 | 10 | 6.7 | 4.4 |
+|---|---|---|---|---|---|
+| fraction of $E_l$ | 0.99 | 0.97 | 0.93 | 0.85 | 0.68 |
+
+A power law fitted between 36 and 12 node distances is therefore too steep by about 0.07.
 
 For `spec_type = latlon` the layers are shared among the tasks: every task takes part in the projection of each layer's fields onto the longitude-latitude grid, and the serial expansion in spherical harmonics (`SHExpandDH`) of layer `k` is done by task `mod(k-1,n)` of `n`. Rank 0 writes all files. The spectra do not depend on the number of tasks.
 

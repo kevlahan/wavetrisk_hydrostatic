@@ -176,9 +176,9 @@ contains
        write (6,'(a,i3)')     "level_fill              = ", level_fill
        write (6,'(a,i5)')     "N                       = ", N
        write (6,'(a,l1)')     "local_spec              = ", local_spec
-       write (6,'(a,f4.1)')   "lat0                    = ", lat0
-       write (6,'(a,f4.1)')   "lon0                    = ", lon0
-       write (6,'(a,f4.1)')   "theta0                  = ", theta0
+       write (6,'(a,f6.1)')   "lat0                    = ", lat0
+       write (6,'(a,f6.1)')   "lon0                    = ", lon0
+       write (6,'(a,f6.1)')   "theta0                  = ", theta0
        write (6,'(a,f4.2)') "concentration           = ", concentration
        write (6,'(a,i3)')     "ntaper                  = ", ntaper
        write (6,'(a,i3)')     "angular_order           = ", angular_order

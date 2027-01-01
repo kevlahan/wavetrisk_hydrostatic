@@ -142,9 +142,15 @@ program spherical_harmonics
   real(dp), allocatable :: kept(:,:,:)     ! fields of the layer of this task, latitudes from north to south by longitudes
   real(dp), allocatable :: coeff(:,:,:,:)  ! their coefficients: coeff(1,l+1,m+1,:) cosine, coeff(2,l+1,m+1,:) sine
 
+  ! Windows of the local spectra (find_tapers)
+  integer,  allocatable :: taper_order(:)
+  real(dp), allocatable :: tapers(:,:)
+
   call init_arch_mod
   call init_comm_mpi_mod
   call read_test_case_parameters
+
+  call check_input
 
   ! !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
   !     Parameters (need radius for spectra)
@@ -155,6 +161,7 @@ program spherical_harmonics
      compressible            = .true.                    
      split_mean_perturbation = .false.           
      physics_model           = .true.
+     radius                  = 6371 * KM             ! as in climate.f90
      topo_file               = "lp_J09J09_015.0km"
      topo_min_level          = 9
      topo_max_level          = 9
@@ -177,8 +184,9 @@ program spherical_harmonics
      compressible            = .false.                   
      penalize                = .true.                    
      tke_closure             = .true.
-     
-     radius                  = 10000 * KM               
+     vert_diffuse            = .true.
+
+     radius                  = 1000 * KM             ! as in jet.f90
   end if
   ! !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
 
@@ -213,7 +221,7 @@ program spherical_harmonics
   if (cp_end /= cp_beg .and. rank == 0) then
      if (trim(spec_type) == 'sphere') then
         call avg_spec ('vort_lsq')
-        if (local_spec) call avg_spec ('vort_lsq_local')
+        if (local_spec) call avg_local_spec ('vort_lsq_local')
      else
         call avg_spec ('curlu')
         call avg_spec ('divu')
@@ -224,9 +232,9 @@ program spherical_harmonics
         call avg_spec ('flux')
      end if
      if (local_spec .and. trim(spec_type) == 'latlon') then
-        call avg_spec ('curlu_local')
-        call avg_spec ('divu_local')
-        call avg_spec ('u_local')
+        call avg_local_spec ('curlu_local')
+        call avg_local_spec ('divu_local')
+        call avg_local_spec ('u_local')
      end if
   end if
   
@@ -235,34 +243,58 @@ program spherical_harmonics
   call finalize
   
 contains
-  
+
+  subroutine check_input
+    ! Stops for values of the input file that the program cannot use
+    implicit none
+
+    if (trim (spec_type) /= "latlon" .and. trim (spec_type) /= "sphere") call stop_input ("spec_type must be latlon or sphere")
+    if (trim (data_case) /= "climate" .and. trim (data_case) /= "drake" .and. trim (data_case) /= "jet") &
+         call stop_input ("test_case must be climate, drake or jet")
+    if (trim (spec_type) == "latlon" .and. (N < 4 .or. modulo (N, 4) /= 0)) call stop_input ("N must be a multiple of 4")
+    if (level_fill < MIN_LEVEL .or. level_fill > max_level) &
+         call stop_input ("level_fill must be between the coarsest level of the build (PARAM) and max_level")
+    if (cp_end < cp_beg) call stop_input ("cp_end must not be smaller than cp_beg")
+  end subroutine check_input
+
+
+  subroutine stop_input (message)
+    implicit none
+
+    character(*), intent(in) :: message
+
+    if (rank == 0) write (6,'(a,a)') "ERROR in the input file: ", message
+    call abort_run
+  end subroutine stop_input
+
+
   subroutine spec_latlon_1layer
-    ! Compute energy spectra of div-free and curl-free parts of the velocity field from 2d latitude-longitude projections
-    ! of vorticity and div(u) respectively.
+    ! Spectra of vorticity and div(u) from their latitude-longitude projections, and the kinetic energy spectrum that they give
+    ! (energy_spectrum)
   
     implicit none
 
-    character(5), parameter :: names(3) = ["curlu", "divu ", "u    "]
-
-    integer :: d, f, j, k, kk, l
+    integer :: d, j, k, kk, l
 
     call initialize_projection (N)
-    allocate (kept(N/2,N,3), coeff(2,N/4,N/4,3))
+    allocate (kept(N/2,N,2), coeff(2,N/4,N/4,2))
 
     ! Fill up grid to level l and inverse wavelet transform onto the uniform grid at level l
     l = level_fill
     call fill_up_grid_and_IWT (l)
     call compute_all_nodes
 
-    ! Spectrum of topography
-    field2d = 0d0
-    call project_array_onto_plane ("topo", l, 0d0)
-    if (rank == 0) then
-       call project_to_kept (1)
-       call expand (1)
-       call spectrum_lon_lat ("topo", 0, coeff(:,:,:,1))
+    ! Spectrum of topography. It is not in the checkpoint and does not change in time
+    if (NCAR_topo .and. cp_idx == cp_beg) then
+       field2d = 0d0
+       call project_array_onto_plane ("topo", l, 0d0)
+       if (rank == 0) then
+          call project_to_kept (1)
+          call expand (1)
+          call spectrum_lon_lat ("topo", 0, coeff(:,:,:,1))
+       end if
     end if
-    
+
     do k = 1, zlevels
        if (rank == 0) write (6,'(a,i3,a,i6,a,f10.2,a)') "Energy spectrum of vertical layer ", k, &
             " at checkpoint ", cp_idx, " at ", time/DAY, " days"
@@ -297,24 +329,87 @@ contains
        call project_array_onto_plane ("divu", l, 1d0)
        call keep_field (k, 2)
 
-       ! Velocity magnitude at hexagon points
-       call umag (sol(S_VELO,k))
-       field2d = 0d0
-       call project_array_onto_plane ("ke", l, 1d0)
-       call keep_field (k, 3)
-
        if (.not. batch_end (k)) cycle
        call expand_kept (k)
        do kk = k - layer_task (k), k
           call to_root (coeff, size (coeff), layer_task (kk))
           if (rank /= 0) cycle
-          do f = 1, 3
-             call spectrum_lon_lat (trim (names(f)), kk, coeff(:,:,:,f))
-          end do
+          call spectrum_lon_lat ("curlu", kk, coeff(:,:,:,1))
+          call spectrum_lon_lat ("divu",  kk, coeff(:,:,:,2))
+          call energy_spectrum (kk)
        end do
     end do
     deallocate (field2d, kept, coeff)
   end subroutine spec_latlon_1layer
+
+
+  subroutine keep_vector (q, k, f)
+    ! Project the zonal and meridional components u, v of the edge field q at level level_fill onto the longitude-latitude grid and
+    ! keep the fields that vector_coeff needs, u/s, v/s, c u/s and c v/s, as fields f to f+3 of layer k (s, c: sine and cosine of
+    ! the colatitude). The halos of q must be up to date
+    implicit none
+    type(Float_Field), target, intent(in) :: q
+    integer,                   intent(in) :: f, k
+
+    integer  :: d, i
+    real(dp) :: colat
+
+    do d = 1, size(grid)
+       velo  => q%data(d)%elts
+       velo1 => grid(d)%u_zonal%elts
+       velo2 => grid(d)%v_merid%elts
+       call apply_d (interp_UVW_latlon, grid(d), z_null, 0, 1)
+       nullify (velo, velo1, velo2)
+    end do
+    field2d = 0.0_dp
+    call project_array_onto_plane ("u_zonal", level_fill, 0.0_dp)
+    call keep_field (k, f)
+    field2d = 0.0_dp
+    call project_array_onto_plane ("v_merid", level_fill, 0.0_dp)
+    call keep_field (k, f+1)
+
+    if (rank /= layer_task (k)) return
+    kept(1,:,f:f+3) = 0.0_dp ! the pole has no weight in the transform
+    do i = 2, N/2
+       colat = (i-1) * 2*MATH_PI/N
+       kept(i,:,f:f+1)   = kept(i,:,f:f+1) / sin (colat)
+       kept(i,:,f+2:f+3) = kept(i,:,f:f+1) * cos (colat)
+    end do
+  end subroutine keep_vector
+
+
+  subroutine vector_coeff (c, rot, div)
+    ! Coefficients of a vector field in vector spherical harmonics, rotational and divergent part, normalized so that the sum of
+    ! their squares is the mean square of the vector over the sphere. Unlike the coefficients of the components u and v as scalars
+    ! they do not depend on the position of the poles, and a term of degree l of the streamfunction contributes to degree l only.
+    !
+    !   rot_lm = <(u, v), r x grad Y_lm> / sqrt(l(l+1)),  div_lm = <(u, v), grad Y_lm> / sqrt(l(l+1))
+    !
+    ! c: scalar coefficients of the fields of keep_vector. They suffice since, for the normalized Legendre functions P_lm,
+    !   s dP_lm/dtheta = l c P_lm - sqrt((2l+1)/(2l-1) (l^2-m^2)) P_(l-1)m
+    implicit none
+    real(dp), intent(in)  :: c(2,N/4,N/4,4)
+    real(dp), intent(out) :: rot(2,N/4,N/4), div(2,N/4,N/4)
+
+    integer  :: l, m
+    real(dp) :: du(2), dv(2), e
+
+    rot = 0.0_dp
+    div = 0.0_dp
+    do m = 0, N/4-1
+       do l = max (m, 1), N/4-1
+          du = l * c(:,l+1,m+1,3) ! of u dP/dtheta
+          dv = l * c(:,l+1,m+1,4) ! of v dP/dtheta
+          if (l > m) then
+             e  = sqrt ((2*l+1.0_dp) / (2*l-1) * (l**2 - m**2))
+             du = du - e * c(:,l,m+1,1)
+             dv = dv - e * c(:,l,m+1,2)
+          end if
+          rot(:,l+1,m+1) = (  du + m * [- c(2,l+1,m+1,2), c(1,l+1,m+1,2)]) / sqrt (l * (l+1.0_dp))
+          div(:,l+1,m+1) = (- dv + m * [- c(2,l+1,m+1,1), c(1,l+1,m+1,1)]) / sqrt (l * (l+1.0_dp))
+       end do
+    end do
+  end subroutine vector_coeff
 
 
   integer function layer_task (k)
@@ -399,8 +494,11 @@ contains
 
     implicit none
 
-    integer      :: d, j, k, kk, lmax, ll, mm
+    integer      :: d, j, k, kk, lmax, ll
     character(4) :: var_file1, var_file2
+
+    ! Rotational and divergent parts of the velocity and of the nonlinear term
+    real(dp), allocatable :: div(:,:,:,:), rot(:,:,:,:)
 
     ! Spectral transfer function T
     real(dp), allocatable :: transfer_l(:)
@@ -411,7 +509,8 @@ contains
     write (var_file1, '(i4.4)') cp_idx
 
     lmax = N/4 - 1
-    allocate (kept(N/2,N,4), coeff(2,lmax+1,lmax+1,4)) ! zonal and meridional velocity, then those of the nonlinear term
+    allocate (kept(N/2,N,8), coeff(2,lmax+1,lmax+1,8)) ! velocity, then nonlinear term (keep_vector)
+    allocate (rot(2,lmax+1,lmax+1,2), div(2,lmax+1,lmax+1,2))
     allocate (flux_l(0:lmax), transfer_l(0:lmax))
     
     call initialize_projection (N)
@@ -420,23 +519,9 @@ contains
        if (rank == 0) write (6,'(a,i3,a,i6,a,f10.2,a)') "Spectral flux of vertical layer ", k, &
             " at checkpoint ", cp_idx, " at ", time/DAY, " days"
 
-       ! Compute spherical harmonics coefficients of zonal and meridional velocity
-       do d = 1, size(grid)
-          velo  => sol(S_VELO,k)%data(d)%elts
-          velo1 => grid(d)%u_zonal%elts
-          velo2 => grid(d)%v_merid%elts
-          call apply_d (interp_UVW_latlon, grid(d), z_null, 0, 1)
-          nullify (velo, velo1, velo2)
-       end do
-       field2d = 0d0
-       call project_array_onto_plane ("u_zonal", level_fill, 0.0_dp)
-       call keep_field (k, 1)
+       call keep_vector (sol(S_VELO,k), k, 1)
 
-       field2d = 0d0
-       call project_array_onto_plane ("v_merid", level_fill, 0.0_dp)
-       call keep_field (k, 2)
-
-       ! Compute spherical harmonics coefficients of zonal and meridional components of nonlinear term
+       ! Nonlinear term at the edges
        do d = 1, size(grid)
           mass      => sol(S_MASS,k)%data(d)%elts
           temp      => sol(S_TEMP,k)%data(d)%elts
@@ -471,44 +556,21 @@ contains
        end do
        trend(S_VELO,1)%bdry_uptodate = .false.
        call update_bdry (trend(S_VELO,1), level_fill)
-
-       do d = 1, size(grid)
-          velo  => trend(S_VELO,1)%data(d)%elts
-          velo1 => grid(d)%u_zonal%elts
-          velo2 => grid(d)%v_merid%elts
-          call apply_d (interp_UVW_latlon, grid(d), z_null, 0, 1)
-          nullify (velo, velo1, velo2)
-       end do
-       field2d = 0d0
-       call project_array_onto_plane ("u_zonal", level_fill, 0.0_dp)
-       call keep_field (k, 3)
-
-       field2d = 0d0
-       call project_array_onto_plane ("v_merid", level_fill, 0.0_dp)
-       call keep_field (k, 4)
+       call keep_vector (trend(S_VELO,1), k, 5)
 
        if (.not. batch_end (k)) cycle
        call expand_kept (k)
 
-       ! Spectral transfer at each total spherical wavenumber ll for the layer of this task
-       ! T_ll = sum_m Re[ u_lm^* N_u,lm + v_lm^* N_v,lm ]
+       ! Spectral transfer of the layer of this task: the change of the kinetic energy of degree ll by the nonlinear term N,
+       ! T_ll = sum_m Re[ u_lm^* N_lm ] over the rotational and the divergent part. It is not formed from curl(N) and div(N), which
+       ! amplify the small scales that the longitude-latitude grid does not resolve
        transfer_l = 0.0_dp
        if (rank <= layer_task (k)) then
-          associate (u_lm => coeff(:,:,:,1), v_lm => coeff(:,:,:,2), nl_u_lm => coeff(:,:,:,3), nl_v_lm => coeff(:,:,:,4))
-            do ll = 0, lmax
-               do mm = 0, ll
-                  transfer_l(ll) = transfer_l(ll) &
-                       + u_lm(1,ll+1,mm+1) * nl_u_lm(1,ll+1,mm+1) &
-                       + v_lm(1,ll+1,mm+1) * nl_v_lm(1,ll+1,mm+1)
-
-                  if (mm > 0) then
-                     transfer_l(ll) = transfer_l(ll) &
-                          + u_lm(2,ll+1,mm+1) * nl_u_lm(2,ll+1,mm+1) &
-                          + v_lm(2,ll+1,mm+1) * nl_v_lm(2,ll+1,mm+1)
-                  end if
-               end do
-            end do
-          end associate
+          call vector_coeff (coeff(:,:,:,1:4), rot(:,:,:,1), div(:,:,:,1))
+          call vector_coeff (coeff(:,:,:,5:8), rot(:,:,:,2), div(:,:,:,2))
+          do ll = 1, lmax
+             transfer_l(ll) = sum (rot(:,ll+1,:,1) * rot(:,ll+1,:,2)) + sum (div(:,ll+1,:,1) * div(:,ll+1,:,2))
+          end do
        end if
 
        do kk = k - layer_task (k), k
@@ -617,45 +679,58 @@ contains
   end subroutine avg_spec
 
 
-  ! subroutine avg_local_spec (data_type)
-  !   implicit none
-  !   character(*) :: data_type
+  subroutine avg_local_spec (data_type)
+    ! Averages over the checkpoints of a local spectrum. Columns: degree, time mean and standard deviation in time (avg_spec), and the
+    ! error of the estimate at one checkpoint (root mean square over the checkpoints of the errors that SHMultiTaperSE gives)
+    implicit none
+    character(*), intent(in) :: data_type
 
-  !   integer                            :: cp, j, jj, k, lmax
-  !   real(dp), dimension(:), allocatable :: mtse, mtse_av, sd, sd_av
-  !   character(4)                       :: var_file1, var_file2
+    integer               :: cp, ierr, k, l, ll, lmax, ntime, unit
+    real(dp)              :: avg(2), pspec(2)
+    real(dp), allocatable :: error_2(:), mean(:), sd(:)
+    character(4)          :: var_file1, var_file2
 
-  !   lmax = N/4 - 1
-    
-  !   allocate (mtse(lmax-lwin+1),    sd(lmax-lwin+1))
-  !   allocate (mtse_av(lmax-lwin+1), sd_av(lmax-lwin+1))
-    
-  !   do k = k_min, k_max
-  !      write (var_file2, '(i4.4)') k
-  !      mtse = 0d0; mtse_av = 0d0; sd = 0d0; sd_av = 0d0
-  !      do cp = cp_beg, cp_end
-  !         write (var_file1, '(i4.4)') cp
-  !         open (unit=10, file=trim(run_id)//'_'//var_file1//'_'//var_file2//'_'//trim(data_type)//'_spec', &
-  !              form="FORMATTED", status="OLD")
-  !         do j = 1, lmax - lwin + 1
-  !            read (10,*) jj, mtse(j), sd(j)
-  !         end do
-  !         close (10)
-  !         mtse_av = mtse_av + mtse
-  !         sd_av = sd_av + sd
-  !      end do
-  !      mtse_av = mtse_av / (cp_end - cp_beg + 1)
-  !      sd_av   = sd_av   / (cp_end - cp_beg + 1)
+    call avg_spec (data_type)
 
-  !      open (unit=10, file=trim(run_id)//'_'//var_file2//'_'//trim(data_type)//'_spec', form="FORMATTED", status="REPLACE")
-  !      do j = 1, lmax - lwin + 1
-  !         write (10,'(i4,1x,2(es16.8,1x))') j, mtse_av(j), sd_av(j)
-  !      end do
-  !      close (10)
-  !   end do
+    do k = k_min, k_max
+       write (var_file2, '(i4.4)') k
 
-  !   deallocate (mtse, mtse_av, sd, sd_av)
-  ! end subroutine avg_local_spec
+       ! Mean and standard deviation in time; the number of degrees is that of the file
+       open (newunit=unit, file=trim(run_id)//'_'//var_file2//'_'//trim(data_type)//'_spec', form="FORMATTED", status="OLD")
+       lmax = -1
+       mean = [real(dp) ::]
+       sd   = [real(dp) ::]
+       do
+          read (unit,*,iostat=ierr) ll, avg
+          if (ierr /= 0) exit
+          lmax = lmax + 1
+          mean = [mean, avg(1)]
+          sd   = [sd,   avg(2)]
+       end do
+       close (unit)
+
+       if (allocated (error_2)) deallocate (error_2)
+       allocate (error_2(0:lmax))
+       error_2 = 0.0_dp
+       ntime   = cp_end - cp_beg + 1
+       do cp = cp_beg, cp_end
+          write (var_file1, '(i4.4)') cp
+          open (newunit=unit, file=trim(run_id)//'_'//var_file1//'_'//var_file2//'_'//trim(data_type)//'_spec', &
+               form="FORMATTED", status="OLD")
+          do l = 0, lmax
+             read (unit,*) ll, pspec
+             error_2(l) = error_2(l) + pspec(2)**2 / ntime
+          end do
+          close (unit)
+       end do
+
+       open (newunit=unit, file=trim(run_id)//'_'//var_file2//'_'//trim(data_type)//'_spec', form="FORMATTED", status="REPLACE")
+       do l = 0, lmax
+          write (unit,'(i4, 1x, 3(es16.8, 1x))') l, mean(l+1), sd(l+1), sqrt (error_2(l))
+       end do
+       close (unit)
+    end do
+  end subroutine avg_local_spec
 
   subroutine spectrum_lon_lat (data_type, k, cilm)
     ! Power spectrum, global and if requested local, of a field of layer k (0: no layer) from its spherical harmonic coefficients
@@ -715,49 +790,92 @@ contains
                form="FORMATTED", status="REPLACE")
        end if
 
-       ! Determine the spherical-harmonic bandwidth needed to achieve specified concentration factor
-       lwin = SHFindLWin (theta0*DEG, angular_order, concentration)
-
        ! Compute local spectrum and associated error
-       call local_spectrum (cilm, lmax)
+       call local_spectrum (cilm, lmax, lon0+180) ! the first column of the longitude-latitude grid is longitude -180
     end if
     deallocate (pspectrum)
   end subroutine spectrum_lon_lat
 
 
-  subroutine local_spectrum (cilm, lmax)
-    ! Computes a localized multitaper spectral analysis of an input function expressed in spherical harmonics. The maximum degree of the
-    ! localized multitaper cross-power spectrum estimate is lmax-lmaxt. lat0 (deg), lon0 (deg), theta0 (radians) define local region
-
+  subroutine energy_spectrum (k)
+    ! Kinetic energy spectrum of the velocity of layer k, and if requested its local spectrum, from the spectra of vorticity and
+    ! divergence that spectrum_lon_lat has written (the three edge velocities are components of one vector: they have no
+    ! spectrum of their own). The sum over the degrees l of
+    !
+    !   E_l = a^2 / (2 l (l+1)) sum_m (|vort_lm|^2 + |div_lm|^2)
+    !
+    ! is the mean kinetic energy per unit mass [m^2/s^2]. The transfer T_l (flux_latlon_1layer) is the change of E_l by the
+    ! horizontal nonlinear terms. Columns of the file: degree, E_l, its rotational part (vorticity alone). The local spectrum uses
+    ! the local spectra of vorticity and divergence in the same way; its third column is the error
     implicit none
 
-    integer,                                 intent(in)  :: lmax
-    real(dp), dimension (2, lmax+1, lmax+1), intent(in)  :: cilm
-   
-    integer                               :: ierr, j, l
+    integer, intent(in) :: k
 
-    real(dp)                               :: area
-    real(dp), dimension (:), allocatable   :: eigenvalues ! concentration factors of the concentration windows
-    real(dp), dimension (:), allocatable   :: mtse        ! local multitaper power spectrum estimate
-    real(dp), dimension (:), allocatable   :: sd          ! errors of the localized multitaper power spectral estimates
-    integer, dimension (:), allocatable   :: taper_order ! array containing the angular orders of the spherical harmonic coefficients in each column of the array tapers
-                                                         ! (each window has non-zero coefficients for a single angular order that is specified in the array taper_order)
-    real(dp), dimension (:,:), allocatable :: tapers      ! array of the windowing functions, arranged in columns (obtained from SHReturnTapers)
-    ! (each window has non-zero coefficients for a single angular order that is specified in the array taper_order)
+    integer        :: ierr, l, ll, unit_div, unit_u, unit_vort
+    real(dp)       :: div_2(2), factor, vort_2(2)
+    character(256) :: base
 
-    allocate(eigenvalues((lwin+1)**2), &
-         mtse(0:lmax-lwin), &
-         sd(0:lmax-lwin), &
-         taper_order((lwin+1)**2), &
-         tapers(lwin+1,(lwin+1)**2))
+    write (base, '(a,2(a,i4.4),a)') trim (run_id), '_', cp_idx, '_', k, '_'
 
-    ! Compute the eigenfunctions of the spherical-cap concentration problem
-    call SHReturnTapers(theta0*DEG, lwin, tapers, eigenvalues, taper_order, exitstatus=ierr)
-    if (ierr /= 0) write(6,'(a,i1,a)') "Error status = ", ierr, " for routine SHReturnTapers"
+    open (newunit=unit_vort, file=trim(base)//'curlu_spec', form="FORMATTED", status="OLD", action="READ")
+    open (newunit=unit_div,  file=trim(base)//'divu_spec',  form="FORMATTED", status="OLD", action="READ")
+    open (newunit=unit_u,    file=trim(base)//'u_spec',     form="FORMATTED", status="REPLACE")
+    do
+       read (unit_vort,*,iostat=ierr) l,  vort_2
+       if (ierr /= 0) exit
+       read (unit_div,*)              ll, div_2
+       factor = energy_factor (l) / (4*MATH_PI*radius**2) ! the files hold the power times the area of the sphere
+       write (unit_u,'(i6,1x,es16.8,1x,es16.8)') l, factor * (vort_2(1) + div_2(1)), factor * vort_2(1)
+    end do
+    close (unit_vort); close (unit_div); close (unit_u)
+
+    if (.not. local_spec) return
+
+    open (newunit=unit_vort, file=trim(base)//'curlu_local_spec', form="FORMATTED", status="OLD", action="READ")
+    open (newunit=unit_div,  file=trim(base)//'divu_local_spec',  form="FORMATTED", status="OLD", action="READ")
+    open (newunit=unit_u,    file=trim(base)//'u_local_spec',     form="FORMATTED", status="REPLACE")
+    do
+       read (unit_vort,*,iostat=ierr) l,  vort_2
+       if (ierr /= 0) exit
+       read (unit_div,*)              ll, div_2
+       factor = energy_factor (l) / (2*MATH_PI*radius**2 * (1 - cos (theta0*DEG))) ! power times the area of the cap
+       write (unit_u,'(i4,1x,2(es10.4,1x))') l, factor * (vort_2(1) + div_2(1)), factor * norm2 ([vort_2(2), div_2(2)])
+    end do
+    close (unit_vort); close (unit_div); close (unit_u)
+  end subroutine energy_spectrum
+
+
+  real(dp) function energy_factor (l)
+    ! a^2 / (2 l (l+1)): from the power of vorticity and divergence to kinetic energy. Degree 0 holds no velocity
+    implicit none
+    integer, intent(in) :: l
+
+    energy_factor = 0.0_dp
+    if (l > 0) energy_factor = radius**2 / (2 * real (l, dp) * (l+1))
+  end function energy_factor
+
+
+  subroutine local_spectrum (cilm, lmax, lon_cap)
+    ! Localized multitaper power spectrum, and its error, of a function from its spherical harmonic coefficients. The maximum degree
+    ! of the estimate is lmax-lwin. The region is the spherical cap of angular radius theta0 centred at latitude lat0 and at
+    ! longitude lon_cap in the coordinates of the expansion (degrees)
+    implicit none
+
+    integer,  intent(in) :: lmax
+    real(dp), intent(in) :: cilm(2,lmax+1,lmax+1)
+    real(dp), intent(in) :: lon_cap
+
+    integer               :: ierr, l
+    real(dp)              :: area
+    real(dp), allocatable :: mtse(:) ! local multitaper power spectrum estimate
+    real(dp), allocatable :: sd(:)   ! its error
+
+    if (.not. allocated (tapers)) call find_tapers
+    allocate (mtse(0:lmax-lwin), sd(0:lmax-lwin))
 
     ! Compute localized multitaper power spectrum
     call SHMultiTaperSE(mtse, sd, cilm, lmax, tapers, taper_order, lwin, ntaper, &
-         lat=lat0, lon=lon0+180, norm=1, exitstatus=ierr)
+         lat=lat0, lon=lon_cap, norm=1, exitstatus=ierr)
     if (ierr /= 0) write(6,'(a,i1,a)') "Error status = ", ierr, " for routine SHMultiTaperSE"
 
     ! Save data
@@ -768,6 +886,35 @@ contains
     end do
 
     close(10)
+  end subroutine local_spectrum
+
+
+  subroutine find_tapers
+    ! Windows of the local spectra: the eigenfunctions of the spherical-cap concentration problem. They are the same for every field
+    ! and layer
+    use, intrinsic :: ieee_exceptions, only : ieee_all, ieee_get_halting_mode, ieee_set_flag, ieee_set_halting_mode
+    implicit none
+
+    integer               :: ierr, j
+    logical               :: halting(size(ieee_all))
+    real(dp), allocatable :: eigenvalues(:) ! concentration factors of the windows
+
+    ! LAPACK, which SHTOOLS calls here, tests the arithmetic with an operation that raises an exception: no halt in a checked build
+    call ieee_get_halting_mode (ieee_all, halting)
+    call ieee_set_halting_mode (ieee_all, .false.)
+
+    ! Spherical-harmonic bandwidth needed to achieve the specified concentration factor
+    lwin = SHFindLWin (theta0*DEG, angular_order, concentration)
+
+    ! Each window has non-zero coefficients (a column of tapers) for the single angular order given in taper_order
+    allocate (eigenvalues((lwin+1)**2), taper_order((lwin+1)**2), tapers(lwin+1,(lwin+1)**2))
+    call SHReturnTapers (theta0*DEG, lwin, tapers, eigenvalues, taper_order, exitstatus=ierr)
+    if (ierr /= 0) write (6,'(a,i0,a)') "Error status = ", ierr, " for routine SHReturnTapers"
+
+    call ieee_set_flag (ieee_all, .false.)
+    call ieee_set_halting_mode (ieee_all, halting)
+
+    if (ntaper < 1 .or. ntaper > (lwin+1)**2) call stop_input ("ntaper must be between 1 and the number of windows, (lwin+1)^2")
 
     ! Write out characteristics of local analysis
     write (6,'(a,i4)') "Spherical harmonic bandwidth of window = ", lwin
@@ -777,8 +924,7 @@ contains
     do j = 1, ntaper
        write (6,'(2(a,i3))') "Angular order of taper ", j," = ", taper_order(j)
     end do
-    deallocate (eigenvalues, mtse, sd, taper_order, tapers)
-  end subroutine local_spectrum
+  end subroutine find_tapers
 
 
   subroutine spec_sphere 
@@ -880,24 +1026,33 @@ contains
     !    pspectrum : output, real(dp), dimension (lmax+1)
     !    pspectrum(l) = Sum_{i=1}^2 Sum_{m=0}^l cilm(i, l+1, m+1)**2
 
+    use, intrinsic :: ieee_exceptions, only : ieee_all, ieee_get_halting_mode, ieee_set_flag, ieee_set_halting_mode
     implicit none
     
     integer,      intent(in) :: k
     character(*), intent(in) :: data_type
 
     integer                                  :: ierr, j, lmax
+    logical                                  :: halting(size(ieee_all))
     real(dp), dimension(:),      allocatable :: pspectrum
     real(dp), dimension (:,:,:), allocatable :: cilm
     character(4)                             :: var_file1, var_file2
 
     ! Find spherical harmonics for irregularly spaced data
-    lmax = floor (sqrt(dble(nmax)) - 1)
+    !
+    ! Four data values for each coefficient. With nearly as many coefficients as values ((lmax+1)^2 close to nmax) the inversion is
+    ! ill conditioned and the part of the data beyond degree lmax is amplified by several orders of magnitude at all degrees
+    lmax = floor (sqrt(dble(nmax))/2) - 1
     write (6,'(a,i4)') "Maximum spherical harmonic degree for overdetermined least-squares inversion = ", lmax
     allocate (cilm(2,lmax+1,lmax+1), pspectrum(lmax+1))
     
     ! SHTOOLS takes latitude and longitude in degrees; lat and lon are in radians (cart2sph)
+    call ieee_get_halting_mode (ieee_all, halting) ! see find_tapers
+    call ieee_set_halting_mode (ieee_all, .false.)
     call SHExpandLSQ (cilm, data, lat/DEG, lon/DEG, nmax, lmax, norm=1, exitstatus=ierr)
     if (ierr /= 0) write(6,'(a,i1,a)') "Error status = ", ierr, " for routine SHExpandLSQ"
+    call ieee_set_flag (ieee_all, .false.)
+    call ieee_set_halting_mode (ieee_all, halting)
 
     ! Calculate power spectrum
     call SHPowerSpectrum (cilm, lmax, pspectrum, exitstatus=ierr)
@@ -907,9 +1062,8 @@ contains
     write (var_file2, '(i4.4)') k
     open (unit=10, file=trim(run_id)//'_'//var_file1//'_'//var_file2//'_'//trim(data_type)//'_spec', &
          form="FORMATTED", status="REPLACE")
-    do j = 1, lmax+1 ! degree j-1
-       write (10,'(i4,1x,es10.4)') j-1, pspectrum(j) / (4*MATH_PI*radius**2)
-       write (6,'(i4,1x,es10.4)')  j-1, pspectrum(j) / (4*MATH_PI*radius**2)
+    do j = 1, lmax+1 ! degree j-1; power times the area of the sphere, as in spectrum_lon_lat
+       write (10,'(i6,1x,es16.8)') j-1, pspectrum(j) * 4*MATH_PI*radius**2
     end do
     close (10)
 
@@ -917,11 +1071,8 @@ contains
        open (unit=10, file=trim(run_id)//'_'//var_file1//'_'//var_file2//'_'//trim(data_type)//'_local_spec', &
             form="FORMATTED", status="REPLACE")
 
-       ! Determine the spherical-harmonic bandwidth needed to achieve specified concentration factor
-       lwin = SHFindLWin (theta0*DEG, angular_order, concentration)
-
        ! Compute local spectrum and associated error
-       call local_spectrum (cilm, lmax)
+       call local_spectrum (cilm, lmax, lon0)
     end if
     deallocate (cilm, pspectrum)
   end subroutine spectrum_sphere
@@ -940,7 +1091,7 @@ contains
     end if
 
     ! Compress output
-    cmd = 'ls -1 ' // trim(run_id) // '*_spec | gtar caf ' // trim(run_id) // '_spec.tgz -T - --remove-files'
+    cmd = 'ls -1 ' // trim(run_id) // '_[0-9]*_spec | gtar caf ' // trim(run_id) // '_spec.tgz -T - --remove-files'
     call execute_command_line (cmd)
   end subroutine cleanup
 end program
