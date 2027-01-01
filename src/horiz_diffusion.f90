@@ -229,8 +229,8 @@ contains
 
   subroutine laplacian_prepass (q, flux)
     ! Divergence of velocity (Laplace_divu /= 0), Laplacian of the scalars (Laplace_sclr == 2) and
-    ! Laplacian of the divergence (Laplace_divu == 2) for all layers. Between start_flux_restriction and
-    ! end_flux_restriction only (it uses the marks). flux is work space of the caller: horiz_flux of every layer
+    ! Laplacian of the divergence (Laplace_divu == 2) for all layers. After start_flux_restriction
+    ! only (it uses the marks). flux is work space of the caller: horiz_flux of every layer
     type(Float_Field), target, intent(inout) :: q(1:N_VARIABLE,1:zlevels)
     type(Float_Field), target, intent(inout) :: flux(scalars(1):,1:)
 

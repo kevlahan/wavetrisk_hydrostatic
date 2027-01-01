@@ -65,9 +65,8 @@ module ops_mod
   ! half-edges are kept (restrict_velocity_trend). flux_restriction_mod (build_rskip) marks, once per trend evaluation, the coarse
   ! nodes whose results are all overwritten or unread, and these kernels skip them while rskip_on is set:
   !   RSKIP_STEP1 step1 itype 0 and 9: the three owned edges are R_F edges, the node is a scalar-restriction node, and no coarse
-  !               velocity trend (du_trend) within one node reads its qe. Only the vorticity is computed there: with
-  !               itype 9 (split-step diffusion) the rot Laplacian chain reads it; with itype 0 only post_step1 does, at
-  !               the triangles of a pentagon (the chain has its own, from itype 8)
+  !               velocity trend (du_trend) within one node reads its qe. Only the vorticity is computed there, where it is
+  !               read (step1, VORTICITY)
   !   RSKIP_FLUX  step1 itype 1 and 5 (fluxes of the Laplacian pre-pass): the three owned edges are R_F edges
   !   RSKIP_GRAD  du_physics, du_trend: the three owned edges are restricted parent edges of the velocity trend
   ! KEPT EDGES. Nothing reads the velocity trend, or its Runge-Kutta update, at an edge of mask < ADJZONE (the inverse wavelet
@@ -102,6 +101,10 @@ contains
     ! and used again, and their vorticity is not written a second time. Only for two nodes of the patch itself, and only
     ! where comput set the values (pv_kept: not at a node that is not computed or is restriction-covered); all others,
     ! those on the patch's south and west sides and beyond the patch included, compute all four triangles.
+    !
+    ! VORTICITY. With itype 9 (split-step diffusion) the rot Laplacian reads the vorticity of every triangle. With itype 0 only
+    ! post_step1 reads it, at the triangles of a pentagon, so it is set only on the Domains that have a pentagon (with_vort); in
+    ! the ZERO-node poison build it is NaN on the others.
     
     implicit none
     
@@ -125,6 +128,7 @@ contains
     logical,  dimension(0:PATCH_SIZE**2-1)           :: pv_kept  ! pv_patch is set at the node
 
     logical :: S_bdry, W_bdry
+    logical :: with_vort ! itype 0 and 9: the vorticity is read (VORTICITY)
 
     call comp_offs3 (dom, p, offs, dims)
 
@@ -137,6 +141,8 @@ contains
     if (.not. (S_bdry .or. W_bdry .or. domain_bdry (NORTH) .or. domain_bdry (EAST))) then
        if (.not. computed_patch (dom, p, .true.)) return
     end if
+
+    with_vort = itype == 9 .or. any (dom%penta)
 
     pv_kept = .false.
 
@@ -279,6 +285,19 @@ contains
       kept_triangles = in_patch (id) .and. in_patch (node)
       if (kept_triangles) kept_triangles = pv_kept(node-offs(0))
     end function kept_triangles
+
+
+    subroutine set_vort (it, circ)
+      ! The vorticity of triangle it from its circulation, if it is read (VORTICITY)
+      integer,  intent(in) :: it
+      real(dp), intent(in) :: circ
+
+      if (with_vort) then
+         vort(it) = circ / dom%triarea%elts(it)
+      elseif (ZERO_POISON_BUILD) then
+         vort(it) = ieee_value (1.0_dp, ieee_quiet_nan)
+      end if
+    end subroutine set_vort
 
 
     subroutine comput (with_SW)
@@ -487,8 +506,8 @@ contains
          pv_LORT   = (dom%coriolis%elts(TRIAG*id +LORT+1) + circ_LORT  ) / pv_mass(1)
          pv_UPLT   = (dom%coriolis%elts(TRIAG*id +UPLT+1) + circ_UPLT  ) / pv_mass(2)
 
-         vort(TRIAG*id +LORT+1) = circ_LORT   / dom%triarea%elts(TRIAG*id +LORT+1) ! read at a pentagon only (post_step1)
-         vort(TRIAG*id +UPLT+1) = circ_UPLT   / dom%triarea%elts(TRIAG*id +UPLT+1)
+         call set_vort (TRIAG*id+LORT+1, circ_LORT)
+         call set_vort (TRIAG*id+UPLT+1, circ_UPLT)
 
          ! The triangles LORT of node W and UPLT of node S: taken from that node if it is in this patch and was computed
          ! (TRIANGLES SHARED BY TWO NODES), else computed here
@@ -502,7 +521,7 @@ contains
                  rho_dz(0,    S_MASS) * dom%areas%elts(id_i )%part(3) + &
                  rho_dz(NORTH,S_MASS) * dom%areas%elts(idN_i)%part(5)
             pv_W_LORT = (dom%coriolis%elts(TRIAG*idW+LORT+1) + circ_W_LORT) / pv_mass(3)
-            vort(TRIAG*idW+LORT+1) = circ_W_LORT / dom%triarea%elts(TRIAG*idW+LORT+1)
+            call set_vort (TRIAG*idW+LORT+1, circ_W_LORT)
          end if
 
          if (kept_triangles (idS)) then
@@ -515,7 +534,7 @@ contains
                  rho_dz(EAST, S_MASS)  * dom%areas%elts(idE_i)%part(4) + &
                  rho_dz(0,    S_MASS)  * dom%areas%elts(id_i )%part(6)
             pv_S_UPLT = (dom%coriolis%elts(TRIAG*idS+UPLT+1) + circ_S_UPLT) / pv_mass(4)
-            vort(TRIAG*idS+UPLT+1) = circ_S_UPLT / dom%triarea%elts(TRIAG*idS+UPLT+1)
+            call set_vort (TRIAG*idS+UPLT+1, circ_S_UPLT)
          end if
 
          if (in_patch (id)) then
@@ -561,13 +580,16 @@ contains
 
 
     subroutine comput_vort_only
-      ! comput (itype 0) at a restriction-covered coarse node: the vorticity only, with the same arithmetic as comput
+      ! comput (itype 0 and 9) at a restriction-covered coarse node: the vorticity only, if it is read, with the same arithmetic
+      ! as comput
       implicit none
 
       integer  :: v, d
       integer  :: idE, idN, idS, idW
       real(dp) :: circ_LORT, circ_UPLT, u_prim_RT_N, u_prim_UP_E
       real(dp) :: nan
+
+      if (.not. (with_vort .or. ZERO_POISON_BUILD)) return
 
       d = dom%id + 1
 
@@ -591,10 +613,10 @@ contains
       circ_W_LORT =   u_prim_RT_W + u_prim_UP   + u_prim_DG_W
       circ_S_UPLT = -(u_prim_RT   + u_prim_DG_S + u_prim_UP_S)
 
-      vort(TRIAG*id +LORT+1) = circ_LORT   / dom%triarea%elts(TRIAG*id+LORT+1)
-      vort(TRIAG*id +UPLT+1) = circ_UPLT   / dom%triarea%elts(TRIAG*id +UPLT+1)
-      vort(TRIAG*idW+LORT+1) = circ_W_LORT / dom%triarea%elts(TRIAG*idW+LORT+1)
-      vort(TRIAG*idS+UPLT+1) = circ_S_UPLT / dom%triarea%elts(TRIAG*idS+UPLT+1)
+      call set_vort (TRIAG*id +LORT+1, circ_LORT)
+      call set_vort (TRIAG*id +UPLT+1, circ_UPLT)
+      call set_vort (TRIAG*idW+LORT+1, circ_W_LORT)
+      call set_vort (TRIAG*idS+UPLT+1, circ_S_UPLT)
 
       if (ZERO_POISON_BUILD) then
          nan = ieee_value (1.0_dp, ieee_quiet_nan)
@@ -758,9 +780,8 @@ contains
          qe(EDGE*idSW+DG+1) = interp (pv_SW_LORT, pv_SW_UPLT)
          qe(EDGE*idS +UP+1) = interp (pv_SW_LORT, pv_S_UPLT)
 
-         ! Vorticity (for rotu velocity diffusion)
-         vort(TRIAG*idSW+LORT+1) = circ_SW_LORT / dom%triarea%elts(TRIAG*idSW+LORT+1)
-         vort(TRIAG*idSW+UPLT+1) = circ_SW_UPLT / dom%triarea%elts(TRIAG*idSW+UPLT+1)
+         call set_vort (TRIAG*idSW+LORT+1, circ_SW_LORT)
+         call set_vort (TRIAG*idSW+UPLT+1, circ_SW_UPLT)
       end if
 
       if (itype == 0) then

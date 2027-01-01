@@ -22,12 +22,14 @@ module mask_mod
   public :: init_masks, init_masks_zero, keep_level, mask_active, mask_adjacent, complete_masks
   public :: mask_carriers, mask_second_neighbours, mask_trsk
   public :: N_SUPP, RING_NODE, SUPP, hex_dist, stored ! also refine_patch_mod supp_setup
-  public :: restricted_edge, restricted_edges, restricted_node, set_restriction, unset_restriction
+  public :: mask_epoch, masks_changed, restricted_edge, restricted_edges, restricted_node, set_restriction, unset_restriction
 
   ! Restriction from kept wavelets (set_restriction), per Domain, at every level, 1 if marked. restr_e, restr_n: the coarse edges
   ! with restricted scalar fluxes and the coarse nodes with copied Bernoulli and Exner functions, valid while restr_set.
   ! The others are work arrays of set_restriction; interior: the slots of one Domain that are not halo
   logical                      :: restr_set = .false.
+  integer, protected           :: mask_epoch = 0 ! counts the changes of the masks: adapt advances it before its first and after
+                                                 ! its last write to them (masks_changed)
   type(Int_Array), allocatable :: restr_e(:), restr_n(:)
   type(Int_Array), allocatable :: lift_e(:), lift_n(:), need(:), read_n(:)
   logical,         allocatable :: interior(:)
@@ -563,6 +565,15 @@ contains
     deallocate (lift_e, lift_n, need, read_n)
     restr_set = .true.
   end subroutine set_restriction
+
+
+  subroutine masks_changed
+    ! What was computed from the masks before this call no longer holds (flux_restriction_mod keeps its plan and its marks while
+    ! mask_epoch and halo_epoch stay the same)
+    implicit none
+
+    mask_epoch = mask_epoch + 1
+  end subroutine masks_changed
 
 
   subroutine unset_restriction

@@ -48,6 +48,8 @@ module physics_Held_Suarez_mod
   real(dp) :: sigma_0        = 0.252_dp                             ! value of sigma at reference level (level of the jet)
   real(dp) :: sigma_t        = 0.2_dp                               ! value of sigma at the tropopauses
 
+  real(dp), dimension(:), allocatable :: cos2_lat, sin2_lat ! cos^2 and sin^2 of the latitude of the nodes of one Domain
+
   type(Float_Field), dimension(:,:), pointer :: sso_dq => null()   ! the trend trend_velo_sso adds the SSO drag to
 contains
   subroutine trend_physics_Held_Suarez (q, dq)
@@ -79,6 +81,14 @@ contains
     end do
 
     do d = 1, size(grid)
+       if (allocated (cos2_lat)) then
+          if (size (cos2_lat) < grid(d)%node%length) deallocate (cos2_lat, sin2_lat)
+       end if
+       if (.not. allocated (cos2_lat)) allocate (cos2_lat(grid(d)%node%length), sin2_lat(grid(d)%node%length))
+       do p = MIN_LEVEL_PATCH+1, grid(d)%patch%length
+          call compute_onescale_to_patch (set_latitude, grid(d), p-1, z_null, 0, 1)
+       end do
+
        do k = 1, zlevels
           mean_m => sol_mean(S_MASS,k)%data(d)%elts
           mean_t => sol_mean(S_TEMP,k)%data(d)%elts
@@ -144,6 +154,25 @@ contains
   end subroutine pressure_up_split
 
 
+  subroutine set_latitude (dom, i, j, zlev, offs, dims)
+    ! cos^2 and sin^2 of the latitude of the split step's columns, the same for every layer
+    implicit none
+    type(Domain), intent(inout) :: dom
+    integer,      intent(in)    :: i, j, zlev
+    integer,      intent(in)    :: offs(N_BDRY+1)
+    integer,      intent(in)    :: dims(2,N_BDRY+1)
+
+    integer  :: id
+    real(dp) :: lat, lon
+
+    if (.not. split_col (dom, i, j, offs, dims)) return
+    id = idx (i, j, offs, dims) + 1
+    call cart2sph (dom%node%elts(id), lon, lat)
+    cos2_lat(id) = cos (lat)**2
+    sin2_lat(id) = sin (lat)**2
+  end subroutine set_latitude
+
+
   subroutine trend_scalars (dom, i, j, zlev, offs, dims)
     ! Trend for physics step (relaxation to equilibrium temperature)
     
@@ -155,7 +184,7 @@ contains
     integer,      intent(in)    :: dims(2,N_BDRY+1)
 
     integer  :: id
-    real(dp) :: k_T, lat, lon, rho_dz, rho_dz_dtheta, theta_equil
+    real(dp) :: k_T, rho_dz, rho_dz_dtheta, theta_equil
 
     if (.not. split_col (dom, i, j, offs, dims)) return
     id = idx (i, j, offs, dims) + 1
@@ -163,8 +192,7 @@ contains
     rho_dz        = mean_m(id) + mass(id)
     rho_dz_dtheta = mean_t(id) + temp(id)
 
-    call cart2sph (dom%node%elts(id), lon, lat)
-    call cal_theta_eq (dom%press%elts(id), dom%surf_press%elts(id), lat, theta_equil, k_T)
+    call theta_eq (dom%press%elts(id), dom%surf_press%elts(id), cos2_lat(id), sin2_lat(id), theta_equil, k_T)
 
     dmass(id) = 0.0_dp
     dtemp(id) = - k_T * (rho_dz_dtheta - rho_dz * theta_equil)
@@ -227,15 +255,22 @@ contains
 
 
   subroutine cal_theta_eq (p, p_s, lat, theta_equil, k_T)
-    ! Returns equilibrium potential temperature theta_equil and Newton cooling constant k_T
-    use domain_mod
+    ! Returns equilibrium potential temperature theta_equil and Newton cooling constant k_T at latitude lat
     implicit none
-    real(dp) :: p, p_s, lat, theta_equil, k_T
+    real(dp), intent(in)  :: p, p_s, lat
+    real(dp), intent(out) :: theta_equil, k_T
 
-    real(dp) :: cs2, sn2, sigma, sigma_c, theta_force, theta_tropo
+    call theta_eq (p, p_s, cos (lat)**2, sin (lat)**2, theta_equil, k_T)
+  end subroutine cal_theta_eq
 
-    cs2 = cos (lat)**2
-    sn2 = sin (lat)**2
+
+  subroutine theta_eq (p, p_s, cs2, sn2, theta_equil, k_T)
+    ! As cal_theta_eq, from cs2 = cos^2 and sn2 = sin^2 of the latitude
+    implicit none
+    real(dp), intent(in)  :: p, p_s, cs2, sn2
+    real(dp), intent(out) :: theta_equil, k_T
+
+    real(dp) :: sigma, sigma_c, theta_force, theta_tropo
 
     sigma = (p - p_top) / (p_s - p_top)
     sigma_c = 1.0_dp - sigma_b
@@ -247,5 +282,5 @@ contains
     theta_force = T_mean - delta_T * sn2 - delta_theta * cs2 * log (p / p_0)
 
     theta_equil = max (theta_tropo, theta_force) ! equilibrium temperature
-  end subroutine cal_theta_eq
+  end subroutine theta_eq
 end module physics_Held_Suarez_mod

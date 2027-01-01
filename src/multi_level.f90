@@ -12,7 +12,7 @@ module multi_level_mod
   use diagnostics_mod,      only : cal_surf_press, integrate_pressure_up
   use domain_ops_mod,       only : apply_interscale_to_patch3, apply_to_penta_d, apply_interscale_d, &
        compute_onescale_to_patch, compute_owned_onescale_to_patch, kept_owner, compute_patch_and_pole
-  use flux_restriction_mod, only : cpt_or_restr_flux, end_flux_restriction, MINUS_DIV, rskip_set, start_flux_restriction
+  use flux_restriction_mod, only : cpt_or_restr_flux, free_flux_restriction, MINUS_DIV, rskip_set, start_flux_restriction
   use horiz_diffusion_mod,  only : cal_vorticity, diffuse, fit_diffusion_scratch, free_diffusion_scratch, laplacian_prepass, &
        layer_fluxes, layer_lap, nu_trend, rotational_diffusion, set_divu, set_nu_trend, swap_diffusion_layer, velo_diffusion
   use init_mod,             only : physics_velo_source
@@ -60,7 +60,7 @@ contains
     ! Compute surface pressure on all grids
     call cal_surf_press (q(1:N_VARIABLE,1:zlevels))
 
-    ! Topology and restriction masks are fixed throughout this RHS evaluation.
+    ! Topology and restriction masks are fixed until the next adapt
     call start_flux_restriction
 
     ! Divergence and Laplacians of every layer, then the trends of every layer level by level,
@@ -80,7 +80,6 @@ contains
     end if
     call layered_trend (q, dq)
 
-    call end_flux_restriction
     dq%bdry_uptodate = .false.
   end subroutine trend_ml
 
@@ -108,7 +107,6 @@ contains
        call scalar_diffusion_trend (q(scalars(1):scalars(2),:), dq)
     end if
     call velocity_diffusion_trend (q, dq)
-    call end_flux_restriction
     dq%bdry_uptodate = .false.
   end subroutine trend_diffusion
 
@@ -417,6 +415,7 @@ contains
     ! Free the per-layer scratch of the batched RHS. Called at a restart so that the rebuilt grid
     ! gets fresh scratch: fields that keep their size would otherwise hold pre-restart values.
     call free_diffusion_scratch
+    call free_flux_restriction
     if (allocated (layer_flux)) deallocate (layer_flux)
     if (allocated (layer_bern)) deallocate (layer_bern)
     if (allocated (layer_ke))   deallocate (layer_ke)

@@ -4,7 +4,7 @@ module topo_grid_descriptor_mod
   use netcdf
   
   use kind_mod,   only : dp
-  use shared_mod, only : N_BDRY, LORT, UPLT, TRIAG, grav_accel, max_level, radius, z_null
+  use shared_mod, only : N_BDRY, N_GLO_DOMAIN, LORT, UPLT, TRIAG, grav_accel, max_level, radius, z_null
 
   use arch_mod,       only : MPI_DP, MPI_IN, comm, glo_id, rank
   use comm_mpi_mod,   only : sum_int, update_bdry
@@ -155,7 +155,6 @@ contains
       integer :: nc_grdimask_id
 
       integer :: nc_dims2_id(2)
-      integer :: grid_dims(1)
 
       !-----------------------------------------------------------------------
       ! Create the NetCDF dataset
@@ -348,7 +347,7 @@ contains
       ncstat = nf90_put_var( &
            nc_grid_id, &
            nc_griddims_id, &
-           grid_dims)
+           [grid_size])
       call handle_err(ncstat)
 
       ncstat = nf90_put_var( &
@@ -498,7 +497,7 @@ contains
 
     call read_geopotential
 
-    call apply_onescale (cal_assign_height, l, z_null, 0, 1)
+    call cal_assign_height
 
     topography%bdry_uptodate = .false.
     call update_bdry (topography, max_level, 978)
@@ -567,26 +566,22 @@ contains
   end subroutine assign_height
   
 
-  subroutine cal_assign_height (dom, i, j, zlev, offs, dims)
-    ! Assign topography to multiscale float field variable topography
+  subroutine cal_assign_height
+    ! Assign the heights of the columns of the file to the nodes of topography at max_level, on the Domains of this task
     
     implicit none
-    
-    type(Domain), intent(inout) :: dom
-    integer,      intent(in)    :: i, j, zlev
-    integer,      intent(in)    :: offs(N_BDRY+1)
-    integer,      intent(in)    :: dims(2,N_BDRY+1)
 
-    integer :: d, id, d_glo, icol
+    integer :: d, icol
+    integer :: loc(N_GLO_DOMAIN) ! this task's number of each global Domain, 0 if another task holds it
 
-    d = dom%id + 1
+    loc = 0
+    do d = 1, size(grid)
+       loc(glo_id(rank+1,d)+1) = d
+    end do
 
-    d_glo = glo_id(rank+1,d) + 1 ! global domain
     do icol = 1, ncol
-       if (grid_dom(icol) == d_glo) then ! data is for this domain
-          id = grid_id(icol) + 1
-          topography%data(d)%elts(id) = phi_s(icol) / grav_accel
-       end if
+       d = loc(grid_dom(icol))
+       if (d > 0) topography%data(d)%elts(grid_id(icol)+1) = phi_s(icol) / grav_accel
     end do
   end subroutine cal_assign_height
   

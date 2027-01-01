@@ -7,9 +7,10 @@ module flux_restriction_mod
   !   Used by every multilevel divergence: the trends (multi_level_mod), horizontal diffusion (horiz_diffusion_mod) and the
   !   vertical velocity of the export (io_vtk_mod).
   !
-  !   The indices and factors of the restriction, and the marks, depend on the grid and its masks only. Between
-  !   start_flux_restriction and end_flux_restriction the grid is fixed and they are computed once. Outside, each call of
-  !   cpt_or_restr_flux computes its own.
+  !   The indices and factors of the restriction, and the marks, depend on the grid and its masks only, not on the solution.
+  !   start_flux_restriction computes them at the first evaluation on a grid, and they are kept until the grid or its masks
+  !   change: until halo_epoch (comm_mpi_mod, every change of the patches) or mask_epoch (mask_mod, every adapt) advances.
+  !   A call of cpt_or_restr_flux on a grid that has no such plan yet computes its own.
   !
   ! !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
   use kind_mod,   only : dp
@@ -17,9 +18,10 @@ module flux_restriction_mod
        ADJZONE, EDGE, MM, MP, PM, PP, UMZ, UPZ, UZM, UZP, VMM, VMPP, VMP, VPM, VPMM, VPP, WMM, WMP, WPM, WPP, WMMM, WPPP, &
        is_zero, level_end, level_start, RT, DG, UP, z_null
 
+  use comm_mpi_mod,    only : halo_epoch
   use domain_ops_mod,  only : apply_interscale_to_patch, apply_interscale_to_patch3, apply_onescale_to_patch, &
        compute_owned_onescale_to_patch, kept_owner
-  use mask_mod,        only : restricted_edge, restricted_node
+  use mask_mod,        only : mask_epoch, restricted_edge, restricted_node
   use ops_mod,         only : rskip, rskip_on, RSKIP_STEP1, RSKIP_FLUX, RSKIP_GRAD
   use patch_mod,       only : PATCH_SIZE
 
@@ -28,7 +30,7 @@ module flux_restriction_mod
   implicit none
 
   private
-  public :: cpt_or_restr_flux, end_flux_restriction, rskip_set, start_flux_restriction
+  public :: cpt_or_restr_flux, free_flux_restriction, rskip_set, start_flux_restriction
 
   ! What a field passed to cpt_or_restr_flux holds: the tendency - div F (scalar_trend) or the divergence + div F (flux_div)
   real(dp), parameter, public :: MINUS_DIV = -1.0_dp, PLUS_DIV = 1.0_dp
@@ -50,9 +52,10 @@ module flux_restriction_mod
      type(restriction_point), allocatable :: point(:)
   end type
   type(restriction_plan), allocatable :: rhs_plan(:,:)
+  integer :: plan_halo_epoch = -1, plan_mask_epoch = -1 ! halo_epoch and mask_epoch of rhs_plan and rflags
 
   ! Restriction-covered coarse nodes (ops_mod, RESTRICTION-COVERED COARSE WORK): per Domain, one integer of bits per node,
-  ! built by build_rskip at each trend evaluation. Bits B_A + e: owned edge e is an R_F edge; B_V + e: owned edge e is a
+  ! built by build_rskip once per grid. Bits B_A + e: owned edge e is an R_F edge; B_V + e: owned edge e is a
   ! restricted parent edge of the velocity trend; B_NR: scalar-restriction node; B_S: du_trend computed; B_QN: qe read
   ! by a du_trend; then the RSKIP_* bits of ops_mod
   type :: rskip_flags
@@ -67,16 +70,27 @@ contains
 
 
   subroutine start_flux_restriction
-    ! Start of an evaluation on a fixed grid: the plans, built at first use, and the marks of the covered coarse nodes
+    ! Start of an evaluation: the plans, built at first use, and the marks of the covered coarse nodes, if those of the last
+    ! evaluation are not those of the present grid
+    if (plan_current ()) return
+    call free_flux_restriction
     allocate (rhs_plan(size(grid),level_start:level_end))
     call build_rskip
+    plan_halo_epoch = halo_epoch
+    plan_mask_epoch = mask_epoch
   end subroutine start_flux_restriction
 
 
-  subroutine end_flux_restriction
-    ! The grid may change from here
-    deallocate (rhs_plan)
-  end subroutine end_flux_restriction
+  subroutine free_flux_restriction
+    ! Free the plans (also at a restart, multi_level_mod free_layer_scratch)
+    if (allocated (rhs_plan)) deallocate (rhs_plan)
+  end subroutine free_flux_restriction
+
+
+  logical function plan_current ()
+    ! Whether rhs_plan and rflags are those of the present grid and masks
+    plan_current = allocated (rhs_plan) .and. plan_halo_epoch == halo_epoch .and. plan_mask_epoch == mask_epoch
+  end function plan_current
 
 
   subroutine cpt_or_restr_flux (dom, l, div_fine, div_sign)
@@ -100,13 +114,13 @@ contains
 
     type(restriction_plan) :: one_pass
 
-    if (allocated(rhs_plan)) then
+    if (plan_current ()) then
        associate(plan => rhs_plan(dom%id+1,l))
          if (.not.allocated(plan%point)) call build_restriction_plan(dom, l, plan)
          call apply_restriction_plan(dom, plan, h_flux, div_fine, div_sign)
        end associate
     else
-       ! Standalone callers have no enclosing fixed-grid lifetime.
+       ! A caller outside the trends, on a grid that no trend has been computed on yet
        call build_restriction_plan(dom, l, one_pass)
        call apply_restriction_plan(dom, one_pass, h_flux, div_fine, div_sign)
     end if
@@ -384,13 +398,14 @@ contains
 
   subroutine build_rskip
     ! Mark the restriction-covered coarse nodes (ops_mod, RESTRICTION-COVERED COARSE WORK) of every Domain, at the levels
-    ! level_start..level_end-1, from the masks of this trend evaluation. Each mark repeats the gate of the restriction or of
+    ! level_start..level_end-1, from the masks of the present grid. Each mark repeats the gate of the restriction or of
     ! the kernel it stands for (in multi_level_mod but for B_A), through the same traversal:
     !   B_A  the R_F edges: build_restriction_plan (the restricted parent edges of a child patch)
     !   B_NR the nodes restrict_bernoulli_exner sets: scalar_cpt_restr through apply_interscale_to_patch3 (0, 1)
     !   B_V  the parent edges restrict_velocity_trend sets: du_restr through apply_interscale_d (0, 0)
-    !   B_S  the nodes where du_trend may compute the velocity trend: those that own a kept edge and an edge that is not in B_V
-    !   B_QN the nodes whose qe du_trend reads: Qperp at node (i,j) reads the qe of the edges owned by (i+-1, j+-1)
+    !   B_S  the nodes that own a kept edge, in a patch with a missing child or with an edge that is not in B_V
+    !   B_QN the nodes whose qe du_trend reads. It computes the velocity trend at the B_S nodes whose three edges are not all in
+    !        B_V; Qperp at node (i,j) reads the qe of the edges owned by (i+-1, j+-1)
     integer :: c, d, e, i, j, jp, l, n, id, p_chd, p_par
     integer :: offs_par(N_BDRY+1), dims_par(2,N_BDRY+1)
 
@@ -486,14 +501,17 @@ contains
 
 
   subroutine mark_qn (dom, i, j, zlev, offs, dims)
-    ! B_QN: Qperp at a B_S node (i,j) reads the qe of the edges owned by the nodes (i+-1, j+-1)
+    ! B_QN: du_trend computes Qperp at a B_S node (i,j), unless the restriction sets its three edges (RSKIP_GRAD), and reads
+    ! the qe of the edges owned by the nodes (i+-1, j+-1)
     type(Domain), intent(inout) :: dom
     integer,      intent(in)    :: i, j, zlev
     integer,      intent(in)    :: offs(N_BDRY+1)
     integer,      intent(in)    :: dims(2,N_BDRY+1)
-    integer :: di, dj, id
+    integer :: di, dj, f, id
 
-    if (.not. btest (fl(idx (i, j, offs, dims)+1), B_S)) return
+    f = fl(idx (i, j, offs, dims)+1)
+    if (.not. btest (f, B_S)) return
+    if (btest (f, B_V+RT) .and. btest (f, B_V+DG) .and. btest (f, B_V+UP)) return
     do dj = -1, 1
        do di = -1, 1
           id = idx (i+di, j+dj, offs, dims)

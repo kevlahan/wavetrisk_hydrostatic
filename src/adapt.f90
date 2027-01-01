@@ -20,7 +20,7 @@ module adapt_mod
        wav_coeff, wc_s, wc_u, wav_tke
 
   use mask_mod,    only : complete_masks, init_masks_zero, mask_active, mask_adjacent, mask_second_neighbours, mask_carriers, &
-       set_restriction, unset_restriction
+       masks_changed, set_restriction, unset_restriction
 
   use wavelet_mod, only : compute_scalar_wavelets, MAX_BLOCK, set_block, velo_wavelets, &
        inverse_scalar_transform, inverse_velo_transform, inverse_wavelet_transform, restrict_velo, &
@@ -81,8 +81,9 @@ contains
 
     if (local_type) call set_thresholds
 
-    ! The restriction marks of the last grid no longer hold
+    ! The restriction marks of the last grid no longer hold, nor what was computed from its masks
     call unset_restriction
+    call masks_changed
 
     if (known) then
        call comm_masks_mpi (NONE)
@@ -127,6 +128,7 @@ contains
 
     ! Label CARRIER the ZERO nodes whose values the inverse wavelet transform reads to compute the others
     call mask_carriers
+    call masks_changed ! the last write to the masks
 
     ! Set insignificant wavelet coefficients to zero. The part of their velocity that the kept wavelets represent goes to these
     if (local_type) then

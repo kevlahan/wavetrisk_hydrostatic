@@ -83,7 +83,7 @@ program make_NCAR_topo
   
   implicit none
   
-  integer         :: d, l
+  integer         :: d, l, status
   real(8)         :: fine_mass
   character(9999) :: cmd, del_files, grid_name, jmin_txt, jmax_txt, smth_txt, topo_desc 
 
@@ -149,7 +149,11 @@ program make_NCAR_topo
           
           " -u Nicholas Kevlahan kevlahan@mcmaster.ca -q"//" ." 
 
-     call system (trim(cmd))
+     call execute_command_line (trim (cmd), exitstat=status)
+     if (status /= 0) then
+        write (0,'(/,a,i0,a,/)') "ERROR: cube_to_target failed (exit status ", status, ") ... aborting"
+        call abort_run
+     end if
 
      ! Assign to grid topography at max_level
      topo_file = trim(grid_name)//"_"//trim(smth_txt)//"km"
@@ -218,7 +222,7 @@ program make_NCAR_topo
   if (rank == 0) then
      write (del_files, '(a,a)') trim (topo_file)//'.nc ', trim (topo_desc)//'.nc'
      cmd = 'bash -c "\rm '//trim(del_files)//'"'
-     call system (trim(cmd))
+     call execute_command_line (trim (cmd))
   end if
 
   call finalize

@@ -618,7 +618,7 @@ contains
     character(*), intent(in) :: filename
     character(:), allocatable, intent(out) :: path
     character(kind=c_char,len=len(filename)+8) :: template
-    integer(c_int) :: fd
+    integer(c_int) :: fd, mask, rc
     interface
        function mkstemp(name) bind(C) result(descriptor)
          import c_char, c_int
@@ -630,6 +630,17 @@ contains
          integer(c_int), value :: descriptor
          integer(c_int) :: rc
        end function
+       function c_umask(mask) bind(C,name='umask') result(old)
+         import c_int
+         integer(c_int), value :: mask
+         integer(c_int) :: old
+       end function
+       function c_chmod(name,mode) bind(C,name='chmod') result(rc)
+         import c_char, c_int
+         character(c_char), intent(in) :: name(*)
+         integer(c_int), value :: mode
+         integer(c_int) :: rc
+       end function
     end interface
 
     if (rank == 0) then
@@ -637,6 +648,13 @@ contains
        fd = mkstemp(template)
        if (fd < 0) call stop_all ('cannot create checkpoint staging file')
        if (c_close(fd) /= 0) call stop_all ('cannot close checkpoint staging file')
+
+       ! mkstemp gives the file to its owner only. A checkpoint gets the permissions of any new file (rw-rw-rw- less the
+       ! umask); its compressed copy takes them over. umask can only be read by setting it
+       mask = iand (c_umask (0_c_int), 511_c_int)
+       rc   = c_umask (mask)
+       rc   = c_chmod (template, iand (438_c_int, not (mask)))
+       if (rc /= 0) call stop_all ('cannot set the permissions of the checkpoint staging file')
     end if
     call MPI_Bcast(template,len(template),MPI_CHARACTER,0,comm)
     path = template(:len(template)-1)

@@ -465,7 +465,7 @@ contains
     call extend (dom%pedlen,    EDGE*num,  0.0_dp)
     call extend (dom%len,       EDGE*num,  0.0_dp)
     call extend (dom%areas,          num,  Areas (0.0_dp, 0.0_dp))
-    call extend (dom%triarea,   EDGE*num,  1.0_dp)
+    call extend (dom%triarea,  TRIAG*num,  1.0_dp)
     call extend (dom%coriolis, TRIAG*num,  0.0_dp)
 
     call apply_onescale_to_patch2 (ccentre,     dom, p_chd, z_null, -2, 1)
@@ -481,8 +481,8 @@ contains
     if (extend_fields) call extend_patch_fields (dom, num)
 
     ! Initialize mask and wavelet variables to zero
-    call extend (dom%overl_areas, EDGE*num, Overl_Area(0.0_dp, 0.0_dp))
-    call extend (dom%I_u_wgt,     EDGE*num, Iu_Wgt (0.0_dp))
+    call extend (dom%overl_areas,      num, Overl_Area(0.0_dp, 0.0_dp))
+    call extend (dom%I_u_wgt,          num, Iu_Wgt (0.0_dp))
     call extend (dom%R_F_wgt,          num, RF_Wgt (0.0_dp))
     call extend (dom%mask_n,           num, ZERO)
     call extend (dom%mask_e,      EDGE*num, ZERO)
