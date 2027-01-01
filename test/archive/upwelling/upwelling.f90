@@ -1,17 +1,17 @@
 program upwelling
   ! Simple wind-driven upwelling/downwelling in a periodic zonal channel.
   ! An extension to the sphere of a test case used in ROMS and CROCO.
- 
+
   use kind_mod
   use shared_mod
   use main_mod
   use time_integr_mod
   use test_case_mod
-  
+
   implicit none
 
   ! Initialize mpi, shared variables and domains
-  call init_arch_mod 
+  call init_arch_mod
   call init_comm_mpi_mod
 
   ! Read test case parameters
@@ -21,7 +21,7 @@ program upwelling
   ! Standard parameters
   radius             = 240d0     * KM
   omega              = 6d-5      * RAD/SECOND
-  grav_accel         = 9.80616d0 * METRE/SECOND**2   ! gravitational acceleration 
+  grav_accel         = 9.80616d0 * METRE/SECOND**2   ! gravitational acceleration
   p_top              = 0d0       * hPa               ! pressure at free surface
   ref_density        = 1027d0    * KG/METRE**3       ! reference density at depth (seawater)
 
@@ -31,16 +31,16 @@ program upwelling
   mode_split         = .true.                        ! split barotropic mode if true
   penalize           = .true.                        ! penalize land regions
   npts_penal         = 2                             ! number of points to smooth over in penalization
-  timeint_type       = "RK3"                         ! always use RK4
+  timeint_type       = "RK3"                         ! time integration scheme
   compressible       = .false.                       ! always run with incompressible equations
-  
+
   Laplace_sclr = 1
   Laplace_divu = 1
-  Laplace_rotu = 1                              
+  Laplace_rotu = 1
 
   vert_diffuse       = .true.                        ! include vertical diffusion
   tke_closure        = .false.                       ! use analytic scheme for eddy viscosity and eddy diffusion
-         
+
   ! Depth and layer parameters
   sigma_z            = .true.                        ! use sigma-z Schepetkin/CROCO type vertical coordinates (pure sigma grid if false)
   coords             = "croco"                       ! grid type for pure sigma grid ("croco" or "uniform")
@@ -52,9 +52,9 @@ program upwelling
   width              = 80d0 * KM                     ! width of zonal channel
   lat_width          = (width/radius)/DEG            ! width of zonal channel (in degrees)
   lat_c              = 45d0                          ! centre of zonal channel (in degrees)
-  
+
   ! Bottom friction
-  bottom_friction_case = 3d-4 * METRE / SECOND          
+  bottom_friction_case = 3d-4 * METRE / SECOND
 
   ! Wind stress
   tau_0              = 0.1d0
@@ -67,28 +67,27 @@ program upwelling
   T_ref              = 14d0   * CELSIUS
 
   ! Characteristic scales
-  wave_speed         = sqrt (grav_accel*abs(max_depth))   ! inertia-gravity wave speed 
+  wave_speed         = sqrt (grav_accel*abs(max_depth))   ! inertia-gravity wave speed
   f0                 = 2d0*omega*sin(45d0*DEG)            ! representative Coriolis parameter
   beta               = 2d0*omega*cos(45d0*DEG) / radius   ! beta parameter at 30 degrees latitude
-  Rd                 = wave_speed / f0                    ! barotropic Rossby radius of deformation                   
+  Rd                 = wave_speed / f0                    ! barotropic Rossby radius of deformation
+
+  drho               = 2.5d0 * KG/METRE**3                ! magnitude of density perturbation
+  c1                 = sqrt (grav_accel * drho/ref_density * abs(max_depth)) / MATH_PI ! first baroclinic mode speed
 
   ! Dimensional scaling
-  drho               = 2.5d0 * KG/METRE**3                ! magnitude of density perturbation
   Udim               = 0.35d0 * METRE/SECOND              ! velocity scale
-  Ldim               = lat_width*DEG * radius             ! length scale 
+  Ldim               = lat_width*DEG * radius             ! length scale
   Tdim               = Ldim/Udim                          ! time scale
   Hdim               = abs (max_depth)                    ! vertical length scale
-  
+
   !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
 
   ! Initialize functions
   call assign_functions
-  
+
   ! Initialize variables
   call initialize (run_id)
-
-  ! Initialize diagnostic variables
-  call init_diagnostics
 
   ! Save initial conditions
   call print_test_case_parameters
@@ -101,7 +100,7 @@ program upwelling
   total_cpu_time = 0.0_8
   do while (time < time_end)
      call start_timing
-     call time_step 
+     call time_step
      call stop_timing
 
      call print_log

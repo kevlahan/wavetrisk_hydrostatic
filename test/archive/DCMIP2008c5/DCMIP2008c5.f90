@@ -1,19 +1,19 @@
 program DCMIP2008c5
   ! DCMIP2008c5 test case 5: Mountain-induced Rossby wave
 
-  
+
   use kind_mod
   use shared_mod
   use main_mod
   use time_integr_mod
   use test_case_mod
-  
+
   implicit none
 
   ! Initialize mpi, shared variables and domains
-  call init_arch_mod 
+  call init_arch_mod
   call init_comm_mpi_mod
- 
+
   !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
   ! Standard (shared) parameter values for the simulation
   radius         = 6371.229   * KM                 ! mean radius of the Earth
@@ -24,7 +24,7 @@ program DCMIP2008c5
   R_d            = 287.04     * JOULE/(KG*KELVIN)  ! ideal gas constant for dry air
   c_p            = 1004.64    * JOULE/(KG*KELVIN)  ! specific heat at constant pressure
   c_v            = 717.6_8    * JOULE/(KG*KELVIN)  ! specfic heat at constant volume c_v = R_d - c_p
-  
+
   gamma          = c_p/c_v                         ! heat capacity ratio
   kappa          = 2.0_8/7.0_8                     ! kappa=R_d/c_p
 
@@ -33,7 +33,7 @@ program DCMIP2008c5
   h_0            = 2          * KM                 ! mountain height
   lon_c          = MATH_PI/2  * RAD                ! longitude location of mountain
   lat_c          = MATH_PI/6  * RAD                ! latitude location of mountain
-  T_0            = 288        * KELVIN             ! temperature 
+  T_0            = 288        * KELVIN             ! temperature
   u_0            = 20         * METRE/SECOND       ! velocity
   N_freq         = sqrt(grav_accel**2/(c_p*T_0))   ! Brunt-Vaisala buoyancy frequency
 
@@ -64,7 +64,7 @@ program DCMIP2008c5
 
   ! Save initial conditions
   call print_test_case_parameters
- 
+
   !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
   if (rank == 0) write (6,'(A,/)') &
        '----------------------------------------------------- Start simulation run &
@@ -73,11 +73,11 @@ program DCMIP2008c5
   total_cpu_time = 0.0_8
   do while (time < time_end)
      call start_timing
-     call time_step 
+     call time_step
      call stop_timing
      call print_log
   end do
-  
+
   if (rank == 0) then
      close (12)
      write (6,'(A,ES11.4)') 'Total cpu time = ', total_cpu_time

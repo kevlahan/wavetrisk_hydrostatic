@@ -13,14 +13,14 @@ Module test_case_mod
   use init_mod
   use integrate_mod, only : integrate_hex
   use utils_mod
+  use horiz_diffusion_mod, only : scalar_diffusion_flux, velo_diffusion
   use vert_diffusion_mod
-  
+
   implicit none
 
   ! Standard variables
   integer                              :: resume_init
-  real(8)                              :: dt_cfl,  tau_diffusion, total_cpu_time
-  real(8)                              :: dPdim, R_ddim, specvoldim, dTempdim
+  real(8)                              :: total_cpu_time
   real(8), target                      :: bottom_friction_case
 
   ! Local variables
@@ -32,7 +32,19 @@ Module test_case_mod
   real(8), parameter                   :: lat_band = 30
   character(255)                       :: coords
   logical                              :: kato
+
+  abstract interface
+     subroutine trend_sub (q, dq) ! a trend routine, as in time_integr_mod
+       use domain_mod, only : Float_Field
+       use shared_mod, only : N_VARIABLE, zlevels
+       implicit none
+       type(Float_Field), target, intent(inout) :: q(1:N_VARIABLE,1:zlevels)
+       type(Float_Field), target, intent(inout) :: dq(1:N_VARIABLE,1:zlevels)
+     end subroutine trend_sub
+  end interface
+
 contains
+
   subroutine assign_functions
     ! Assigns generic pointer functions to functions defined in test cases
     implicit none
@@ -44,8 +56,8 @@ contains
     initialize_a_b_vert      => initialize_a_b_vert_case
     initialize_dt_viscosity  => initialize_dt_viscosity_case
     initialize_thresholds    => initialize_thresholds_case
-    physics_scalar_flux      => physics_scalar_flux_case
-    physics_velo_source      => physics_velo_source_case
+    physics_scalar_flux      => scalar_diffusion_flux
+    physics_velo_source      => velo_diffusion
     surf_geopot              => surf_geopot_case
     update                   => update_case
     z_coords                 => z_coords_case
@@ -58,36 +70,6 @@ contains
     tau_mag          => tau_mag_case
   end subroutine assign_functions
 
-  function physics_scalar_flux_case (q, dom, id, idE, idNE, idN, v, zlev, type) result(flux)
-    ! Scalar diffusion flux
-    !
-    ! NOTE: call with arguments (d, id, idW, idSW, idS, type) if type = .true. to compute gradient at soutwest edges W, SW, S
-
-    implicit none
-
-    type(Float_Field), intent(inout)        :: q(1:N_VARIABLE,1:zlevels)
-    type(domain),      intent(inout)        :: dom
-    integer,           intent(in)           :: id, idE, idNE, idN, v, zlev
-    logical,           intent(in), optional :: type
-    real(dp)                                :: flux(EDGE)
-    
-    flux = 0.0_dp
-  end function physics_scalar_flux_case
-
-  function physics_velo_source_case (dom, i, j, zlev, offs, dims) result(source)
-    ! Additional physics for the source term of the velocity trend
-
-    implicit none
-
-    type(Domain), intent(inout) :: dom
-    integer,      intent(in)    :: i, j, zlev
-    integer,      intent(in)    :: offs(N_BDRY+1)
-    integer,      intent(in)    :: dims(2,N_BDRY+1)
-    real(dp)                    :: source(EDGE)
-
-    source = 0.0_dp
-  end function physics_velo_source_case
-
   subroutine read_test_case_parameters
     implicit none
     integer, parameter :: fid = 500
@@ -99,20 +81,32 @@ contains
     else
        filename = 'test_case.in'
     end if
-    if (rank == 0) write (6,'(A,A)') "Input file = ", trim (filename)
+    if (rank == 0) then
+       write (6,'(A,A)') "Input file = ", trim (filename)
+       open (unit=fid, file=filename, action='READ')
+       read (fid,*) varname, test_case
+       read (fid,*) varname, run_id
+       read (fid,*) varname, kato
+       read (fid,*) varname, max_level
+       read (fid,*) varname, zlevels
+       read (fid,*) varname, dt_init
+       read (fid,*) varname, dt_write
+       read (fid,*) varname, CP_EVERY
+       read (fid,*) varname, time_end
+       read (fid,*) varname, resume_init
+       close (fid)
+    end if
 
-    open(unit=fid, file=filename, action='READ')
-    read (fid,*) varname, test_case
-    read (fid,*) varname, run_id
-    read (fid,*) varname, kato
-    read (fid,*) varname, max_level
-    read (fid,*) varname, zlevels
-    read (fid,*) varname, dt_init
-    read (fid,*) varname, dt_write
-    read (fid,*) varname, CP_EVERY
-    read (fid,*) varname, time_end
-    read (fid,*) varname, resume_init
-    close(fid)
+    call MPI_Bcast (test_case, len (test_case), MPI_CHARACTER, 0, MPI_COMM_WORLD)
+    call MPI_Bcast (run_id, len (run_id), MPI_CHARACTER, 0, MPI_COMM_WORLD)
+    call MPI_Bcast (kato, 1, MPI_LOGICAL, 0, MPI_COMM_WORLD)
+    call MPI_Bcast (max_level, 1, MPI_INTEGER, 0, MPI_COMM_WORLD)
+    call MPI_Bcast (zlevels, 1, MPI_INTEGER, 0, MPI_COMM_WORLD)
+    call MPI_Bcast (dt_init, 1, MPI_DP, 0, MPI_COMM_WORLD)
+    call MPI_Bcast (dt_write, 1, MPI_DP, 0, MPI_COMM_WORLD)
+    call MPI_Bcast (CP_EVERY, 1, MPI_INTEGER, 0, MPI_COMM_WORLD)
+    call MPI_Bcast (time_end, 1, MPI_DP, 0, MPI_COMM_WORLD)
+    call MPI_Bcast (resume_init, 1, MPI_INTEGER, 0, MPI_COMM_WORLD)
 
     dt_write = dt_write * HOUR
     time_end = time_end * HOUR
@@ -144,14 +138,12 @@ contains
        write (6,'(A,i3)')     "zlevels                        = ", zlevels
        write (6,'(A,L1)')     "remap                          = ", remap
        write (6,'(A,L1)')     "sigma_z                        = ", sigma_z
-       write (6,'(a,i3)')     "iremap                         = ", iremap
        write (6,'(A,L1)')     "default_thresholds             = ", default_thresholds
        write (6,'(A,es10.4)') "tolerance                      = ", tol
        write (6,'(A,i1)')     "optimize_grid                  = ", optimize_grid
        write (6,'(A,L1)')     "adapt_dt                       = ", adapt_dt
        write (6,'(A,es10.4)') "dt_init                        = ", dt_init
        write (6,'(a,a)')      "timeint_type                   = ", trim (timeint_type)
-       write (6,'(A,i1)')     "n_diffuse                      = ", n_diffuse
        write (6,'(A,es10.4)') "dt_write [h]                   = ", dt_write/HOUR
        write (6,'(A,i6)')     "CP_EVERY                       = ", CP_EVERY
        write (6,'(A,es10.4)') "time_end [h]                   = ", time_end/HOUR
@@ -169,7 +161,8 @@ contains
        write (6,'(A,es11.4)') "c0 wave speed           [m/s]  = ", wave_speed
        write (6,'(A,es11.4)') "max wind stress       [N/m^2]  = ", tau_0
        write (6,'(A,es11.4)') "bottom friction         [m/s]  = ", bottom_friction_case
-       write (6,'(A,es11.4)') "bottom drag decay         [d]  = ", 1/bottom_friction_case / DAY
+       if (bottom_friction_case > 0) &
+            write (6,'(A,es11.4)') "bottom drag decay         [d]  = ", abs (max_depth)/bottom_friction_case / DAY
        write (6,'(a,es11.4)') "r_max                          = ", r_max
        write (6,'(A)') &
             '*********************************************************************&
@@ -215,13 +208,13 @@ contains
     integer :: iwrt
 
     integer                       :: k
-    real(8)                       :: area, dzl, eta, Nsq, z_k, z_s
+    real(8)                       :: area, drho, dzl, eta, Nsq, z_k, z_s
     real(8), dimension(1:zlevels) :: dz, T_avg
     real(8), dimension(0:zlevels) :: Kt_avg, Kv_avg, z
     character(4)                  :: s_time
 
     area = integrate_hex (area_fun, 1, level_start)
-    do k = 1, zlevels
+    do k = 0, zlevels
        Kt_avg(k) = integrate_hex (Kt_fun, k, level_start)
        Kv_avg(k) = integrate_hex (Kv_fun, k, level_start)
     end do
@@ -265,7 +258,7 @@ contains
        do k = 1, zlevels-1
           drho = density_eos (S_ref, T_avg(k+1), interp (z(k), z(k+1))) - density_eos (S_ref, T_avg(k), interp (z(k-1), z(k)))
           dzl = interp (dz(k), dz(k+1))
-          Nsq = - grav_accel * drho/dzl / ref_density 
+          Nsq = - grav_accel * drho/dzl / ref_density
           write (6, '(i3, 3x, f7.2, 1x, es11.4, 1x)') k, z(k), Nsq
        end do
        write (6,'(a, es9.2)') " "
@@ -291,7 +284,7 @@ contains
       call cart2sph (dom%node%elts(id_i), lon, lat)
 
       if (abs(lat/DEG) <= lat_band) then
-         full_mass  = sol_mean(S_MASS,zlev)%data(d)%elts(id_i) + sol(S_MASS,zlev)%data(d)%elts(id_i) 
+         full_mass  = sol_mean(S_MASS,zlev)%data(d)%elts(id_i) + sol(S_MASS,zlev)%data(d)%elts(id_i)
          full_theta = sol_mean(S_TEMP,zlev)%data(d)%elts(id_i) + sol(S_TEMP,zlev)%data(d)%elts(id_i)
 
          z = z_i (dom, i, j, zlev, offs, dims, sol)
@@ -353,12 +346,12 @@ contains
     real(8) function area_fun (dom, i, j, zlev, offs, dims)
       ! Defines mass for total mass integration
       implicit none
-      
+
       type(Domain), intent(inout) :: dom
       integer,      intent(in)    :: i, j, zlev
       integer,      intent(in)    :: offs(N_BDRY+1)
       integer,      intent(in)    :: dims(2,N_BDRY+1)
-    
+
       integer :: id_i
       real(8) :: lat, lon
 
@@ -375,72 +368,67 @@ contains
 
   subroutine apply_initial_conditions_case
     implicit none
-    integer :: k, l
 
-    do l = level_end, level_start, -1
-       call apply_onescale (set_bathymetry, l, z_null, -BDRY_THICKNESS, BDRY_THICKNESS)
-       do k = 1, zmax
-          call apply_onescale (set_penal, l, k, -BDRY_THICKNESS, BDRY_THICKNESS)
-       end do
+    ! Bathymetry and land mask
+    call apply_bdry (set_bathymetry, z_null, 0, 1)
+    call apply_bdry (set_penal,      z_null, 0, 1)
+    topography%bdry_uptodate = .false.
+    penal_node%bdry_uptodate = .false.
+    penal_edge%bdry_uptodate = .false.
+    call update_bdry (topography, NONE)
+    call update_bdry (penal_node, NONE)
+    call update_bdry (penal_edge, NONE)
 
-       do k = 0, zlevels
-          call apply_onescale (init_eddy, l, k, -BDRY_THICKNESS, BDRY_THICKNESS)
-       end do
+    call apply_bdry (init_mean, z_null, 0, 1)
+    call apply_bdry (init_sol, z_null, 0, 1)
+    sol%bdry_uptodate = .false.
+    sol_mean%bdry_uptodate = .false.
+    call update_bdry (sol, NONE)
+    call update_bdry (sol_mean, NONE)
 
-       do k = 1, zlevels
-          call apply_onescale (init_tke, l, k, -BDRY_THICKNESS, BDRY_THICKNESS)
-       end do
-    end do
-
-    do l = level_end, level_start, -1
-       call apply_onescale (init_mean, l, z_null, -BDRY_THICKNESS, BDRY_THICKNESS)
-       call apply_onescale (init_sol,  l, z_null, -BDRY_THICKNESS, BDRY_THICKNESS)
-    end do
+    ! Turbulent kinetic energy
+    if (vert_diffuse) then
+       call apply_bdry (init_tke, z_null, 0, 1)
+       tke%bdry_uptodate = .false.
+       call update_bdry (tke, NONE)
+    end if
   end subroutine apply_initial_conditions_case
 
   subroutine update_case
     ! Update means, bathymetry and penalization mask
-    use wavelet_mod
     implicit none
-    integer :: d, k, l, p
+    integer :: d, p
 
     if (istep /= 0) then
        do d = 1, size(grid)
           do p = n_patch_old(d)+1, grid(d)%patch%length
-             call apply_onescale_to_patch (set_bathymetry, grid(d), p-1, z_null, -BDRY_THICKNESS, BDRY_THICKNESS)
-             do k = 1, zlevels
-                call apply_onescale_to_patch (set_penal, grid(d), p-1, k, -BDRY_THICKNESS, BDRY_THICKNESS)
-             end do
-          end do
-       end do
-       call barrier
-
-       do k = 1, zlevels
-          do d = 1, size(grid)
-             do p = n_patch_old(d)+1, grid(d)%patch%length
-                call apply_onescale_to_patch (init_mean, grid(d), p-1, k, -BDRY_THICKNESS, BDRY_THICKNESS)
-             end do
+             call apply_onescale_to_patch (set_bathymetry, grid(d), p-1, z_null, 0, 1)
+             call apply_onescale_to_patch (set_penal, grid(d), p-1, z_null, 0, 1)
+             call apply_onescale_to_patch (init_mean, grid(d), p-1, z_null, 0, 1)
           end do
        end do
     else ! need to set values over entire grid on restart
-       do l = level_start, level_end
-          call apply_onescale (set_bathymetry, l, z_null, -BDRY_THICKNESS, BDRY_THICKNESS)
-          do k = 1, zmax
-             call apply_onescale (set_penal, l, k, -BDRY_THICKNESS, BDRY_THICKNESS)
-          end do
-       end do
-
-       do l = level_start, level_end
-          do k = 1, zmax
-             call apply_onescale (init_mean, l, k, -BDRY_THICKNESS, BDRY_THICKNESS)
-          end do
-       end do
+       call apply_bdry (set_bathymetry, z_null, 0, 1)
+       call apply_bdry (set_penal, z_null, 0, 1)
+       call apply_bdry (init_mean, z_null, 0, 1)
     end if
+    ! Stale only if written here (HALO RULES 2): without new patches these fields are unchanged and the exchanges return at once
+    if (istep == 0 .or. any (grid%patch%length > n_patch_old)) then
+       topography%bdry_uptodate = .false.
+       penal_node%bdry_uptodate = .false.
+       penal_edge%bdry_uptodate = .false.
+       sol_mean%bdry_uptodate = .false.
+    end if
+
+    call update_bdry (topography, NONE)
+    call update_bdry (penal_node, NONE)
+    call update_bdry (penal_edge, NONE)
+    call update_bdry (sol_mean, NONE)
   end subroutine update_case
-  
+
   subroutine init_sol (dom, i, j, zlev, offs, dims)
     ! Initial perturbation to mean for an entire vertical column
-    
+
     implicit none
 
     type(Domain), intent(inout) :: dom
@@ -448,13 +436,13 @@ contains
     integer,      intent(in)    :: offs(N_BDRY+1)
     integer,      intent(in)    :: dims(2,N_BDRY+1)
 
-    integer                       :: d, id, id_i, k 
+    integer                       :: d, id, id_i, k
     real(8)                       :: eta, phi, rho, z_k, z_s
     real(8), dimension(1:zlevels) :: dz
     real(8), dimension(0:zlevels) :: z
 
     d    = dom%id+1
-    id   = idx (i, j, offs, dims) 
+    id   = idx (i, j, offs, dims)
     id_i = id + 1
 
     eta = init_free_surface (dom%node%elts(id_i))
@@ -477,7 +465,7 @@ contains
           sol(S_MASS,k)%data(d)%elts(id_i) = 0.0_8
        end if
        sol(S_TEMP,k)%data(d)%elts(id_i)                      = rho * dz(k) * buoyancy_init (z_k)
-       sol(S_VELO,k)%data(d)%elts(EDGE*id+RT+1:EDGE*id+UP+1) = 0.0_8
+       sol(S_VELO,k)%data(d)%elts(id_edge(id)) = 0.0_8
     end do
 
     if (mode_split) then
@@ -496,13 +484,13 @@ contains
     integer,      intent(in)    :: offs(N_BDRY+1)
     integer,      intent(in)    :: dims(2,N_BDRY+1)
 
-    integer                       :: d, id, id_i, k 
+    integer                       :: d, id, id_i, k
     real(8)                       :: eta, rho, z_s
     real(8), dimension(1:zlevels) :: dz
     real(8), dimension(0:zlevels) :: z
 
     d    = dom%id+1
-    id   = idx (i, j, offs, dims) 
+    id   = idx (i, j, offs, dims)
     id_i = id + 1
 
     eta = 0d0
@@ -520,7 +508,7 @@ contains
 
        sol_mean(S_MASS,k)%data(d)%elts(id_i)                      = rho * dz(k)
        sol_mean(S_TEMP,k)%data(d)%elts(id_i)                      = 0.0_8
-       sol_mean(S_VELO,k)%data(d)%elts(EDGE*id+RT+1:EDGE*id+UP+1) = 0.0_8
+       sol_mean(S_VELO,k)%data(d)%elts(id_edge(id)) = 0.0_8
     end do
 
     if (mode_split) then
@@ -530,7 +518,7 @@ contains
   end subroutine init_mean
 
   subroutine initialize_a_b_vert_case
-    ! Initialize hybrid sigma-coordinate vertical grid 
+    ! Initialize hybrid sigma-coordinate vertical grid
     ! (a_vert, b_vert not used if sigma_z = .true.)
     implicit none
     integer               :: k
@@ -559,43 +547,27 @@ contains
     b_vert_mass = b_vert(1:zlevels) - b_vert(0:zlevels-1)
   end subroutine initialize_a_b_vert_case
 
-  subroutine init_eddy (dom, i, j, zlev, offs, dims)
-    ! Initialize eddy diffusivity and eddy viscosity
-    implicit none
-
-    type(Domain), intent(inout) :: dom
-    integer,      intent(in)    :: i, j, zlev
-    integer,      intent(in)    :: offs(N_BDRY+1)
-    integer,      intent(in)    :: dims(2,N_BDRY+1)
-
-    integer  :: d, id
-
-    d  = dom%id+1
-    id = idx (i, j, offs, dims) + 1
-
-    Kt(zlev)%data(d)%elts(id) = Kt_min
-    Kv(zlev)%data(d)%elts(id) = Kv_min
-  end subroutine init_eddy
 
   subroutine init_tke (dom, i, j, zlev, offs, dims)
-    ! Initialize TKE
+    ! Initialize TKE for an entire vertical column
     implicit none
-    
     type(Domain), intent(inout) :: dom
     integer,      intent(in)    :: i, j, zlev
     integer,      intent(in)    :: offs(N_BDRY+1)
     integer,      intent(in)    :: dims(2,N_BDRY+1)
 
-    integer  :: d, id
+    integer :: d, id, k
 
     d  = dom%id+1
     id = idx (i, j, offs, dims) + 1
 
-    tke(zlev)%data(d)%elts(id) = e_min
+    do k = 1, zlevels
+       tke(k)%data(d)%elts(id) = e_min
+    end do
   end subroutine init_tke
 
   real(8) function surf_geopot_case (d, id)
-    ! Surface geopotential: postive if greater than mean seafloor                                                                                        
+    ! Surface geopotential: postive if greater than mean seafloor
     implicit none
     integer, intent(in) :: d, id
 
@@ -707,108 +679,51 @@ contains
 
     if (mode_split) lnorm(:,zlevels+1) = lnorm(:,zlevels) ! not used
 
-    threshold_def = tol * lnorm  
+    threshold_def = tol * lnorm
   end subroutine initialize_thresholds_case
 
-  subroutine initialize_dt_viscosity_case 
-    ! Initializes viscosity, time step and penalization parameter eta
+  subroutine initialize_dt_viscosity_case
+    ! Time step: dt_init is an input parameter. No horizontal diffusion: the Laplacian orders are zero (tke1d)
     implicit none
-    real(8) :: C, C_b, C_divu, C_mu, C_rotu, tau_b, tau_divu, tau_mu, tau_rotu
 
-    C = 0.0_8 ! <= 1/2 if explicit
-    C_rotu = C / 4**Laplace_rotu
-    C_divu = C
-    C_mu   = C
-    C_b    = C
-
-    ! Diffusion time scales
-    tau_mu   = dt_cfl / C_mu
-    tau_b    = dt_cfl / C_b
-    tau_divu = dt_cfl / C_divu
-    tau_rotu = dt_cfl / C_rotu
-
-    if (Laplace_rotu == 0) then
-       visc_sclr = 0.0_8
-       visc_divu = 0.0_8
-       visc_rotu = 0.0_8
-    elseif (Laplace_rotu == 1 .or. Laplace_rotu == 2) then
-       visc_sclr(S_MASS) = dx_avg(max_level)**(2*Laplace_rotu) / tau_mu
-       visc_sclr(S_TEMP) = dx_avg(max_level)**(2*Laplace_rotu) / tau_b
-       visc_rotu = dx_avg(max_level)**(2*Laplace_rotu) / tau_rotu
-       visc_divu = dx_avg(max_level)**(2*Laplace_rotu) / tau_divu
-    elseif (Laplace_rotu > 2) then
-       if (rank == 0) write (6,'(A)') 'Unsupported iterated Laplacian (only 0, 1 or 2 supported)'
-       stop
-    end if
-
-    if (rank == 0) then
-       write (6,'(/,4(a,es8.2),a,/)') &
-            "dx_max  = ", dx_avg(min_level)/KM, " dx_min = ", dx_avg(max_level)/KM, " [km] dt_cfl = ", dt_cfl, &
-            " [s] tau_mu = ", tau_mu/HOUR, " [h]"
-       write (6,'(4(a,es8.2),/)') "C_mu = ", C_mu,  " C_b = ", C_mu, "  C_divu = ", C_divu, "  C_rotu = ", C_rotu
-       write (6,'(4(a,es8.2),/)') "Viscosity_mass = ", visc_sclr(S_MASS)/n_diffuse, &
-            " Viscosity_temp = ", visc_sclr(S_TEMP)/n_diffuse, &
-            " Viscosity_divu = ", visc_divu/n_diffuse, " Viscosity_rotu = ", visc_rotu/n_diffuse
-    end if
+    dt = dt_init
   end subroutine initialize_dt_viscosity_case
 
   subroutine set_bathymetry (dom, i, j, zlev, offs, dims)
-    ! Set bathymetry
+    ! Set bathymetry (z of the sea floor, negative)
     implicit none
-
     type(Domain), intent(inout) :: dom
     integer,      intent(in)    :: i, j, zlev
     integer,      intent(in)    :: offs(N_BDRY+1)
     integer,      intent(in)    :: dims(2,N_BDRY+1)
 
-    call topo_tke1d (dom, i, j, zlev, offs, dims, 'bathymetry')
+    integer :: d, id
+
+    d  = dom%id + 1
+    id = idx (i, j, offs, dims) + 1
+
+    topography%data(d)%elts(id) = max_depth + surf_geopot_case (d, id) / grav_accel
   end subroutine set_bathymetry
 
   subroutine set_penal (dom, i, j, zlev, offs, dims)
-    ! Set penalization mask
+    ! Set penalization mask (no land) for an entire vertical column
     implicit none
-
     type(Domain), intent(inout) :: dom
     integer,      intent(in)    :: i, j, zlev
     integer,      intent(in)    :: offs(N_BDRY+1)
     integer,      intent(in)    :: dims(2,N_BDRY+1)
 
-    integer :: d, id, id_i
+    integer :: d, id, k
 
-    d = dom%id + 1
+    d  = dom%id + 1
     id = idx (i, j, offs, dims)
-    id_i = id + 1 
 
-    if (penalize) then
-       call topo_tke1d (dom, i, j, zlev, offs, dims, "penalize")
-    else
-       penal_node(zlev)%data(d)%elts(id_i)                      = 0.0_8
-       penal_edge(zlev)%data(d)%elts(EDGE*id+RT+1:EDGE*id+UP+1) = 0.0_8       
-    end if
+    do k = 1, zmax
+       penal_node(k)%data(d)%elts(id+1)        = 0.0_8
+       penal_edge(k)%data(d)%elts(id_edge(id)) = 0.0_8
+    end do
   end subroutine set_penal
 
-  subroutine topo_tke1d (dom, i, j, zlev, offs, dims, itype)
-    ! Not used
-    implicit none
-
-    type(Domain), intent(inout) :: dom
-    integer,      intent(in)    :: i, j, zlev
-    integer,      intent(in)    :: offs(N_BDRY+1)
-    integer,      intent(in)    :: dims(2,N_BDRY+1)
-    character(*)                :: itype
-
-    integer :: d, id, id_i
-
-    d = dom%id + 1
-    id = idx (i, j, offs, dims)
-    id_i = id + 1 
-
-    select case (itype)
-    case ("bathymetry")
-       topography%data(d)%elts(id_i) = max_depth + surf_geopot_case (d, id_i) / grav_accel
-    case ("penalize") ! not used
-    end select
-  end subroutine topo_tke1d
 
   subroutine wind_stress (lon, lat, tau_zonal, tau_merid)
     implicit none
@@ -887,9 +802,12 @@ contains
   end subroutine load_case
 
   subroutine cal_r_max
-    ! Calculates minimum relative mass and checks diffusion stability limits
+    ! Largest relative jump of layer thickness between neighbouring nodes
     implicit none
     integer :: k, l
+
+    call update_bdry (sol,      NONE)
+    call update_bdry (sol_mean, NONE)
 
     r_max_loc = 1d-16
     do l = level_start, level_end
@@ -902,16 +820,16 @@ contains
   end subroutine cal_r_max
 
   subroutine cal_rmax_loc (dom, i, j, zlev, offs, dims)
-    ! Calculates minimum mass and diffusion stability limits
-    
+    ! Largest relative jump of layer thickness between a node and its neighbours
+
     implicit none
 
     type(Domain), intent(inout) :: dom
     integer,      intent(in)    :: i, j, zlev
     integer,      intent(in)    :: offs(N_BDRY+1)
     integer,      intent(in)    :: dims(2,N_BDRY+1)
-   
-    integer :: d, id, idE, idN, idNE, idS, idSW, idW
+
+    integer :: d, id, idE, idN, idNE
     real(8) :: dz0, dz_e, r_loc
 
     id   = idx (i,   j,   offs, dims)
@@ -919,10 +837,6 @@ contains
     idE  = idx (i+1, j,   offs, dims)
     idNE = idx (i+1, j+1, offs, dims)
     idN  = idx (i,   j+1, offs, dims)
-
-    idW  = idx (i-1, j,   offs, dims)
-    idSW = idx (i-1, j-1, offs, dims)
-    idS  = idx (i,   j-1, offs, dims)
 
     d    = dom%id + 1
 
@@ -938,16 +852,18 @@ contains
 
        dz_e = (sol(S_MASS,zlev)%data(d)%elts(idNE+1) + sol_mean(S_MASS,zlev)%data(d)%elts(idNE+1)) &
             / porous_density (d, idNE+1, zlev)
+       r_loc = abs (dz0 - dz_e) / (dz0 + dz_e)
        r_max_loc = max (r_max_loc, r_loc)
 
        dz_e = (sol(S_MASS,zlev)%data(d)%elts(idN+1)  + sol_mean(S_MASS,zlev)%data(d)%elts(idN+1)) &
             / porous_density(d, idN+1, zlev)
+       r_loc = abs (dz0 - dz_e) / (dz0 + dz_e)
        r_max_loc = max (r_max_loc, r_loc)
     end if
   end subroutine cal_rmax_loc
 
   real(8) function bottom_buoy_flux_case (dom, i, j, zlev, offs, dims)
-    ! Bottom boundary flux for vertical diffusion of buoyancy 
+    ! Bottom boundary flux for vertical diffusion of buoyancy
     implicit none
 
     type(Domain), intent(inout) :: dom
@@ -965,9 +881,9 @@ contains
 
   real(8) function top_buoy_flux_case (dom, i, j, zlev, offs, dims)
     ! Top boundary flux for vertical diffusion of buoyancy
-    
+
     implicit none
-    
+
     type(Domain), intent(inout) :: dom
     integer,      intent(in)    :: i, j, zlev
     integer,      intent(in)    :: offs(N_BDRY+1)
@@ -976,19 +892,19 @@ contains
     if (kato) then
        top_buoy_flux_case = 0.0_8
     else
-       top_buoy_flux_case = Q_0 / (ref_density*c_p)  * a_0/ref_density 
+       top_buoy_flux_case = Q_0 / (ref_density*c_p)  * a_0/ref_density
     end if
   end function top_buoy_flux_case
 
   function wind_flux_case (dom, i, j, zlev, offs, dims)
     ! Wind stress velocity source term evaluated at edges (top boundary condition for vertical diffusion of velocity)
     implicit none
-    
+
     type(Domain), intent(inout) :: dom
     integer,      intent(in)    :: i, j, zlev
     integer,      intent(in)    :: offs(N_BDRY+1)
     integer,      intent(in)    :: dims(2,N_BDRY+1)
-    
+
     real(8), dimension(1:EDGE)     :: wind_flux_case
 
     integer                     :: d, id, idE, idN, idNE
@@ -1010,4 +926,19 @@ contains
 
     wind_flux_case = tau_wind / rho
   end function wind_flux_case
+
+
+  subroutine no_dynamics (q, wav, routine, h, inverse)
+    ! Takes the place of the dynamics in time_step (time_integr_mod's dt_step): the columns change by vertical diffusion
+    ! alone, which time_step has just applied. Prints the mean profiles at the steps that save, here and not after time_step
+    ! because a checkpoint's restart clears Kt and Kv
+    implicit none
+    real(dp),          intent(in)    :: h
+    type(Float_Field), intent(inout) :: q(1:N_VARIABLE,1:zlevels)
+    type(Float_Field), intent(inout) :: wav(1:N_VARIABLE,1:zlevels)
+    procedure(trend_sub)             :: routine
+    logical, optional, intent(in)    :: inverse
+
+    if (modulo (time + 1.5_8*h, dt_write) < h) call avg_temp (iwrite+1)
+  end subroutine no_dynamics
 end module test_case_mod

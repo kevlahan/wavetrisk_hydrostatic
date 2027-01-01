@@ -3,7 +3,7 @@ run_id             sea_Bu_3      ! name of run (for saved data)
 max_level	   5             ! maximum level of resolution
 zlevels            20             ! number of vertical levels
 remap              T             ! remap vertical grid
-iremap             1            ! remap every iremap time steps
+iremap_max         1            ! remap at least every iremap_max time steps
 tol      	   4e-3          ! non-dimensional tolerance
 cfl_safety            15            ! cfl number for barotropic mode
 dt_write           40             ! save interval (days)

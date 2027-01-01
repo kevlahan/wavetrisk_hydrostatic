@@ -3,7 +3,7 @@ run_id             jet           ! name of run (for saved data)
 max_level	   8             ! maximum level of resolution
 zlevels           40             ! number of vertical levels
 remap              T             ! remap vertical grid
-iremap             5             ! remap every iremap time steps
+iremap_max         5             ! remap at least every iremap_max time steps
 log_iter           F             ! print elliptic solver relative residual error
 tol      	   5e-2          ! non-dimensional tolerance
 cfl_safety            20            ! cfl number for barotropic mode

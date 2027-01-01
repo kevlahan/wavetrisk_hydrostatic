@@ -5,7 +5,7 @@ max_level	   7             ! maximum level of resolution
 zlevels            26            ! number of vertical levels
 uniform            F             ! uniform (T) or hybrid (F) vertical grid
 remap              T             ! remap vertical grid
-iremap             2             ! remap every iremap time steps
+iremap_max         2             ! remap at least every iremap_max time steps
 default_thresholds T             ! use default tolerances (T) or calculate tolerances dynamically (F)
 tol      	   3e-2          ! non-dimensional tolerance
 optimize_grid	   2             ! NO_OPTIM = 0, XU_GRID = 1, HR_GRID = 2

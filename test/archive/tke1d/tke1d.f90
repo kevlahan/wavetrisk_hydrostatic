@@ -3,17 +3,17 @@ program tke1d
   ! Kato and Phillips (1969) boundary layer thickening due to wind stress forcing (no bottom friction)
   ! Willis and Deardorff (1974) free convection due to surface heat flux (no wind stress, no bottom friction)
   ! (see also Zilitinkevich, 1991; Mironov et al., 2000)
-  
+
   use kind_mod
   use shared_mod
   use main_mod
   use time_integr_mod
   use test_case_mod
-  
+
   implicit none
 
   ! Initialize mpi, shared variables and domains
-  call init_arch_mod 
+  call init_arch_mod
   call init_comm_mpi_mod
 
   ! Read test case parameters
@@ -23,7 +23,7 @@ program tke1d
   ! Standard parameters
   radius             = 240     * KM
   omega              = 0       * RAD/SECOND
-  grav_accel         = 9.81    * METRE/SECOND**2      ! gravitational acceleration 
+  grav_accel         = 9.81    * METRE/SECOND**2      ! gravitational acceleration
   p_top              = 0.0_8   * hPa                  ! pressure at free surface
   ref_density        = 1024    * KG/METRE**3          ! reference density at depth
   c_p                = 3991.86795711963 * JOULE/KG/CELSIUS ! specific heat capacity at constant pressure for seawater (TEOS10 value used in NEMO)
@@ -31,14 +31,19 @@ program tke1d
   ! Numerical method parameters
   compressible       = .false.                        ! always run with incompressible equations
   mode_split         = .false.                        ! single column: no barotropic mode splitting
-  remap              = .false.  
+  remap              = .false.
   adapt_dt           = .false.                        ! adapt time step
   penalize           = .false.                        ! penalize land regions
   vert_diffuse       = .true.                         ! include vertical diffusion
   tke_closure        = .true.                         ! use TKE closure to determine eddy viscosity and eddy diffusion
 
+  ! No horizontal diffusion
+  Laplace_sclr       = 0
+  Laplace_divu       = 0
+  Laplace_rotu       = 0
+
   tol = 5d-3
-  
+
   ! Depth and layer parameters
   sigma_z            = .true.                         ! use sigma-z Schepetkin/CROCO type vertical coordinates (pure sigma grid if false)
   coords             = "croco"                        ! grid type for pure sigma grid ("croco" or "uniform")
@@ -69,20 +74,24 @@ program tke1d
   end if
 
   ! Characteristic scales
-  wave_speed         = sqrt (grav_accel*abs(max_depth))  ! inertia-gravity wave speed 
+  wave_speed         = sqrt (grav_accel*abs(max_depth))  ! inertia-gravity wave speed
+  drho               = ref_density * N_0**2 * abs(max_depth)/grav_accel ! density difference over the depth
 
   ! Dimensional scaling
   Udim               = 0.35_8                             ! velocity scale
-  Ldim               = radius                             ! length scale 
+  Ldim               = radius                             ! length scale
   Tdim               = Ldim/Udim                          ! time scale
   Hdim               = abs (max_depth)                    ! vertical length scale
-  
+
   !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
   ! Initialize functions
   call assign_functions
 
   ! Initialize variables
   call initialize (run_id)
+
+  ! Single columns: time_step applies vertical diffusion only
+  dt_step => no_dynamics
 
   ! Save initial conditions
   call print_test_case_parameters
@@ -94,12 +103,16 @@ program tke1d
   open (unit=12, file=trim (run_id)//'_log', action='WRITE', form='FORMATTED', position='APPEND')
   total_cpu_time = 0.0_8
   do while (time < time_end)
-     istep = istep + 1
-     call vertical_diffusion
-     min_mass = cpt_min_mass ()
-   
-     call print_log
+     call start_timing
+     call time_step
+     call stop_timing
 
+     call print_log
   end do
+
+  if (rank == 0) then
+     close (12)
+     write (6,'(A,ES11.4)') 'Total cpu time = ', total_cpu_time
+  end if
   call finalize
 end program tke1d

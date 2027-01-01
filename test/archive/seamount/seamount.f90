@@ -11,18 +11,18 @@ program Seamount
   use time_integr_mod
   use test_case_mod
   use utils_mod
-  
+
   implicit none
 
   ! Initialize mpi, shared variables and domains
-  call init_arch_mod 
+  call init_arch_mod
   call init_comm_mpi_mod
 
 !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
   ! Standard parameters
   radius_earth   = 6371.229                * KM
   omega_earth    = 7.29211d-5              * RAD/SECOND
-  grav_accel     = 9.80616                 * METRE/SECOND**2 ! gravitational acceleration 
+  grav_accel     = 9.80616                 * METRE/SECOND**2 ! gravitational acceleration
   p_top          = 0.0_8                   * hPa             ! pressure at free surface
   ref_density    = 1000                    * KG/METRE**3     ! reference density at depth (seawater)
 
@@ -35,7 +35,7 @@ program Seamount
   min_depth      =   -50 * METRE                             ! minimum allowed depth (must be negative)
   max_depth      = -5000 * METRE                             ! total depth
   tau_0          =     0 * NEWTON/METRE**2                   ! maximum wind stress
-  
+
   ! Seamount
   lat_c          = 43.29 * DEG                               ! latitude of seamount
   !lat_c          = 90d0 * DEG
@@ -43,7 +43,7 @@ program Seamount
   h0             =  4500 * METRE                             ! height of seamount
   width          =    40 * KM                                ! radius of seamount
   delta          =   500 * METRE                             ! vertical decay of density
-  
+
   ! Numerical method parameters
   mode_split         = .true.                                ! split barotropic mode if true
   penalize           = .false.                               ! no penalization
@@ -54,19 +54,19 @@ program Seamount
 
   Laplace_sclr = 1
   Laplace_divu = 1
-  Laplace_rotu = 1                             
+  Laplace_rotu = 1
   visc               = 50d0 * METRE**2/SECOND                ! viscosity
-  
+
   theta1             = 0.8d0
   theta2             = 0.8d0
 
   vert_diffuse       = .false.                               ! no vertical diffusion
 
   ! Characteristic scales
-  wave_speed     = sqrt (grav_accel*abs(max_depth))          ! inertia-gravity wave speed 
+  wave_speed     = sqrt (grav_accel*abs(max_depth))          ! inertia-gravity wave speed
   f0             = 2d0*omega*sin(lat_c)                      ! representative Coriolis parameter
   beta           = 2d0*omega*cos(lat_c) / radius             ! beta parameter at 30 degrees latitude
-  Rd             = wave_speed / f0                           ! barotropic Rossby radius of deformation                   
+  Rd             = wave_speed / f0                           ! barotropic Rossby radius of deformation
   Ro             = 0d0                                       ! Rossby number
 
   ! Bottom friction
@@ -74,22 +74,22 @@ program Seamount
 
   ! Dimensional scaling
   Udim           = 1d0                                       ! velocity scale (arbitrary)
-  Ldim           = width                                     ! length scale 
+  Ldim           = width                                     ! length scale
   Tdim           = Ldim/Udim                                 ! time scale
   Hdim           = abs (max_depth)                           ! vertical length scale
   !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
 
   ! Read test case parameters
   call read_test_case_parameters
-  
+
   ! Initialize functions
   call assign_functions
-  
+
+  ! Constant viscosity, whatever the time step
+  split_step_case => set_viscosity
+
   ! Initialize variables
   call initialize (run_id)
-
-    ! Initialize diagnostic variables
-  call init_diagnostics
 
   ! Save initial conditions
   call print_test_case_parameters
