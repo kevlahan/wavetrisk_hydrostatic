@@ -64,9 +64,10 @@ module ops_mod
   ! Exner at the nodes of the scalar restriction (restrict_bernoulli_exner) and the velocity trend at the parent edges whose child
   ! half-edges are kept (restrict_velocity_trend). flux_restriction_mod (build_rskip) marks, once per trend evaluation, the coarse
   ! nodes whose results are all overwritten or unread, and these kernels skip them while rskip_on is set:
-  !   RSKIP_STEP1 step1 itype 0: the three owned edges are R_F edges, the node is a scalar-restriction node, and no coarse
-  !               velocity trend (du_trend) within one node reads its qe. Only the vorticity is computed there: the rot
-  !               Laplacian chain reads it and exchanges its results between Domains
+  !   RSKIP_STEP1 step1 itype 0 and 9: the three owned edges are R_F edges, the node is a scalar-restriction node, and no coarse
+  !               velocity trend (du_trend) within one node reads its qe. Only the vorticity is computed there: with
+  !               itype 9 (split-step diffusion) the rot Laplacian chain reads it; with itype 0 only post_step1 does, at
+  !               the triangles of a pentagon (the chain has its own, from itype 8)
   !   RSKIP_FLUX  step1 itype 1 and 5 (fluxes of the Laplacian pre-pass): the three owned edges are R_F edges
   !   RSKIP_GRAD  du_physics, du_trend: the three owned edges are restricted parent edges of the velocity trend
   ! KEPT EDGES. Nothing reads the velocity trend, or its Runge-Kutta update, at an edge of mask < ADJZONE (the inverse wavelet
@@ -95,7 +96,7 @@ contains
     ! which reads the values comput sets). A patch with no computed node or edge is skipped unless it lies on a Domain
     ! boundary (whose rows step1 computes beyond the patch).
     !
-    ! TRIANGLES SHARED BY TWO NODES (itype 0). comput needs the potential vorticity of four triangles: LORT and UPLT of its
+    ! TRIANGLES SHARED BY TWO NODES (itype 0 and 9). comput needs the potential vorticity of four triangles: LORT and UPLT of its
     ! node, LORT of the node W and UPLT of the node S. In a patch W and S are computed before the node itself (rows from
     ! south to north, each from west to east), with the same terms in the same order, so their values are kept in pv_patch
     ! and used again, and their vorticity is not written a second time. Only for two nodes of the patch itself, and only
@@ -486,7 +487,7 @@ contains
          pv_LORT   = (dom%coriolis%elts(TRIAG*id +LORT+1) + circ_LORT  ) / pv_mass(1)
          pv_UPLT   = (dom%coriolis%elts(TRIAG*id +UPLT+1) + circ_UPLT  ) / pv_mass(2)
 
-         vort(TRIAG*id +LORT+1) = circ_LORT   / dom%triarea%elts(TRIAG*id +LORT+1) ! for rotu velocity diffusion
+         vort(TRIAG*id +LORT+1) = circ_LORT   / dom%triarea%elts(TRIAG*id +LORT+1) ! read at a pentagon only (post_step1)
          vort(TRIAG*id +UPLT+1) = circ_UPLT   / dom%triarea%elts(TRIAG*id +UPLT+1)
 
          ! The triangles LORT of node W and UPLT of node S: taken from that node if it is in this patch and was computed

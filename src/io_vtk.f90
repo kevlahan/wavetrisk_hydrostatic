@@ -284,8 +284,8 @@ contains
 
 
   logical function penal_varies ()
-    ! True if the penalization mask of some layer differs from that of layer 1 at some node (drake's topography is
-    ! penalized layer by layer); it is then written per layer, otherwise once
+    ! True if the penalization mask of some layer differs from that of layer 1 at some node (drake's mask is the same
+    ! in every layer, a test case may set another); it is then written per layer, otherwise once
     implicit none
 
     integer :: d, k, n, ndiff

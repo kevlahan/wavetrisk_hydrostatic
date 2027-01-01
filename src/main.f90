@@ -89,6 +89,7 @@ module main_mod
 
   integer, dimension(:), allocatable :: n_active_edges, n_active_nodes, node_level_start, edge_level_start
   real(dp)                           :: dt_new, initial_total_mass, time_mult
+  logical                            :: mass_reference_set = .false. ! initial_total_mass is set
   real(dp)                           :: dt_loc, min_mass_loc
   integer                            :: dt_kind                  ! dt_rule: 0 "edge", 1 "gershgorin", 2 "baroclinic"
 
@@ -423,7 +424,8 @@ contains
        call initialize_dt_viscosity
        call initialize_thresholds
 
-       if (log_total_mass) call cal_total_mass (.true.)
+       ! Reference of the mass log: set once in a run, so that the log also shows a change of mass in a save or a regrid
+       if (log_total_mass .and. .not. mass_reference_set) call cal_total_mass (.true.)
 
        ! The checkpoint holds the exact step counter (load_adapt_mpi read it). Recomputed from time it is off by up to a
        ! few hundred ticks once itime passes 2^53 (a double's mantissa): later steps' time then moves by an ulp, and a
@@ -861,7 +863,10 @@ contains
           total_mass = total_mass + integrate_tri (rho_dz_i, k)
        end select
     end do
-    if (initialize_total_mass) initial_total_mass = total_mass
+    if (initialize_total_mass) then
+       initial_total_mass = total_mass
+       mass_reference_set = .true.
+    end if
 
     mass_error =  (total_mass - initial_total_mass) / initial_total_mass
 

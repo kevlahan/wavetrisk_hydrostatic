@@ -4,7 +4,7 @@ module checkpoint_mod
 
   use iso_c_binding, only: c_char, c_f_pointer, c_int, c_loc, c_null_char
   use mpi_f08
-  use iso_fortran_env, only: int8, int64
+  use iso_fortran_env, only: error_unit, int8, int64
 
   use kind_mod,   only : dp
   use shared_mod, only : ROOT_LEVEL
@@ -14,7 +14,7 @@ module checkpoint_mod
      min_level, max_level, NORTHWEST, POLE, SOUTHEAST, n_glo_domain, run_id, scalars, threshold, time, vert_diffuse, &
      zmin, zmax, zlevels, NONE, z_null
   
-  use arch_mod,         only : barrier, comm, glo_id, n_process, owner, rank, cp_load, cp_nbytes
+  use arch_mod,         only : abort_run, barrier, comm, glo_id, n_process, owner, rank, cp_load, cp_nbytes
   use comm_mod,         only : domain_load
   use comm_mpi_mod,     only : Halo_Rows, update_bdry
   use domain_mod,       only : Domain, Float_Field, get_offs_Domain, grid, idx, is_penta, sol, tke, wav_coeff, wav_tke
@@ -74,7 +74,8 @@ module checkpoint_mod
 
   ! The regrid (main.f90, regrid): dump_adapt_mpi (in_memory) keeps the rank's payload, every rank's payload displacement
   ! and the Domain owners at the dump; load_adapt_mpi then takes each of its Domains' records from the owner at the dump
-  ! by MPI_Alltoallv (load_from_memory), not from a file. Nothing is written, compressed or exported
+  ! by MPI_Alltoallv (load_from_memory), not from a shared file. No checkpoint is written, compressed or exported (only a
+  ! task-local scratch file holds the test case's data)
   logical                     :: mem_regrid = .false.
   integer(int8),  allocatable :: mem_payload(:)
   integer(int64), allocatable :: mem_disp(:)
@@ -207,8 +208,7 @@ contains
 
     ! Room for every patch's data (with a root below MIN_LEVEL, the MIN_LEVEL patches twice: values and wavelets) and 64 KiB more
     ! per Domain, a bound that is rarely exceeded: no reallocation. Pages not written are not touched
-    patch_bytes = 8_int64 * PATCH_SIZE**2 * (sum (MULT(1:N_VARIABLE)) * (zmax-zmin+1) + merge (zlevels, 0, vert_diffuse)) &
-         + 4_int64 * N_CHDRN
+    patch_bytes = patch_record_bytes (CP_VERSION)
     room = 1048576_int64
     do d = 1, size(grid)
        room = room + 65536_int64 + grid(d)%patch%length * patch_bytes
@@ -261,7 +261,7 @@ contains
          comm, ierr)
 
     if (ierr /= MPI_SUCCESS) then
-       error stop "dump_adapt_mpi: MPI_Exscan failed"
+       call stop_all ("dump_adapt_mpi: MPI_Exscan failed")
     end if
 
     ! MPI_Exscan receive value is undefined on rank zero.
@@ -292,7 +292,7 @@ contains
          0, comm, ierr)
 
     if (ierr /= MPI_SUCCESS) then
-       error stop "dump_adapt_mpi: cp_load broadcast failed"
+       call stop_all ("dump_adapt_mpi: cp_load broadcast failed")
     end if
 
     call MPI_Bcast( &
@@ -300,7 +300,7 @@ contains
          0, comm, ierr)
 
     if (ierr /= MPI_SUCCESS) then
-       error stop "dump_adapt_mpi: cp_offset broadcast failed"
+       call stop_all ("dump_adapt_mpi: cp_offset broadcast failed")
     end if
 
     call MPI_Bcast( &
@@ -308,13 +308,13 @@ contains
          0, comm, ierr)
 
     if (ierr /= MPI_SUCCESS) then
-       error stop "dump_adapt_mpi: cp_nbytes broadcast failed"
+       call stop_all ("dump_adapt_mpi: cp_nbytes broadcast failed")
     end if
 
 
     ! Payloads over 2 GiB per rank are not supported, as before
     if (rank_bytes > int(huge(0),int64)) then
-       error stop "dump_adapt_mpi: rank checkpoint buffer too large"
+       call stop_all ("dump_adapt_mpi: rank checkpoint buffer too large")
     end if
 
 
@@ -323,7 +323,7 @@ contains
           if (allocated(mem_disp)) deallocate(mem_disp)
           allocate(mem_disp(0:n_process-1))
           call MPI_Allgather(rank_disp, 1, MPI_INTEGER8, mem_disp, 1, MPI_INTEGER8, comm, ierr)
-          if (ierr /= MPI_SUCCESS) error stop "dump_adapt_mpi: rank_disp allgather failed"
+          if (ierr /= MPI_SUCCESS) call stop_all ("dump_adapt_mpi: rank_disp allgather failed")
           mem_owner = owner
           if (allocated(mem_payload)) deallocate(mem_payload)
           call move_alloc(payload, mem_payload)
@@ -436,7 +436,7 @@ contains
          0, comm, ierr)
 
     if (ierr /= MPI_SUCCESS) then
-       error stop "build_checkpoint_directory: MPI_Gather failed"
+       call stop_all ("build_checkpoint_directory: MPI_Gather failed")
     end if
 
 
@@ -461,7 +461,7 @@ contains
                " domains, received ", &
                n_tot
 
-          error stop
+          call stop_all ("build_checkpoint_directory: invalid checkpoint directory")
        end if
 
        allocate(gid_glo(n_tot))
@@ -493,8 +493,7 @@ contains
          0, comm, ierr)
 
     if (ierr /= MPI_SUCCESS) then
-       error stop &
-            "build_checkpoint_directory: gid MPI_Gatherv failed"
+       call stop_all ("build_checkpoint_directory: gid MPI_Gatherv failed")
     end if
 
 
@@ -508,8 +507,7 @@ contains
          0, comm, ierr)
 
     if (ierr /= MPI_SUCCESS) then
-       error stop &
-            "build_checkpoint_directory: load MPI_Gatherv failed"
+       call stop_all ("build_checkpoint_directory: load MPI_Gatherv failed")
     end if
 
 
@@ -523,8 +521,7 @@ contains
          0, comm, ierr)
 
     if (ierr /= MPI_SUCCESS) then
-       error stop &
-            "build_checkpoint_directory: offset MPI_Gatherv failed"
+       call stop_all ("build_checkpoint_directory: offset MPI_Gatherv failed")
     end if
 
 
@@ -538,8 +535,7 @@ contains
          0, comm, ierr)
 
     if (ierr /= MPI_SUCCESS) then
-       error stop &
-            "build_checkpoint_directory: length MPI_Gatherv failed"
+       call stop_all ("build_checkpoint_directory: length MPI_Gatherv failed")
     end if
 
 
@@ -562,7 +558,7 @@ contains
              write(*,'(A,I0)') &
                   "build_checkpoint_directory: invalid gid ", gid
 
-             error stop
+             call stop_all ("build_checkpoint_directory: invalid checkpoint directory")
 
           end if
 
@@ -572,7 +568,7 @@ contains
              write(*,'(A,I0)') &
                   "build_checkpoint_directory: duplicate gid ", gid
 
-             error stop
+             call stop_all ("build_checkpoint_directory: invalid checkpoint directory")
 
           end if
 
@@ -583,7 +579,7 @@ contains
                   "build_checkpoint_directory: domain ", gid, &
                   " has invalid byte count ", len_recv(i)
 
-             error stop
+             call stop_all ("build_checkpoint_directory: invalid checkpoint directory")
 
           end if
 
@@ -598,8 +594,7 @@ contains
 
 
        if (.not. all(seen)) then
-          error stop &
-               "build_checkpoint_directory: one or more domains missing"
+          call stop_all ("build_checkpoint_directory: one or more domains missing")
        end if
 
        deallocate(seen)
@@ -640,8 +635,8 @@ contains
     if (rank == 0) then
        template = filename//'.XXXXXX'//c_null_char
        fd = mkstemp(template)
-       if (fd < 0) error stop 'cannot create checkpoint staging file'
-       if (c_close(fd) /= 0) error stop 'cannot close checkpoint staging file'
+       if (fd < 0) call stop_all ('cannot create checkpoint staging file')
+       if (c_close(fd) /= 0) call stop_all ('cannot close checkpoint staging file')
     end if
     call MPI_Bcast(template,len(template),MPI_CHARACTER,0,comm)
     path = template(:len(template)-1)
@@ -672,8 +667,8 @@ contains
     launch = 0
     rc     = 0
     call execute_command_line('zstd -q '//command,cmdstat=launch,exitstat=rc)
-    if (launch /= 0) error stop 'cannot start zstd'
-    if (rc /= 0) error stop 'checkpoint zstd operation failed'
+    if (launch /= 0) call stop_all ('cannot start zstd')
+    if (rc /= 0) call stop_all ('checkpoint zstd operation failed')
   end subroutine run_zstd
 
 
@@ -702,18 +697,23 @@ contains
     allocate(scratch(chunk))
     ! One filesystem client owns every write, including shared partial NFS pages.
     if (rank == 0) then
-       open(newunit=unit,file=stage,status='old',access='stream',form='unformatted',action='write')
-       write(unit) CP_MAGIC, CP_VERSION, int(N_GLO_DOMAIN,int64), cp_load, cp_offset, cp_nbytes
-       write(unit) buf
+       open(newunit=unit,file=stage,status='old',access='stream',form='unformatted',action='write',iostat=rc)
+       call check_write(rc)
+       write(unit,iostat=rc) CP_MAGIC, CP_VERSION, int(N_GLO_DOMAIN,int64), cp_load, cp_offset, cp_nbytes
+       call check_write(rc)
+       write(unit,iostat=rc) buf
+       call check_write(rc)
        do r=1,n_process-1
           call MPI_Recv(bytes,1,MPI_INTEGER8,r,0,comm,status)
           do pos=1,bytes,chunk
              n=int(min(int(chunk,int64),bytes-pos+1))
              call MPI_Recv(scratch,n,MPI_BYTE,r,0,comm,status)
-             write(unit) scratch(:n)
+             write(unit,iostat=rc) scratch(:n)
+             call check_write(rc)
           end do
        end do
-       close(unit)
+       close(unit,iostat=rc) ! the last buffered bytes are written here
+       call check_write(rc)
        ! -T4: zstd's output does not depend on its thread count (checked for v1.5.5 on bb and v1.5.7: same archive bytes
        ! for -T0, -T1, -T4 and the default), so threads only shorten the time all other ranks wait here
        call run_zstd('-1 -T4 -o '//shell_path(stage//'.zst')//' -- '//shell_path(stage))
@@ -728,7 +728,8 @@ contains
     end if
 
     call MPI_Barrier(comm)
-    open(newunit=unit,file=stage,status='old',access='stream',form='unformatted',action='read')
+    open(newunit=unit,file=stage,status='old',access='stream',form='unformatted',action='read',iostat=rc)
+    if (rc /= 0) call stop_all('cannot read back the checkpoint: '//stage)
     valid=.true.
     if (rank == 0) then
        inquire(unit=unit,size=bytes)
@@ -752,14 +753,20 @@ contains
           call delete_file(stage)
        end if
        call MPI_Barrier(comm)
-       error stop 'checkpoint archive failed byte verification before publication'
+       call stop_all ('checkpoint archive failed byte verification before publication')
     end if
     if (rank==0) then
        call rename(stage//'.zst',filename//'.zst',rc)
-       if (rc/=0) error stop 'cannot publish verified checkpoint'
+       if (rc/=0) call stop_all ('cannot publish verified checkpoint')
        if (.not. keep_stage) call delete_file(stage)
     end if
     call MPI_Barrier(comm)
+  contains
+    subroutine check_write(status)
+      integer, intent(in) :: status
+
+      if (status /= 0) call stop_all('cannot write the checkpoint (disk full or over quota?): '//stage)
+    end subroutine check_write
   end subroutine publish_checkpoint
 
 
@@ -825,7 +832,7 @@ contains
             error_string(1:error_len)
        write(*,'(A,I0,A,A,A)') &
             'rank ', rank, ': filename = "', trim(filename), '"'
-       error stop "read_checkpoint_directory: MPI_File_open failed"
+       call stop_all ("read_checkpoint_directory: MPI_File_open failed")
     end if
 
 
@@ -855,21 +862,21 @@ contains
             status, ierr)
 
        if (ierr /= MPI_SUCCESS) then
-          error stop "read_checkpoint_directory: header read failed"
+          call stop_all ("read_checkpoint_directory: header read failed")
        end if
 
        if (header(1) /= CP_MAGIC) then
-          error stop "read_checkpoint_directory: bad checkpoint magic"
+          call stop_all ("read_checkpoint_directory: bad checkpoint magic")
        end if
 
        if (all (header(2) /= [1_int64, CP_PHASE, CP_VERSION])) then
           write (0,'(a,i0,a)') 'read_checkpoint_directory: checkpoint version ', header(2), &
                ' is not supported: this build reads checkpoints (versions 7 and 6) and legacy checkpoints (version 1)'
-          error stop "read_checkpoint_directory: unsupported version"
+          call stop_all ("read_checkpoint_directory: unsupported version")
        end if
 
        if (header(3) /= int(N_GLO_DOMAIN, int64)) then
-          error stop "read_checkpoint_directory: wrong domain count"
+          call stop_all ("read_checkpoint_directory: wrong domain count")
        end if
 
        call MPI_File_read_at( &
@@ -879,7 +886,7 @@ contains
             status, ierr)
 
        if (ierr /= MPI_SUCCESS) then
-          error stop "read_checkpoint_directory: load read failed"
+          call stop_all ("read_checkpoint_directory: load read failed")
        end if
 
        call MPI_File_read_at( &
@@ -889,7 +896,7 @@ contains
             status, ierr)
 
        if (ierr /= MPI_SUCCESS) then
-          error stop "read_checkpoint_directory: offset read failed"
+          call stop_all ("read_checkpoint_directory: offset read failed")
        end if
 
        call MPI_File_read_at( &
@@ -899,7 +906,7 @@ contains
             status, ierr)
 
        if (ierr /= MPI_SUCCESS) then
-          error stop "read_checkpoint_directory: nbytes read failed"
+          call stop_all ("read_checkpoint_directory: nbytes read failed")
        end if
 
     end if
@@ -912,7 +919,7 @@ contains
     call MPI_File_close(fh, ierr)
 
     if (ierr /= MPI_SUCCESS) then
-       error stop "read_checkpoint_directory: MPI_File_close failed"
+       call stop_all ("read_checkpoint_directory: MPI_File_close failed")
     end if
 
 
@@ -930,7 +937,7 @@ contains
          0, comm, ierr)
 
     if (ierr /= MPI_SUCCESS) then
-       error stop "read_checkpoint_directory: cp_load broadcast failed"
+       call stop_all ("read_checkpoint_directory: cp_load broadcast failed")
     end if
 
     call MPI_Bcast( &
@@ -938,7 +945,7 @@ contains
          0, comm, ierr)
 
     if (ierr /= MPI_SUCCESS) then
-       error stop "read_checkpoint_directory: cp_offset broadcast failed"
+       call stop_all ("read_checkpoint_directory: cp_offset broadcast failed")
     end if
 
     call MPI_Bcast( &
@@ -946,10 +953,32 @@ contains
          0, comm, ierr)
 
     if (ierr /= MPI_SUCCESS) then
-       error stop "read_checkpoint_directory: cp_nbytes broadcast failed"
+       call stop_all ("read_checkpoint_directory: cp_nbytes broadcast failed")
     end if
 
   end subroutine read_checkpoint_directory
+
+
+  pure integer(int64) function patch_record_bytes (version)
+    ! Bytes of one patch in a Domain's record, in layout version: its wavelets, its masks (layout 7) and which children it has
+    integer(int64), intent(in) :: version
+
+    patch_record_bytes = &
+         8_int64 * PATCH_SIZE**2 * (sum (MULT(1:N_VARIABLE)) * (zmax-zmin+1) + merge (zlevels, 0, vert_diffuse)) + 4_int64 * N_CHDRN
+    if (version >= CP_KEPT) patch_record_bytes = patch_record_bytes + 4_int64 * ((1 + EDGE) * PATCH_SIZE**2 + 2)
+  end function patch_record_bytes
+
+
+  subroutine stop_all (message)
+    ! Ends the run on every rank. An error met by one rank alone must not leave the others waiting in MPI: a plain error stop
+    ! ends only its own process, and the launcher need not end the rest. MPI_Abort may return: this rank stops in any case
+    character(*), intent(in) :: message
+
+    write (error_unit,'(a,i0,2a)') 'rank ', rank, ': ', message
+    flush (error_unit)
+    call abort_run
+    error stop
+  end subroutine stop_all
 
 
   subroutine dump_domain (fid, d)
@@ -1134,7 +1163,7 @@ contains
                 do cp = SOUTHEAST, NORTHWEST, 2
                    if (c /= cp-4 .or. grid(d)%neigh(cp) /= POLE .or. l >= max_level) cycle
                    if (is_penta (grid(d), p_par, cp-1) .and. pole_keep(cp/2-2,l+1)) &
-                        error stop "dump_domain: a corner patch at a pole is kept by another Domain but does not exist here"
+                        call stop_all ("dump_domain: a corner patch at a pole is kept by another Domain but does not exist here")
                 end do
 
              end if
@@ -1274,17 +1303,17 @@ contains
     ! ---------------------------------------------------------------
 
     if (.not. allocated(cp_offset)) then
-       error stop "load_adapt_mpi: cp_offset is not allocated"
+       call stop_all ("load_adapt_mpi: cp_offset is not allocated")
     end if
 
     if (.not. allocated(cp_nbytes)) then
-       error stop "load_adapt_mpi: cp_nbytes is not allocated"
+       call stop_all ("load_adapt_mpi: cp_nbytes is not allocated")
     end if
 
     if (size(cp_offset) /= N_GLO_DOMAIN .or. &
          size(cp_nbytes) /= N_GLO_DOMAIN) then
 
-       error stop "load_adapt_mpi: invalid checkpoint directory"
+       call stop_all ("load_adapt_mpi: invalid checkpoint directory")
 
     end if
 
@@ -1304,7 +1333,7 @@ contains
     ! before load_adapt_mpi may be called.
 
     if (allocated(prepared_file)) then
-       if (prepared_id /= id) error stop 'checkpoint directory belongs to a different checkpoint'
+       if (prepared_id /= id) call stop_all ('checkpoint directory belongs to a different checkpoint')
        call move_alloc(prepared_file, filename)
     else
        call prepare_checkpoint_file(id, filename)
@@ -1330,15 +1359,15 @@ contains
             'rank ', rank, ': load_adapt_mpi open: ', trim(msg)
        write(*,'(A,I0,A,A,A)') &
             'rank ', rank, ': filename = "', trim(filename), '"'
-       error stop "load_adapt_mpi: cannot open checkpoint file"
+       call stop_all ("load_adapt_mpi: cannot open checkpoint file")
     end if
 
 
     inquire(unit=fid, size=file_size)
-    if (file_size < 0_int64) error stop 'cannot determine checkpoint file size'
+    if (file_size < 0_int64) call stop_all ('cannot determine checkpoint file size')
     if (file_size < CP_DATA_POS .or. any(cp_nbytes < 24) .or. any(cp_offset < CP_DATA_POS)) &
-         error stop 'invalid checkpoint domain directory'
-    if (any(cp_offset > file_size - cp_nbytes)) error stop 'checkpoint domain extends beyond end of file'
+         call stop_all ('invalid checkpoint domain directory')
+    if (any(cp_offset > file_size - cp_nbytes)) call stop_all ('checkpoint domain extends beyond end of file')
 
     allocate(domain_pos(size(grid)))
 
@@ -1353,7 +1382,7 @@ contains
 
 
        if (gid < 0 .or. gid >= N_GLO_DOMAIN) then
-          error stop "load_adapt_mpi: invalid global domain ID"
+          call stop_all ("load_adapt_mpi: invalid global domain ID")
        end if
 
 
@@ -1385,7 +1414,7 @@ contains
     call MPI_Barrier(comm, ierr)
 
     if (ierr /= MPI_SUCCESS) then
-       error stop "load_adapt_mpi: pre-delete barrier failed"
+       call stop_all ("load_adapt_mpi: pre-delete barrier failed")
     end if
 
 
@@ -1396,7 +1425,7 @@ contains
     call MPI_Barrier(comm, ierr)
 
     if (ierr /= MPI_SUCCESS) then
-       error stop "load_adapt_mpi: post-delete barrier failed"
+       call stop_all ("load_adapt_mpi: post-delete barrier failed")
     end if
 
     ! Keep the module state consistent on all ranks.
@@ -1424,7 +1453,7 @@ contains
        if (mem_owner(gid+1) == rank) n   = n   + cp_nbytes(gid+1)
        if (owner(gid+1)     == rank) off = off + cp_nbytes(gid+1)
     end do
-    if (max (n, off) > int (huge (scount), int64)) error stop "load_from_memory: a rank's records exceed 2 GiB"
+    if (max (n, off) > int (huge (scount), int64)) call stop_all ("load_from_memory: a rank's records exceed 2 GiB")
     scount = 0; rcount = 0
     do gid = 0, N_GLO_DOMAIN-1
        q = mem_owner(gid+1); r = owner(gid+1)
@@ -1452,7 +1481,7 @@ contains
        end if
     end do
     call MPI_Alltoallv (sendbuf, scount, sdispl, MPI_BYTE, recvbuf, rcount, rdispl, MPI_BYTE, comm, ierr)
-    if (ierr /= MPI_SUCCESS) error stop "load_from_memory: MPI_Alltoallv failed"
+    if (ierr /= MPI_SUCCESS) call stop_all ("load_from_memory: MPI_Alltoallv failed")
     deallocate (sendbuf, mem_payload, mem_disp, mem_owner)
 
     open (newunit=fid, status='scratch', form='unformatted', access='stream', action='readwrite')
@@ -1486,7 +1515,7 @@ contains
        read(unit,pos=positions(d)) step,seconds,ticks,output
        if (loaded_version >= CP_PHASE) then
           read(unit) phase
-          if (phase < 1) error stop 'invalid saved remap phase'
+          if (phase < 1) call stop_all ('invalid saved remap phase')
        end if
        state=[int(step,int64),transfer(seconds,0_int64),ticks,int(output,int64),int(phase,int64)]
        lo=min(lo,state)
@@ -1494,7 +1523,7 @@ contains
     end do
     call MPI_Allreduce(lo,global_lo,5,MPI_INTEGER8,MPI_MIN,comm)
     call MPI_Allreduce(hi,global_hi,5,MPI_INTEGER8,MPI_MAX,comm)
-    if (any(global_lo/=global_hi)) error stop 'checkpoint domain clocks or remap phases disagree'
+    if (any(global_lo/=global_hi)) call stop_all ('checkpoint domain clocks or remap phases disagree')
     if (loaded_version >= CP_PHASE) then
        iremap=int(global_lo(5))
     else
@@ -1502,10 +1531,10 @@ contains
           call get_environment_variable('WAVETRISK_LEGACY_IREMAP',setting,status=rc)
           if (rc==0) then
              read(setting,*,iostat=rc) iremap
-             if (rc/=0) error stop 'invalid WAVETRISK_LEGACY_IREMAP'
-             if (iremap<1) error stop 'invalid WAVETRISK_LEGACY_IREMAP'
+             if (rc/=0) call stop_all ('invalid WAVETRISK_LEGACY_IREMAP')
+             if (iremap<1) call stop_all ('invalid WAVETRISK_LEGACY_IREMAP')
           else if (rc/=1) then
-             error stop 'cannot read WAVETRISK_LEGACY_IREMAP'
+             call stop_all ('cannot read WAVETRISK_LEGACY_IREMAP')
           else
              write(*,'(a,i0)') 'Legacy checkpoint omits vertical remap phase; using ',iremap
           end if
@@ -1538,10 +1567,14 @@ contains
 
     logical, dimension(N_CHDRN) :: required
     integer                     :: pole_n(2,min_level-1:max_level)
+    integer(int64)              :: record_end(size(grid)) ! stream position after each Domain's record
 
     if (size(domain_pos) /= size(grid)) then
-       error stop "load_domains_stream: domain_pos has wrong size"
+       call stop_all ("load_domains_stream: domain_pos has wrong size")
     end if
+    do d = 1, size(grid)
+       record_end(d) = domain_pos(d) + cp_nbytes(glo_id(rank+1,d)+1)
+    end do
 
     !
     ! ------------------------------------------------------------
@@ -1644,6 +1677,11 @@ contains
        ! wavelet record.
        !
        inquire(unit=fid, pos=domain_pos(d))
+
+       ! What is left of the record must be whole patches. It is not if the run that saved it had other settings: nothing is
+       ! read from such a record, whose numbers would all be taken for others
+       if (domain_pos(d) > record_end(d) .or. &
+            modulo (record_end(d) - domain_pos(d), patch_record_bytes (loaded_version)) /= 0_int64) call wrong_record (d)
 
     end do
 
@@ -1789,6 +1827,7 @@ contains
           !
           if (.not. first_read) then
              inquire(unit=fid, pos=domain_pos(d))
+             if (domain_pos(d) > record_end(d)) call wrong_record (d)
           end if
 
           !
@@ -1824,6 +1863,13 @@ contains
 
     end do
 
+    ! Every record is read to its end, except the levels above a max_level lower than that of the run that saved it
+    if (level_end < max_level) then
+       do d = 1, size(grid)
+          if (domain_pos(d) /= record_end(d)) call wrong_record (d)
+       end do
+    end if
+
     ! The pole rule (HALO RULES, rule 7). A checkpoint written with the rule has complete rings and nothing is added.
     ! One written before it may not: the missing corner patches are added here, empty (zero wavelets).
     pole_rings_on = .true.
@@ -1849,6 +1895,18 @@ contains
     end if
 
   end subroutine load_domains_stream
+
+
+  subroutine wrong_record (d)
+    ! Domain d's record does not have the length that this run's settings give
+    integer, intent(in) :: d
+
+    character(8) :: gid
+
+    write (gid,'(i0)') glo_id(rank+1,d)
+    call stop_all ("the checkpoint does not fit this run (record of Domain "//trim (gid)//"): it was saved with another number"// &
+         " of layers (zlevels, soil levels), another vert_diffuse, or another coarse grid (PARAM), or it is damaged")
+  end subroutine wrong_record
 
 
   subroutine put_masks (dom, p)

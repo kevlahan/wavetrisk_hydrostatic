@@ -8,7 +8,7 @@ module multi_level_mod
        UP, z_null, S_MASS, S_TEMP, S_VELO, diffusion_scheme, Laplace_rotu, Laplace_sclr, AT_NODE, scalars
 
   use comm_mpi_mod,         only : ALL_ROWS, Halo_Rows, TREND_ROWS, update_bdry, update_bdry__start, update_bdry__finish
-  use computed_runs_mod,    only : zero_unfed_halo
+  use computed_runs_mod,    only : computed_runs, set_computed_runs, zero_unfed_halo
   use diagnostics_mod,      only : cal_surf_press, integrate_pressure_up
   use domain_ops_mod,       only : apply_interscale_to_patch3, apply_to_penta_d, apply_interscale_d, &
        compute_onescale_to_patch, compute_owned_onescale_to_patch, kept_owner, compute_patch_and_pole
@@ -118,7 +118,7 @@ contains
     ! every node of a layer, so it multiplies the trend at the end
     type(Float_Field), target, intent(in)    :: s(scalars(1):,1:)
     type(Float_Field), target, intent(inout) :: dq(1:N_VARIABLE,1:zlevels)
-    integer  :: d, k, l, v
+    integer  :: d, k, l, r, v
     real(dp) :: nu
 
     if (Laplace_sclr /= 0) then
@@ -132,12 +132,19 @@ contains
        end do
     end if
 
-    do k = 1, zlevels
-       do v = scalars(1), scalars(2)
-          nu = 0.0_dp; if (Laplace_sclr /= 0) nu = (-1)**Laplace_sclr * nu_trend(v,k)
-          do d = 1, size(grid)
+    ! Only at the computed slots, the ones the update reads (computed_runs_mod). The others are not set anew at every step:
+    ! multiplied too, an old value there would grow by the factor nu each step, without limit
+    do d = 1, size(grid)
+       if (Laplace_sclr /= 0) call set_computed_runs (d, dq(S_VELO,1)%data(d)%length, dq(S_MASS,1)%data(d)%length)
+       do k = 1, zlevels
+          do v = scalars(1), scalars(2)
              if (Laplace_sclr /= 0) then
-                dq(v,k)%data(d)%elts = nu * dq(v,k)%data(d)%elts
+                nu = (-1)**Laplace_sclr * nu_trend(v,k)
+                associate (runs => computed_runs(AT_NODE), dscl => dq(v,k)%data(d)%elts)
+                  do r = 1, runs%n
+                     dscl(runs%first(r):runs%last(r)) = nu * dscl(runs%first(r):runs%last(r))
+                  end do
+                end associate
              else
                 dq(v,k)%data(d)%elts = 0.0_dp
              end if

@@ -1650,13 +1650,12 @@ contains
 
 
   pure function domain_load (dom) result(load)
-    ! Load of a Domain: its active nodes and edges (mask > ADJZONE). Checkpoints save it, and distribute_grid balances the
-    ! tasks with it (next-fit) at every restart.
+    ! Load of a Domain: its active nodes and edges (mask > ADJZONE). Checkpoints save it and the log reports its balance;
+    ! distribute_grid weighs a Domain by its stored bytes instead.
     ! With a computational root (MIN_LEVEL_PATCH = 1) the root patch is the Domain's MIN_LEVEL: it has no wavelets, so
-    ! its mask never marks it active, and a Domain with nothing above MIN_LEVEL would weigh 0. Next-fit then gives a run
-    ! of such Domains to one task, which carries them all once they refine (17 Dec 2026: 1100 Domains on one task of
-    ! 160, 8 GB, steps 80 times slower). Every interior node and edge of the root patch counts as active, as MIN_LEVEL
-    ! does in the legacy layout, where it carries wavelets against the root below it.
+    ! its mask never marks it active, and a Domain with nothing above MIN_LEVEL would count 0. Every interior node and edge
+    ! of the root patch counts as active, as MIN_LEVEL does in the legacy layout, where it carries wavelets against the root
+    ! below it.
     implicit none
 
     type(Domain), intent(in) :: dom

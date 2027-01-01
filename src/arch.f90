@@ -64,11 +64,10 @@ contains
 
   subroutine distribute_grid (cp_idx)
     ! Uses simple next-fit algorithm to allocate each domain to a processor.
-    ! Attempts to balance the total load using load data stored in the
-    ! checkpoint directory: cp_load (active nodes and edges) for a scaffold
-    ! root; cp_nbytes (stored data) for a computational root, whose domains
-    ! cost about the same whatever their active count when they store the
-    ! same patches.
+    ! Attempts to balance the total load: a domain weighs the bytes of its
+    ! record in the checkpoint directory (cp_nbytes), since its work follows
+    ! the patches it stores. cp_load (active nodes and edges) is stored and
+    ! read too, but does not enter the balance.
     !
     ! For cp_idx < 0, or when balancing is not appropriate, domains are
     ! distributed equally by number.

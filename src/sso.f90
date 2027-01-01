@@ -219,7 +219,7 @@ contains
 
   subroutine cal_sso_param (dom, i, j, zlev, offs, dims)
     ! mu (standard deviation) of Subgrid Scale Orography (SSO) compared to Grid Scale Orography (GSO)
-    ! Use area-weighted integral including approximate overlapping coarse-fine hexagonal cells for levels < max_level-1
+    ! Mean over the nodes of the finest topography level in a disk about the node, each with the same weight
     ! Stops if the disk of a node of the patch itself (not a halo copy) holds no finest-level topography node: the
     ! parameters would be 0/0 = NaN and the drag silently zero. This happens when the topography file was made for
     ! another grid (assign_NCAR_topo stops for that first) or when a node's edge length is not set

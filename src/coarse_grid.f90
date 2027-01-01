@@ -299,11 +299,13 @@ contains
     integer,      intent(in) :: offs(N_BDRY+1)
     integer,      intent(in) :: dims(2,N_BDRY+1)
     
-    integer :: id
+    integer     :: id
+    type(Coord) :: node
 
     id = idx (i, j, offs, dims) + 1
 
-    call zrotate (dom%node%elts(id), dom%node%elts(id), theta_grid) 
+    node = dom%node%elts(id) ! a copy: zrotate sets its output before it has read all of its input
+    call zrotate (node, dom%node%elts(id), theta_grid)
   end subroutine rotate_grid
 
 

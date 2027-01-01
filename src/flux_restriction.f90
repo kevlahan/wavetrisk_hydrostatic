@@ -30,7 +30,7 @@ module flux_restriction_mod
   private
   public :: cpt_or_restr_flux, end_flux_restriction, rskip_set, start_flux_restriction
 
-  ! What a field passed to cpt_or_restr_flux holds: the tendency - div F (scalar_trend) or the divergence + div F (cal_div)
+  ! What a field passed to cpt_or_restr_flux holds: the tendency - div F (scalar_trend) or the divergence + div F (flux_div)
   real(dp), parameter, public :: MINUS_DIV = -1.0_dp, PLUS_DIV = 1.0_dp
 
   ! Restriction plan: the indices and the geometric factors of the flux restriction at each parent edge it sets
@@ -87,7 +87,7 @@ contains
     ! P + S are sums of fine fluxes (part_coarse_flux, interp_flux). C moves the divergence of the fine cells that two
     ! coarse cells share into the flux between these two (the overlap area terms of part_coarse_flux, and coarse_flux).
     ! C needs - div F. The model stores both signs: a tendency is - div F (scalar_trend), a divergence or a Laplacian is
-    ! + div F (cal_div). So the caller passes the field and says which it is:
+    ! + div F (flux_div, cal_div). So the caller passes the field and says which it is:
     !    div_fine = div_sign * div (h_flux) at level l+1, valid in the halo; div_sign = MINUS_DIV or PLUS_DIV.
     ! With the wrong sign the total is still conserved, but the coarse divergence is no longer the restriction of the fine.
     

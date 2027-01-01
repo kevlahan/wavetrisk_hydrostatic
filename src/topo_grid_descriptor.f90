@@ -52,7 +52,7 @@ module topo_grid_descriptor_mod
   !
   !                                    cube_to_target
   !
-  !  to generate the NetCDF file that provides the surface geopotential phi_S = z/g corresponding to the hexagons 
+  !  to generate the NetCDF file that provides the surface geopotential phi_S = g z corresponding to the hexagons 
   !  saved in Step 1.  It is practical to use a script to specify appropriate parameters e.g. J08.sh.
   !                         
   !  Third step: each time you run the test case:
