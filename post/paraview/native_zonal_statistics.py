@@ -237,6 +237,29 @@ def validate_vertices(points, reference, path):
         raise ValueError(f"{path.name}: horizontal vertices differ between vertical layers of this snapshot.")
 
 
+def sample_columns(centers, values, levels, method):
+    """Values (field, layer, column) at the given P/Ps levels; centers (layer, column): P/Ps of the layers, increasing.
+
+    "layer": the value of the layer that contains the level. "linear": linear in P/Ps between the two nearest layer centers,
+    and the value of the end layer beyond the first and last center.
+    """
+    columns = np.arange(centers.shape[1])
+    last = len(centers) - 1
+    sampled = np.empty((len(values), len(levels), len(columns)), dtype=values.dtype)
+    edges = 0.5 * (centers[1:] + centers[:-1]) if method == "layer" else centers
+    for k, level in enumerate(levels):
+        upper = np.count_nonzero(edges < level, axis=0)
+        if method == "layer":
+            sampled[:, k] = values[:, upper, columns]
+            continue
+        lower = np.maximum(upper - 1, 0)
+        upper = np.minimum(upper, last)
+        distance = centers[upper, columns] - centers[lower, columns]
+        weight = np.divide(level - centers[lower, columns], distance, out=np.zeros(len(columns)), where=distance > 0)
+        sampled[:, k] = (1 - weight) * values[:, lower, columns] + weight * values[:, upper, columns]
+    return sampled
+
+
 def snapshot(args, index, latitudes, sigma, cache):
     source = export_path(args.run, index, "tri", args.input_dir)
     if not source.is_file():   # old export
@@ -285,14 +308,8 @@ def snapshot(args, index, latitudes, sigma, cache):
     if (np.any(np.diff(centers, axis=0) <= 0)
             or np.any((centers < -1e-7) | (centers > 1 + 1e-7))):
         raise ValueError(f"{source.name}: expected ordered P/Ps centers in every column.")
-    interfaces = 0.5 * (centers[1:] + centers[:-1])
-    del centers
-    columns = np.arange(primitives.shape[2])
-    sampled = np.empty((3, len(sigma), len(columns)), dtype=primitives.dtype)
-    for k, level in enumerate(sigma):
-        layers = np.count_nonzero(interfaces < level, axis=0)
-        sampled[:, k] = primitives[:, layers, columns]
-    del primitives, interfaces
+    sampled = sample_columns(centers, primitives, sigma, args.vertical_interpolation)
+    del centers, primitives
     if args.vertical_smoothing > 0:
         gaussian_filter1d(sampled, args.vertical_smoothing, axis=1, output=sampled)
     if (not cache or not np.array_equal(cache["triangles"], base_triangles)
@@ -407,6 +424,9 @@ def parse_args():
     p.add_argument("--first-model-year", type=int)
     p.add_argument("--vertical-smoothing", type=float, default=1.0, metavar="SIGMA",
                    help="Gaussian sigma in output pressure levels, or 0 to disable (default: 1)")
+    p.add_argument("--vertical-interpolation", choices=("linear", "layer"), default="linear",
+                   help="value at a P/Ps level: linear between the layer centers (default), or that of the layer that "
+                        "contains it, as before version 3.1")
     p.add_argument("--input-dir", type=Path, default=Path("."))
     p.add_argument("--output-dir", type=Path, default=Path("native_zonal"))
     p.add_argument("--scratch-dir", type=Path,
@@ -433,6 +453,8 @@ def run(args, blocks, staging, comm):
     sigma = np.linspace(0, 1, args.nz)
     filename = f"{args.run}_statistics_zonal_{args.season}.vti"
     metadata = {METHOD: [1], "NativeVerticalSmoothing": [args.vertical_smoothing]}
+    if args.vertical_interpolation == "linear":
+        metadata["NativeVerticalInterpolation"] = [1]
     count = 0
     means, m2 = {}, {}
     annual, counts, members = [], [], []

@@ -99,7 +99,8 @@ def native_settings(image, path):
             or smoothing is None or smoothing.GetNumberOfValues() != 1
             or not np.isfinite(smoothing.GetTuple1(0)) or smoothing.GetTuple1(0) < 0):
         raise ValueError(f"{path}: invalid or unsupported native zonal diagnostic metadata.")
-    return smoothing.GetTuple1(0)
+    interpolation = data.GetArray("NativeVerticalInterpolation")   # absent: value of the layer that contains the level
+    return smoothing.GetTuple1(0), 0 if interpolation is None else int(interpolation.GetTuple1(0))
 
 
 def validate_latitudes(lat, native, path):
@@ -331,7 +332,7 @@ def compare(paths, plot_prefix=None, *, weights=None, target_index=None):
     settings = [grid[3] for grid in grids]
     if any(value is not None for value in settings):
         if any(value is None for value in settings) or len(set(settings)) != 1:
-            raise ValueError("Native gain requires three native archives with identical vertical smoothing.")
+            raise ValueError("Native gain requires three native archives with identical vertical smoothing and interpolation.")
         if any(not np.array_equal(grid[0], grids[0][0]) for grid in grids[1:]):
             raise ValueError("Native gain requires the same latitude rings in all three runs; use the same --latitudes.")
     if target_index is None:
