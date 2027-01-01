@@ -167,7 +167,7 @@ module comm_mpi_mod
 
   use kind_mod,   only : dp
   use shared_mod, only : ROOT_LEVEL
-  use shared_mod, only : AT_NODE, AT_EDGE, Coord, EDGE, N_BDRY, N_GLO_DOMAIN, NONE, POLE, level_start, level_end, run_id, eps, &
+  use shared_mod, only : AT_NODE, AT_EDGE, Coord, EDGE, N_BDRY, N_GLO_DOMAIN, NONE, POLE, level_start, level_end, run_id, is_zero, &
        n_domain, N_VARIABLE, S_VELO
 
   use arch_mod,       only : abort_run, barrier, comm, MPI_IN, MPI_DP, MPI_SP, glo_id, loc_id, n_process, owner, rank
@@ -3490,7 +3490,7 @@ contains
     allocate (vloc(n), vmax(n), mloc(n), mmax(n))
 
     do i = 1, n
-       if (abs(arr(i) - sync_val) > eps(1.0_dp)) then
+       if (.not. is_zero (arr(i) - sync_val)) then ! set by this task
           mloc(i) = 1
           vloc(i) = arr(i)
        else

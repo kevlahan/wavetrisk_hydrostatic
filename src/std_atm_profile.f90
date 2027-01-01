@@ -14,7 +14,8 @@ module std_atm_profile_mod
   !
   ! -------------------------------------------------------------------------------
 
-  use kind_mod, only : dp
+  use kind_mod,   only : dp
+  use shared_mod, only : is_zero
 
   implicit none
 
@@ -30,7 +31,6 @@ module std_atm_profile_mod
   ! Parameters for barometric formula for U.S. Standard Atmosphere.
 
   integer, parameter  :: nreg = 15  ! number of regions
-  real(dp), parameter :: eps = epsilon (1.0_dp)
 
   real(dp), parameter :: hb(nreg) = & ! height at bottom of layer (m)
        (/ 0.0_dp, 1.1e4_dp, 2.0e4_dp, 3.2e4_dp, 4.7e4_dp, 5.1e4_dp, 7.1e4_dp, 8.6e4_dp, &
@@ -82,7 +82,7 @@ contains
           end do find_region
        end if
 
-       if (abs(lb(ii)) > eps) then
+       if (.not. is_zero (lb(ii))) then
           pstd(k) = pb(ii) * ( tb(ii) / (tb(ii) + lb(ii)*(height(k) - hb(ii)) ) )**(c1/lb(ii))
        else
           pstd(k) = pb(ii) * exp( -c1*(height(k) - hb(ii))/tb(ii) )
@@ -116,7 +116,7 @@ contains
        end do find_region
     end if
 
-    if (abs(lb(ii)) > eps) then
+    if (.not. is_zero (lb(ii))) then
        pstd = pb(ii) * ( tb(ii) / (tb(ii) + lb(ii)*(z_s - hb(ii)) ) )**(c1/lb(ii))
     else
        pstd = pb(ii) * exp( -c1 * (z_s - hb(ii))/tb(ii) )
@@ -154,7 +154,7 @@ contains
           end do find_region
        end if
 
-       if (abs(lb(ii)) > eps) then
+       if (.not. is_zero (lb(ii))) then
           height(k) = hb(ii) + (tb(ii)/lb(ii)) * ( (pb(ii)/pstd(k))**(lb(ii)/c1) - 1.0_dp)
        else
           height(k) = hb(ii) + (tb(ii)/c1)*log(pb(ii)/pstd(k))
@@ -189,7 +189,7 @@ contains
           end do find_region
        end if
 
-       if (abs(lb(ii)) > eps) then
+       if (.not. is_zero (lb(ii))) then
           temp(k) = tb(ii) + lb(ii)*(height(k) - hb(ii))
        else
           temp(k) = tb(ii)

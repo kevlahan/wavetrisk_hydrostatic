@@ -5,7 +5,7 @@ module ops_mod
   use kind_mod,   only : dp
   use shared_mod, only : EDGE, N_BDRY, N_VARIABLE, EAST, NORTH, NORTHEAST, NORTHWEST, SOUTH, SOUTHEAST, SOUTHWEST, WEST, &
        S_MASS, S_VELO, IJMINUS, IJPLUS, IMINUSJPLUS, IPLUSJMINUS, &
-       compressible, zlevels, zmax, c_p, eps, grav_accel, &
+       compressible, zlevels, zmax, c_p, grav_accel, &
        kappa, p_0, p_top, ref_density, radius, RT, DG, UP, S_TEMP, TRIAG, LORT, UPLT, TRSK, mode_split, scalars, z_null
 
   use diagnostics_mod, only : cal_surf_press, cal_vort, div_at, integrate_pressure_up

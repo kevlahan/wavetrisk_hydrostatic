@@ -7,7 +7,7 @@ module diagnostics_mod
   use shared_mod, only : ADJZONE, EDGE, MATH_PI, N_BDRY, N_VARIABLE, RT, DG, UP, S_MASS, S_TEMP, S_VELO, TRIAG, LORT, UPLT, &
        IJMINUS, IJPLUS, IMINUSJPLUS, IPLUSJMINUS, &
        c_p, compressible, grav_accel, H_rho, kappa, mode_split, omega, p_0, pressure_save, R_d, radius, ref_density, zlevels, &
-       eps, p_top, z_null, BDRY_THICKNESS, TRSK, level_end, level_start
+       is_zero, p_top, z_null, BDRY_THICKNESS, TRSK, level_end, level_start
 
   use domain_ops_mod, only : apply, apply_onescale_to_patch, compute_onescale, compute_onescale_to_patch
   use init_mod,       only : surf_geopot
@@ -513,16 +513,17 @@ contains
     u_prim_UP_E = velo(EDGE*idE+UP+1) * dom%len%elts(EDGE*idE+UP+1)
     u_prim_RT_N = velo(EDGE*idN+RT+1) * dom%len%elts(EDGE*idN+RT+1)
 
-    if (dom%triarea%elts(TRIAG*id+LORT+1) > eps (radius**2)) then
-       vort(TRIAG*id+LORT+1) =   (u_prim_RT + u_prim_UP_E + u_prim_DG  ) / dom%triarea%elts(TRIAG*id+LORT+1)
-    else
+    ! Halo slots beside a pentagon that stand for no triangle have no area
+    if (is_zero (dom%triarea%elts(TRIAG*id+LORT+1), radius**2)) then
        vort(TRIAG*id+LORT+1) = 0.0_dp
-    endif
-
-    if (dom%triarea%elts(TRIAG*id+UPLT+1) > eps (radius**2)) then
-       vort(TRIAG*id+UPLT+1) = - (u_prim_DG + u_prim_UP   + u_prim_RT_N) / dom%triarea%elts(TRIAG*id+UPLT+1)
     else
+       vort(TRIAG*id+LORT+1) =   (u_prim_RT + u_prim_UP_E + u_prim_DG  ) / dom%triarea%elts(TRIAG*id+LORT+1)
+    end if
+
+    if (is_zero (dom%triarea%elts(TRIAG*id+UPLT+1), radius**2)) then
        vort(TRIAG*id+UPLT+1) = 0.0_dp
+    else
+       vort(TRIAG*id+UPLT+1) = - (u_prim_DG + u_prim_UP   + u_prim_RT_N) / dom%triarea%elts(TRIAG*id+UPLT+1)
     end if
   end subroutine cal_vort
 

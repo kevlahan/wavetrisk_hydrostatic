@@ -27,7 +27,7 @@ module vert_diffusion_mod
   use kind_mod,   only : dp
   use shared_mod, only : MIN_LEVEL_PATCH ! first patch at MIN_LEVEL
   use wavelet_mod, only : split_col ! the split steps' columns
-  use shared_mod, only : Coord, EDGE, DG, RT, UP, METRE, N_BDRY, N_VARIABLE, a_0, c_p, dt, eps, grav_accel, level_start, &
+  use shared_mod, only : Coord, EDGE, DG, RT, UP, METRE, N_BDRY, N_VARIABLE, a_0, c_p, dt, grav_accel, level_start, &
        level_end, mode_split, ref_density, tke_closure, NONE, S_MASS, S_TEMP, S_VELO, zlevels, zmax, z_null
 
   use arch_mod,        only : rank
@@ -223,11 +223,7 @@ contains
 
        ! RHS terms
        do l = 1, zlevels-1
-          if (e(l) < eps (1.0_dp)) then
-             turb = 0.0_dp
-          else
-             turb = C_eps * sqrt (e(l)) / l_eps(l)
-          end if
+          turb = C_eps * sqrt (e(l)) / l_eps(l) ! e >= e_min > 0
 
           S1(l) = P_sh(l) - Kt_c(l) * Nsq(l)
           if (patankar .and. S1(l) <= 0.0_dp) then ! Patankar "trick"

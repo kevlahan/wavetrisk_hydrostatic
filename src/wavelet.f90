@@ -7,7 +7,7 @@ module wavelet_mod
        end_pt, opp_no, N_BDRY, ORIGIN, IJMINUS, IJPLUS, IMINUS, IMINUSJPLUS, IPLUS, IPLUSJMINUS, JMINUS, JPLUS, RT, DG, UP, &
        Z_NULL, INSIDE, OUTER1, OUTER2, N_VARIABLE, vert_diffuse, zmin, zmax, zlevels, AT_NODE, radius, &
        UPZ, UZM, UZP, VMM, VMP, VMPP, VPP, UMZ, VPM, VPMM, WMM, WMMM, WMP, WPM, WPP, WPPP, &
-       S_VELO, TRIAG, FROZEN, LORT, UPLT, NONE, POSIT, level_start, level_end, eps, N_CHDRN, min_level, max_level
+       S_VELO, TRIAG, FROZEN, LORT, UPLT, NONE, POSIT, level_start, level_end, is_zero, N_CHDRN, min_level, max_level
 
 
   use arch_mod,       only : abort_run, glo_id, rank
@@ -2775,12 +2775,14 @@ contains
     ije(:,WMMM+1) = [ij_nbp_mm(1), ij_nbp_mm(2), 0] + hex_sides (:,hex_s_offs(e+1)+1+2+1)
     ije(:,WMM +1) = [ij_nbp_mm(1), ij_nbp_mm(2), 0] + hex_sides (:,hex_s_offs(e+1)+4-4+1)
 
+    ! Where the circumcentres of the two triangles are the same point, the part of the dual edge between them has no length, hence
+    ! no weights and no direction
     k = 1
     if (.not. do_k1) then
        continue
-    else if (dist(dom%ccentre%elts(tri_idx(i_par,j_par,adj_tri(:,k+1,e+1),offs_par, dims_par)+1), &
+    else if (is_zero (dist(dom%ccentre%elts(tri_idx(i_par,j_par,adj_tri(:,k+1,e+1),offs_par, dims_par)+1), &
          dom%ccentre%elts(tri_idx(ije(1,UZP+1),ije(2,UZP+1), &
-         adj_tri(:,-k+2,ije(3,UZP+1)+1),offs,dims)+1)) < eps(radius)) then ! COINCIDE
+         adj_tri(:,-k+2,ije(3,UZP+1)+1),offs,dims)+1)), radius)) then
        dom%R_F_wgt%elts(id_enc(1)+1)%enc = 0.0_dp
        dom%R_F_wgt%elts(id_enc(2)+1)%enc = 0.0_dp
     else
@@ -2809,10 +2811,10 @@ contains
     k = 0
     if (.not. do_k0) then
        continue
-    else if (dist (&
+    else if (is_zero (dist (&
          dom%ccentre%elts(tri_idx(i_par,j_par,adj_tri(:,k+1,e+1),offs_par, dims_par)+1), &
-         dom%ccentre%elts(tri_idx(ije(1,UZM+1),ije(2,UZM+1), adj_tri(:,-k+2,ije(3,UZM+1)+1),offs,dims)+1)) &
-         < eps(radius)) then ! Coincide
+         dom%ccentre%elts(tri_idx(ije(1,UZM+1),ije(2,UZM+1), adj_tri(:,-k+2,ije(3,UZM+1)+1),offs,dims)+1)), &
+         radius)) then
        dom%R_F_wgt%elts(id_enc(3)+1)%enc = 0.0_dp
        dom%R_F_wgt%elts(id_enc(4)+1)%enc = 0.0_dp
     else
@@ -3407,7 +3409,7 @@ contains
         ipiv(k) = p
 
         ! Singular if pivot is zero
-        if (abs (A(p,k)) <= eps (1.0_dp)) then
+        if (is_zero (A(p,k))) then
           info = k
           return
         end if
@@ -3424,8 +3426,7 @@ contains
 
         ! Rank-1 update of the trailing submatrix
         do i = k+1, n
-          tmp = A(i,k)
-          if (abs (tmp) > eps (1.0_dp)) A(i,k+1:n) = A(i,k+1:n) - tmp * A(k,k+1:n)
+          A(i,k+1:n) = A(i,k+1:n) - A(i,k) * A(k,k+1:n)
         end do
     end do
 
@@ -3440,8 +3441,7 @@ contains
     ! Solve L * Y = B  (unit-lower L in A)
     do k = 1, n-1
       do i = k+1, n
-         tmp = A(i,k)
-         if (abs(tmp) > eps (1.0_dp)) b(i) = b(i) - tmp * b(k)
+         b(i) = b(i) - A(i,k) * b(k)
       end do
     end do
     
@@ -3451,8 +3451,7 @@ contains
        b(i) = b(i) / A(i,i)
        ! eliminate above
        do k = 1, i-1
-          tmp = A(k,i)
-          if (abs(tmp) > eps (1.0_dp)) b(k) = b(k) - tmp * b(i)
+          b(k) = b(k) - A(k,i) * b(i)
        end do
     end do
   end subroutine LU

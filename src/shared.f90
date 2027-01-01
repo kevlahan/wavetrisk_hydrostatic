@@ -25,6 +25,10 @@ module shared_mod
   !
   ! !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
   
+  ! Relative size of round-off (is_zero). A circumcentre is the worst case, with an error of about epsilon * radius / dx relative
+  ! to radius: 1e-12 for dx = 1 km. The smallest true lengths of such a grid are above 1e-9 relative to radius
+  real(dp), parameter :: ROUND_OFF = 1.0e-11_dp
+
   type(coord), parameter :: penta_node_std(12) = [ &   ! coordinates of pentagons (unrotated grid)
        Coord ( 0.0,  0.0,  1.0), &
        Coord ( 0.0,  0.0, -1.0), &
@@ -515,16 +519,25 @@ module shared_mod
 contains
   
   
-  function eps (scale) result(val)
-    ! Minimum absolute error with respect to scale
-
+  elemental logical function is_zero (x, scale)
+    ! ZERO TESTS: the one test that a real number is zero. The caller says which zero it means:
+    !
+    !   is_zero (x, scale)   x is zero to round-off. scale has the units of x and the size of the numbers x was computed from
+    !                        (not of x): radius for a length found from coordinates, radius**2 for an area
+    !   is_zero (x)          x cannot be a divisor: exactly zero (never set, or equal points), or so small that 1/x overflows
+    !
+    ! NaN is not zero, so that it is not hidden. No test is needed where the loop cannot meet a zero or the formula holds for
+    ! it. A number set to zero as a mark, and never computed, is compared with 0 directly
     implicit none
+    real(dp), intent(in)           :: x
+    real(dp), intent(in), optional :: scale
 
-    real(dp) :: val
+    real(dp) :: limit
 
-    real(dp) :: scale
-    val = abs(scale) * epsilon (1.0_dp)
-  end function eps
+    limit = tiny (x)
+    if (present (scale)) limit = max (limit, ROUND_OFF * abs (scale))
+    is_zero = abs (x) <= limit
+  end function is_zero
 
 
   function exp__flush (x) result(val)

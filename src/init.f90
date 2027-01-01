@@ -5,7 +5,7 @@ module init_mod
        IJMINUS, IJPLUS, IMINUSJPLUS, IPLUSJMINUS, N_SUB_DOM_PER_DIM, EAST, NORTH, SOUTH, WEST, SOUTHWEST, PATCH_LEVEL, N_SUB_DOM, &
        S_DIVU, S_ROTU, S_VELO, vert_diffuse, zlevels, zmin, zmax, sso, z_null, MATH_PI, AT_EDGE, AT_NODE, compressible, &
        Laplace_divu, mode_split, N_ICOSAH_LOZENGE, DOMAIN_LEVEL, N_VARIABLE, ref_density, ref_density_water, ref_density_air, O2, &
-       dx_avg, radius, scalars, eps, n_domain, POSIT, N_BDRY, NONE, POLE, NORTHEAST, NORTHWEST, SOUTHEAST
+       dx_avg, radius, scalars, is_zero, n_domain, POSIT, N_BDRY, NONE, POLE, NORTHEAST, NORTHWEST, SOUTHEAST
    
    
    use arch_mod,       only : loc_id, owner, rank
@@ -174,7 +174,7 @@ contains
        zmax = zlevels
     end if
 
-    if (ref_density <= eps (ref_density_air)) then ! ref_density not set in test case: choose correct default value
+    if (is_zero (ref_density)) then ! ref_density not set in test case: choose correct default value
        if (compressible) then
           ref_density = ref_density_air
        else

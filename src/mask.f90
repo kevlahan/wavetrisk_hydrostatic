@@ -15,7 +15,7 @@ module mask_mod
   use shared_mod, only : ADJSPACE, ADJZONE, BDRY_THICKNESS, EDGE, N_BDRY, TOLRNZ, RT, DG, UP, TRSK, RESTRCT, ZERO, z_null, &
        CARRIER, IJMINUS, IJPLUS, IMINUS, IMINUSJPLUS, IPLUS, IPLUSJMINUS, JMINUS, JPLUS, &
        min_level, Laplace_rotu, Laplace_sclr, level_fill, S_MASS, S_VELO, FROZEN, NONE, level_start, level_end, max_level, &
-       zlevels, scalars, threshold, threshold_scale, radius
+       zlevels, scalars, threshold, threshold_scale, radius, is_zero
 
   
   private
@@ -301,7 +301,7 @@ contains
 
     id = idx (i, j, offs, dims)
     e  = node_edges (i, j, offs, dims)
-    if (any (abs (size_e%data(dom%id+1)%elts(e)) >= 1.0_dp .and. dom%pedlen%elts(e) >= 1.0e-9_dp * radius)) &
+    if (any (abs (size_e%data(dom%id+1)%elts(e)) >= 1.0_dp .and. .not. is_zero (dom%pedlen%elts(e), radius))) &
          call set_at_least (dom%mask_n%elts(id+1), ADJZONE)
   end subroutine keep_edge_ends
 
@@ -415,7 +415,7 @@ contains
 
     id = idx (i, j, offs, dims)
     e  = node_edges (i, j, offs, dims)
-    if (any (dom%mask_e%elts(e) >= ADJZONE .and. dom%pedlen%elts(e) >= 1.0e-9_dp * radius)) &
+    if (any (dom%mask_e%elts(e) >= ADJZONE .and. .not. is_zero (dom%pedlen%elts(e), radius))) &
          call set_at_least (dom%mask_n%elts(id+1), ADJZONE)
   end subroutine mask_nodes_if_any_edge
 
@@ -710,7 +710,7 @@ contains
     d = dom%id + 1
     id = idx (i, j, offs, dims)
     do e = RT, UP
-       if (dom%mask_e%elts(EDGE*id+e+1) < ADJZONE .or. dom%pedlen%elts(EDGE*id+e+1) < 1.0e-9_dp * radius) cycle
+       if (dom%mask_e%elts(EDGE*id+e+1) < ADJZONE) cycle
        need(d)%elts(id+1) = 1
        need(d)%elts(idx (i+STEPS(1,e), j+STEPS(2,e), offs, dims)+1) = 1
     end do
@@ -1399,7 +1399,7 @@ contains
     id = idx (i, j, offs, dims)
     if (dom%mask_n%elts(id+1) >= ADJZONE) support(d)%elts(id+1) = 1
     do e = RT, UP
-       if (dom%mask_e%elts(EDGE*id+e+1) < ADJZONE .or. dom%pedlen%elts(EDGE*id+e+1) < 1.0e-9_dp * radius) cycle
+       if (dom%mask_e%elts(EDGE*id+e+1) < ADJZONE) cycle
        support(d)%elts(id+1) = 1
        support(d)%elts(idx (i+STEPS(1,e), j+STEPS(2,e), offs, dims)+1) = 1
     end do

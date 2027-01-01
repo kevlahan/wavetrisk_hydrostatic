@@ -4,7 +4,7 @@ module utils_mod
   use kind_mod,   only : dp
   use shared_mod, only : ADJZONE, Coord, EDGE, N_BDRY, LORT, UPLT, S_MASS, S_TEMP, RT, DG, UP, compressible, &
        z_null, zlevels, min_level, max_level, grav_accel, MATH_PI, radius, level_start, level_end, AT_EDGE, AT_NODE, TRIAG, omega, S_VELO, p_0, p_top, kappa, &
-       ref_density, porosity, c_p, a_vert, b_vert, exp__flush
+       ref_density, porosity, c_p, a_vert, b_vert, exp__flush, is_zero
   
   use arch_mod,       only : abort_run, rank
   use comm_mpi_mod,   only : Halo_Rows, sync_max_real, update_bdry1
@@ -1128,17 +1128,17 @@ contains
     if (dom%mask_n%elts(id+1) >= ADJZONE) then
        h0 = dom%surf_press%elts(id+1)
 
-       if (dom%pedlen%elts(EDGE*id+RT+1) > 0.0_dp) then
+       if (.not. is_zero (dom%pedlen%elts(EDGE*id+RT+1), radius)) then
           h1 = dom%surf_press%elts(idE+1)
           rx0_max_loc = max (rx0_max_loc, rx0 ())
        end if
 
-       if (dom%pedlen%elts(EDGE*id+DG+1) > 0.0_dp) then
+       if (.not. is_zero (dom%pedlen%elts(EDGE*id+DG+1), radius)) then
           h1 = dom%surf_press%elts(idNE+1)
           rx0_max_loc = max (rx0_max_loc, rx0 ())
        end if
 
-       if (dom%pedlen%elts(EDGE*id+UP+1) > 0.0_dp) then
+       if (.not. is_zero (dom%pedlen%elts(EDGE*id+UP+1), radius)) then
           h1 = dom%surf_press%elts(idN+1)
           rx0_max_loc = max (rx0_max_loc, rx0 ())
        end if
@@ -1182,19 +1182,19 @@ contains
        z1 = p(id, zlev-1)
        z2 = p(id, zlev)
 
-       if (dom%pedlen%elts(EDGE*id+RT+1) > 0.0_dp) then
+       if (.not. is_zero (dom%pedlen%elts(EDGE*id+RT+1), radius)) then
           z3 = p(idE, zlev-1)
           z4 = p(idE, zlev)
           rx1_max_loc = max (rx1_max_loc, rx1 ())
        end if
 
-       if (dom%pedlen%elts(EDGE*id+DG+1) > 0.0_dp) then
+       if (.not. is_zero (dom%pedlen%elts(EDGE*id+DG+1), radius)) then
           z3 = p(idNE, zlev-1)
           z4 = p(idNE, zlev)
           rx1_max_loc = max (rx1_max_loc, rx1 ())
        end if
 
-       if (dom%pedlen%elts(EDGE*id+UP+1) > 0.0_dp) then
+       if (.not. is_zero (dom%pedlen%elts(EDGE*id+UP+1), radius)) then
           z3 = p(idN, zlev-1)
           z4 = p(idN, zlev)
           rx1_max_loc = max (rx1_max_loc, rx1 ())
@@ -1247,17 +1247,17 @@ contains
     if (dom%mask_n%elts(id+1) >= ADJZONE) then
        h0 = topography%data(d)%elts(id+1)
 
-       if (dom%pedlen%elts(EDGE*id+RT+1) > 0.0_dp) then
+       if (.not. is_zero (dom%pedlen%elts(EDGE*id+RT+1), radius)) then
           h1 = topography%data(d)%elts(idE+1)
           rx0_max_loc = max (rx0_max_loc, rx0 ())
        end if
 
-       if (dom%pedlen%elts(EDGE*id+DG+1) > 0.0_dp) then
+       if (.not. is_zero (dom%pedlen%elts(EDGE*id+DG+1), radius)) then
           h1 = topography%data(d)%elts(idNE+1)
           rx0_max_loc = max (rx0_max_loc, rx0 ())
        end if
 
-       if (dom%pedlen%elts(EDGE*id+UP+1) > 0.0_dp) then
+       if (.not. is_zero (dom%pedlen%elts(EDGE*id+UP+1), radius)) then
           h1 = topography%data(d)%elts(idN+1)
           rx0_max_loc = max (rx0_max_loc, rx0 ())
        end if
@@ -1298,19 +1298,19 @@ contains
        z1 = zl_i (dom, i, j, zlev, offs, dims, sol(:,1:), -1)
        z2 = zl_i (dom, i, j, zlev, offs, dims, sol(:,1:),  1)
 
-       if (dom%pedlen%elts(EDGE*id+RT+1) > 0.0_dp) then
+       if (.not. is_zero (dom%pedlen%elts(EDGE*id+RT+1), radius)) then
           z3 = zl_i (dom, i+1, j, zlev, offs, dims, sol(:,1:), -1)
           z4 = zl_i (dom, i+1, j, zlev, offs, dims, sol(:,1:),  1)
           rx1_max_loc = max (rx1_max_loc, rx1 ())
        end if
 
-       if (dom%pedlen%elts(EDGE*id+DG+1) > 0.0_dp) then
+       if (.not. is_zero (dom%pedlen%elts(EDGE*id+DG+1), radius)) then
           z3 = zl_i (dom, i+1, j+1, zlev, offs, dims, sol(:,1:), -1)
           z4 = zl_i (dom, i+1, j+1, zlev, offs, dims, sol(:,1:),  1)
           rx1_max_loc = max (rx1_max_loc, rx1 ())
        end if
 
-       if (dom%pedlen%elts(EDGE*id+UP+1) > 0.0_dp) then
+       if (.not. is_zero (dom%pedlen%elts(EDGE*id+UP+1), radius)) then
           z3 = zl_i (dom, i, j+1, zlev, offs, dims, sol(:,1:), -1)
           z4 = zl_i (dom, i, j+1, zlev, offs, dims, sol(:,1:),  1)
           rx1_max_loc = max (rx1_max_loc, rx1 ())

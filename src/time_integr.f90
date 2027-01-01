@@ -1,7 +1,7 @@
 module time_integr_mod
 
   use kind_mod,   only : dp
-  use shared_mod, only : N_VARIABLE, NONE, POSIT, S_MASS, S_TEMP, S_VELO, eps, level_start, mode_split, theta2, zlevels, &
+  use shared_mod, only : N_VARIABLE, NONE, POSIT, S_MASS, S_TEMP, S_VELO, is_zero, level_start, mode_split, theta2, zlevels, &
        zmax
   
   use adapt_mod,         only : split_step_end, split_step_start, WT_after_step
@@ -531,7 +531,7 @@ contains
     call update_bdry (sol(:,1:zlevels+1), NONE, 968, rows=[TREND_ROWS])
 
     ! Compute flux divergence of vertically integrated velocity at previous time step
-    if (abs (theta2 - 1.0_dp) > eps(1.0_dp)) call flux_divergence (sol, trend(S_TEMP,zlevels+1))
+    if (.not. is_zero (theta2 - 1.0_dp, 1.0_dp)) call flux_divergence (sol, trend(S_TEMP,zlevels+1))
 
     call RK_split (h/4, sol, q1)
     call RK_split (h/3, q1,  q1)
@@ -559,7 +559,7 @@ contains
     call update_bdry (sol(:,1:zlevels+1), NONE, 969, rows=[TREND_ROWS])
 
     ! Compute flux divergence of vertically integrated velocity at previous time step
-    if (abs (theta2 - 1.0_dp) > eps(1.0_dp)) call flux_divergence (sol, trend(S_TEMP,zlevels+1))
+    if (.not. is_zero (theta2 - 1.0_dp, 1.0_dp)) call flux_divergence (sol, trend(S_TEMP,zlevels+1))
 
     call RK_split (h/3, sol,q1)
     call RK_split (h/2, q1, q1)
@@ -586,7 +586,7 @@ contains
     call update_bdry (sol(:,1:zlevels+1), NONE, 970, rows=[TREND_ROWS])
 
     ! Compute flux divergence of vertically integrated velocity at previous time step
-    if (abs (theta2 - 1.0_dp) > eps(1.0_dp)) call flux_divergence (sol, trend(S_TEMP,zlevels+1))
+    if (.not. is_zero (theta2 - 1.0_dp, 1.0_dp)) call flux_divergence (sol, trend(S_TEMP,zlevels+1))
 
     call RK_split (h/2, sol, q1)
     call RK_split (h,   q1, sol)
@@ -606,7 +606,7 @@ contains
     call update_bdry (sol(:,1:zlevels+1), NONE, 971, rows=[TREND_ROWS])
 
     ! Compute flux divergence of vertically integrated velocity at previous time step
-    if (abs (theta2 - 1.0_dp) > eps(1.0_dp)) call flux_divergence (sol, trend(S_TEMP,zlevels+1))
+    if (.not. is_zero (theta2 - 1.0_dp, 1.0_dp)) call flux_divergence (sol, trend(S_TEMP,zlevels+1))
 
     call RK_split (h, sol, sol)
     call free_surface_update (inverse)

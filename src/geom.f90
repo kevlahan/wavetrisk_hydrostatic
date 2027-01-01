@@ -1,6 +1,6 @@
 module geom_mod
   use kind_mod,   only : dp
-  use shared_mod, only : Areas, Coord, eps, MATH_PI, ORIGIN, radius
+  use shared_mod, only : Areas, Coord, is_zero, MATH_PI, ORIGIN, radius
   
   use coord_arithmetic_mod
   
@@ -144,6 +144,7 @@ contains
 
   
   function project_on_sphere (p) result(val)
+    ! Point of the sphere in the direction of p, a vector of any units. The zero vector has no direction and gives ORIGIN
     implicit none
     type(Coord), intent(in) :: p
     type(Coord)             :: val
@@ -152,7 +153,7 @@ contains
     
     r = norm (p)
 
-    if (r < eps(radius)) then
+    if (is_zero (r)) then
        val = ORIGIN
     else
        val = radius * p / r
@@ -179,77 +180,54 @@ contains
     logical,     intent(out) :: intersects      ! flags intersections
     logical,     intent(out) :: degenerate      ! flags degenerate and near-zero cases
     
-    real(dp)    :: side_product ! Product of signed distances/orientations relative to great-circle plane with normal given by
-                                ! cross product of arc end points.
-                                ! Measures whether two endpoints lie on same side or opposite sides of great-circle plane:
-                                ! > 0 same side
-                                ! < 0 opposite side
-                                ! ~ 0 one point nearly on plane
-    
-    real(dp)    :: dneg, dpos, tol, nx
-    
-    type(Coord) :: neg_intersection_pt, normal1, normal2, x
+    real(dp)    :: side(2)      ! Distances of the end points of an arc from the plane of the other great circle, times the
+                                ! norm of its normal (the cross product of the other arc's end points): of the same sign if
+                                ! both points lie on the same side. A point on the plane to round-off is on neither side
+
+    type(Coord) :: normal1, normal2, x
     
     intersects = .true.
     degenerate = .false.
 
     ! Coincident arc endpoints case
-    tol = 100.0_dp * eps(radius)
-    if (norm(vector(arc1_node2, arc2_node2)) < tol) then
+    if (is_zero (norm(vector(arc1_node2, arc2_node2)), radius)) then
        intersection_pt = arc2_node2
        return
     end if
 
-    ! Empirical scale-aware tolerance for side_product (smaller than worst case radius**6)
-    tol = 100.0_dp * eps(radius**4)
-
     ! Test end points of arc2 relative to great-circle plane of arc1
     normal1 = cross(arc1_node1, arc1_node2)
-    side_product = inner(normal1, arc2_node1) &
-                 * inner(normal1, arc2_node2)
-    if (side_product > tol) then
+    side = [ inner (normal1, arc2_node1), inner (normal1, arc2_node2) ]
+    if (any (is_zero (side, norm (normal1) * radius))) then
+       degenerate = .true.
+    elseif (side(1) * side(2) > 0.0_dp) then
        intersects = .false.
        return
-    elseif (abs(side_product) <= tol) then
-       degenerate = .true.
     end if
 
     ! Test end points of arc1 relative to great-circle plane of arc2
     normal2 = cross(arc2_node1, arc2_node2)
-    side_product = inner(normal2, arc1_node1) &
-                 * inner(normal2, arc1_node2)
-    if (side_product > tol) then
+    side = [ inner (normal2, arc1_node1), inner (normal2, arc1_node2) ]
+    if (any (is_zero (side, norm (normal2) * radius))) then
+       degenerate = .true.
+    elseif (side(1) * side(2) > 0.0_dp) then
        intersects = .false.
        return
-    elseif (abs(side_product) <= tol) then
-       degenerate = .true.
     end if
 
     ! Intersection of the two great circles
     x  = cross(normal1, normal2)
-    nx = norm(x)
-    tol = 100.0_dp * eps(radius**4)
-    if (nx <= tol) then ! nearly parallel great circles: intersection direction is ill-conditioned
+    if (is_zero (norm (x), norm (normal1) * norm (normal2))) then ! the same great circle: no intersection point
        intersection_pt = arc2_node2
        intersects = .false.
        degenerate = .true.
        return
     end if
 
-    ! Choose antipodal intersection point closer to arc1_node1
+    ! The two great circles meet at two opposite points: choose the one on the side of arc1_node1 (the arcs are much shorter
+    ! than a quarter circle)
     intersection_pt = project_on_sphere (x)
-    neg_intersection_pt = (-1.0_dp) * intersection_pt
-
-    ! Distances from two antipodal intersection candidates to reference arc endpoint.
-    dneg = norm(vector(neg_intersection_pt, arc1_node1))
-    dpos = norm(vector(intersection_pt,     arc1_node1))
-
-    tol = 100.0_dp * eps(radius)
-    if (dneg < dpos - tol) then
-       intersection_pt = neg_intersection_pt
-    elseif (abs(dneg - dpos) <= tol) then
-       degenerate = .true.
-    end if
+    if (inner (intersection_pt, arc1_node1) < 0.0_dp) intersection_pt = (-1.0_dp) * intersection_pt
 
     intersects = .true.
 
@@ -297,12 +275,8 @@ contains
 
     s = (ab + ac + bc)/2
 
-    t = tan(0.5*s) * tan ((s-ab)/2) * tan ((s-ac)/2) * tan ((s-bc)/2) 
-
-    if (t < 1e-64_dp) then
-       val = 0.0_dp
-       return
-    end if
+    ! Below zero only by round-off, for three points on one great circle
+    t = max (tan(0.5*s) * tan ((s-ab)/2) * tan ((s-ac)/2) * tan ((s-bc)/2), 0.0_dp)
 
     val = 4*radius**2 * atan (sqrt (t))
   end function triarea
@@ -329,19 +303,12 @@ contains
 
 
   function circumcentre (A, B, C) result(val)
+    ! Circumcentre of the triangle A B C. Triangles of halo slots that stand for no triangle have equal points and give ORIGIN
     implicit none
     type(Coord), intent(in) :: A, B, C
     type(Coord)             :: val
 
-    type(Coord) :: centre
-
-    centre = cross (Coord(A%x - B%x, A%y - B%y, A%z - B%z), Coord(C%x - B%x, C%y - B%y, C%z - B%z))
-
-    if (norm(centre) < eps(radius)) then
-       val = centre
-       return
-    end if
-    val = project_on_sphere (centre)
+    val = project_on_sphere (cross (vector (B, A), vector (B, C)))
   end function circumcentre
 
   
@@ -402,10 +369,10 @@ contains
     real(dp) :: nrm
 
     nrm = sqrt (self%x**2 + self%y**2 + self%z**2)
-    if (nrm > 0.0_dp) then
-       val = Coord (self%x/nrm, self%y/nrm, self%z/nrm)
-    else
+    if (is_zero (nrm)) then
        val = ORIGIN
+    else
+       val = Coord (self%x/nrm, self%y/nrm, self%z/nrm)
     end if
   end function normalize_Coord
 
@@ -432,8 +399,8 @@ contains
     do i = 1, 6
        self%part(i) = triarea (centre, corners(i), midpts(i)) + triarea (centre, corners(i), midpts(modulo(i,6)+1))
     end do
-    self%hex_inv = 1.0_dp
-    if (sum(self%part) > eps(radius)**2) self%hex_inv = 1.0_dp / sum (self%part)
+    self%hex_inv = 1.0_dp ! halo slots that stand for no cell have no area
+    if (.not. is_zero (sum (self%part))) self%hex_inv = 1.0_dp / sum (self%part)
   end subroutine init_Areas
 
   

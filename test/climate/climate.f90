@@ -6,7 +6,7 @@ program climate
   ! !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
 
   use kind_mod,   only : dp
-  use shared_mod, only : DAY, JOULE, KELVIN, KG, KM, METRE, N_VARIABLE, RAD, SECOND, &
+  use shared_mod, only : is_zero, DAY, JOULE, KELVIN, KG, KM, METRE, N_VARIABLE, RAD, SECOND, &
        Hdim, Ldim, Mudim, Pdim, Tdim, Tempdim, Thetadim, Udim, &
        adapt_dt, c_g, c_p, c_s, c_v, compressible, default_thresholds, gamma, grav_accel, &
        iremap_max, kappa, level_start, log_min_mass, max_depth, min_mass_remap, omega, p_0, physics_model, physics_type, &
@@ -110,7 +110,7 @@ program climate
   call print_test_case_parameters
 
   ! Save initial tendencies in prognostic variables when testing topography
-  if (topo_test .and. time_end < 1e-16_dp) then
+  if (topo_test .and. is_zero (time_end)) then
      if (rank == 0) write (6,'(a)') "Saving trend data"
 
      call trend_ml (sol(1:N_VARIABLE,1:zlevels), trend(1:N_VARIABLE,1:zlevels))

@@ -10,7 +10,7 @@ module lin_solve_mod
   ! a pointwise result are not its owner's until the next exchange of that field, which every reader of its halo makes
   ! first.
   use kind_mod,   only : dp
-  use shared_mod, only : ADJZONE, AT_NODE, coarse_tol, Coord, EDGE, eps, fine_tol, level_start, level_end, log_iter, &
+  use shared_mod, only : ADJZONE, AT_NODE, coarse_tol, Coord, EDGE, fine_tol, is_zero, level_start, level_end, log_iter, &
        MATH_PI, N_BDRY, NONE, RT, DG, UP, S_MASS, S_TEMP, z_null
 
   use arch_mod,       only : rank
@@ -107,7 +107,7 @@ contains
     
     iterations = 0; nrm_res = 0.0_dp
     do l = level_start, level_end
-       nrm_f(l) = l2 (f, l); if (nrm_f(l) <= eps(1.0_dp)) nrm_f(l) = 1.0_dp
+       nrm_f(l) = l2 (f, l); if (is_zero (nrm_f(l))) nrm_f(l) = 1.0_dp
        call res_err (f, u, Lu, nrm_f(l), l, nrm_res(l,1))
     end do
 
@@ -167,7 +167,7 @@ contains
 
       ! Coarsest scale
       j = level_start
-      nrm_rhs = l2 (res, j); if (nrm_rhs <= eps(1.0_dp)) nrm_rhs = 1.0_dp
+      nrm_rhs = l2 (res, j); if (is_zero (nrm_rhs)) nrm_rhs = 1.0_dp
       call bicgstab (corr, res, nrm_rhs, Lu, j, coarse_tol, coarse_iter) ! exact solution on coarsest grid
 
       ! Up V-cycle
@@ -223,7 +223,7 @@ contains
 
     iterations = 0; ; nrm_res = 0.0_dp
     do l = level_start, level_end
-       nrm_f(l) = l2 (f, l); if (nrm_f(l) <= eps(1.0_dp)) nrm_f(l) = 1.0_dp
+       nrm_f(l) = l2 (f, l); if (is_zero (nrm_f(l))) nrm_f(l) = 1.0_dp
        if (log_iter) call res_err (f, u, Lu, nrm_f(l), l, nrm_res(l,1))
     end do
 

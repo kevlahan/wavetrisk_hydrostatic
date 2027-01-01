@@ -1,7 +1,8 @@
 module spline_mod
   ! Routines for cubic spline interpolation
 
-  use kind_mod, only : dp
+  use kind_mod,   only : dp
+  use shared_mod, only : is_zero
 
   implicit none
 
@@ -38,7 +39,7 @@ contains
     end if
 
     h = xa(khi) - xa(klo)
-    if (abs(h) <= epsilon (1.0_8)) write(6,*)"bad xa input in splint"
+    if (is_zero (h, xa(n) - xa(1))) write(6,*)"bad xa input in splint"
 
     a = (xa(khi) - x) / h
     b = (x - xa(klo)) / h

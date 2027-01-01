@@ -303,7 +303,7 @@ contains
           k = k + 1
        end do
        ! now z_old(k-1) <= z_new(l) <= z_old(k), up to the column's ends (clipped below)
-       w = (z_new(l) - z_old(k-1)) / max (z_old(k) - z_old(k-1), tiny (w))
+       w = (z_new(l) - z_old(k-1)) / (z_old(k) - z_old(k-1))
        w = min (max (w, 0.0_dp), 1.0_dp)
        tke(l)%data(d)%elts(id_i) = (1.0_dp - w) * e_old(k-1) + w * e_old(k)
     end do

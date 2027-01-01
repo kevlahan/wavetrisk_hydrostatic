@@ -255,7 +255,7 @@ contains
        end if
        write (6,'(a,es11.4)') "buoyancy relaxation       [d]  = ", 1/k_T / DAY
        write (6,'(a,es8.2)') "Q_sr                   [W/m^2]  = ", Q_sr
-       if (abs(Q_sr) <= eps (1.0_dp)) then
+       if (.not. is_zero (Q_sr)) then
           write (6,'(a,es8.2)') "R_lw                            = ", R_lw
           write (6,'(a,es8.2)') "xi_lw                      [m]  = ", xi_lw
           write (6,'(a,es8.2)') "xi_sw                      [m]  = ", xi_sw
@@ -614,7 +614,7 @@ contains
 
     x_i = Coord (0.0_dp, 0.0_dp, radius)
 
-    if (abs(tol) <= eps (1.0_dp)) then
+    if (is_zero (tol)) then
        threshold_def = 0.0_dp
     else
        threshold_def = 1e16_dp
@@ -699,7 +699,7 @@ contains
        do q = 2, zlevels
           do p = 1, q-1
              a_pq = A(p,q)
-             if (abs (a_pq) <= 0.0_dp) cycle
+             if (is_zero (a_pq)) cycle
              tau = (A(q,q) - A(p,p)) / (2 * a_pq)
              t   = sign (1.0_dp, tau) / (abs (tau) + sqrt (1 + tau**2))
              cs  = 1 / sqrt (1 + t**2)
