@@ -27,7 +27,8 @@ module dyn_arrays
   end type Logical_Array
 
   type Topo_Array
-     real(dp),    dimension(:), allocatable :: elts
+     real(dp),    dimension(:), allocatable :: elts ! four values of each node (NCAR_topo_mod)
+     real(dp),    dimension(:), allocatable :: sso  ! with the SSO drag, four statistics of each node (sso_statistics_mod)
      type(Coord), dimension(:), allocatable :: node
   end type Topo_Array
 

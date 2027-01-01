@@ -51,6 +51,7 @@ Results of `drake` and `climate` differ from those of 3.0.1.
 - `DEBUG=check` builds again, for every test case.
 - An error while a checkpoint is written or read, for example a full disk, ends the run on every task with a message, and a run stops if the checkpoint was made with another number of layers or another physics model ([Section 2.2](#markdown-header-22-checkpointing-and-restarting)).
 - Post-processing: means over the sphere and over latitudes are weighted by the area (`lonlat_to_3D.py`; the global mean of the `.csv` file was unweighted, too cold by about 10 K for a typical temperature), exports are dated in years of 365 days, and averages and differences of exports stop if the grids differ. `native_zonal_statistics.py` takes about half the time per export, with identical results ([Section 3.2](#markdown-header-32-data-analysis-of-vtk-files-using-python-scripts)).
+- The drag of the unresolved mountains (`sso`) follows the scheme of the Japan Meteorological Agency throughout and works with both physics packages. `make_NCAR_topo` computes the statistics it needs: make the topography file again to use it ([Section 5.3](#markdown-header-53-subgrid-scale-orography)).
 - Spherical harmonics: the longitude-latitude grid of the projection has the right spacing, and the spectral fluxes use the layers' thickness in every layer.
 
 ##### WAVETRISK 3.0.1
@@ -109,7 +110,7 @@ Consolidated common communication interfaces by reusing shared abstract interfac
 - Separate physics module for use with WAVETRISK-ATMOSPHERE
 - Simple dry physics option (Hourdin 1993).
 - Redefined the Held-Suarez physics as an option in the physics module.
-- Subgrid scale orography parameterization ([Lott and Miller 1997](http:doi.org/10.1002/qj.49712353704), [Japanese Meteorological Agency 2019](http://www.jma.go.jp/jma/jma-eng/jma-center/nwp/outline2019-nwp/pdf/outline2019_03.pdf)).
+- Subgrid scale orography parameterization ([Japan Meteorological Agency 2026](https://www.jma.go.jp/jma/jma-eng/jma-center/nwp/outline2026-nwp/pdf/outline2026_03.pdf), Section 3.2.8, after [Lott and Miller 1997](https://doi.org/10.1002/qj.49712353704)).
 - Multiscale topography based on the NCAR global topography model.
 - WAVETRISK now saves all vertical layers directly as .vtk (paraview) format files  on a single adaptive triangular grid (instead of one grid for each resolution level).
 - Post-processing is now handled using dedicated python scripts which use the saved .vtk data files (instead of using matlab).
@@ -975,17 +976,17 @@ Run `make_NCAR_topo` on a single core (`mpirun -n 1 make_NCAR_topo test_case.in`
 - writes the coordinates of the `max_level` nodes (`write_grid_coords`) and calls `cube_to_target`, which remaps `topo_data` to them, smoothed at `smth_scl` km;
 - assigns the remapped heights h to `max_level` and sets the surface pressure there to the standard-atmosphere value p<sub>s</sub>(h);
 - builds each coarser level l, from `max_level`-1 down to `min_level`: the heights and the surface pressure are restricted from level l+1 (`restrict_type`: `ss` subsamples, `fw` is the mass-conserving full-weighting restriction), and then, if `nsmth_Laplace` > 0, the heights of level l are smoothed by `nsmth_Laplace` explicit diffusion steps (`smooth_topo (l)`);
-- computes the height gradients at the edges and interpolates them to the nodes, prints the relative mass error of each level against `max_level`, and saves every level (`save_topo`).
+- computes the height gradients at the edges and interpolates them to the nodes, computes from them the statistics of the unresolved mountains for the SSO drag (Section 5.3), prints the relative mass error of each level against `max_level`, and saves every level (`save_topo`).
 
 The smoothing is applied after the restriction so that it stays in the saved level l, and the coarser levels, restricted from level l, inherit it: each coarser grid sees topography no steeper than it can represent, while `max_level` keeps the remapped data. The diffusion coefficient of each edge grows with the steepness r<sub>x0</sub> = |p<sub>1</sub> − p<sub>2</sub>|/(p<sub>1</sub> + p<sub>2</sub>) of the edge (the surface pressures of its two nodes), rising smoothly from 0 to its full value around r<sub>x0</sub> = 0.075, so the smoothing acts where the slope is large, and it depends only on the edge (the mean area of its two cells), so both cells see the same flux and the smoothing conserves the area integral of the heights. Where the smoothing changes a height h, the surface pressure changes by p<sub>s</sub>(h<sub>smoothed</sub>) − p<sub>s</sub>(h): it follows the saved heights, so the initial state of a run (`climate` sets its surface pressure from the file) is in hydrostatic balance with the topography it sees. With `restrict_type = ss` the surface pressure is exactly p<sub>s</sub>(h) on every level. With `nsmth_Laplace = 0` every level is the restriction of `max_level`.
 
 The output is one archive, named after `run_id`, the levels and `smth_scl` (example for `run_id = ss`, `min_level` 6, `max_level` 8 and 30 km smoothing):
 <pre>
 <code>
-    ss_J06J08_030.0km.tgz    heights, height gradients and surface pressure of every node of every level from min_level to max_level
+    ss_J06J08_030.0km.tgz    heights, height gradients, surface pressure and SSO statistics of every node of every level from min_level to max_level
 </code>
 </pre>
-It holds one file per level and Domain with, for each node, its position, h, ∂h/∂λ, ∂h/∂φ and p<sub>s</sub>, and a file of node counts.
+It holds, per level and Domain, one file with the position, h, its slopes to the east and north and p<sub>s</sub> of each node and one (`.sso.`) with the statistics of the unresolved mountains ([Section 5.3](#markdown-header-53-subgrid-scale-orography)), and a file of node counts.
 
 3. To use the file in a run, compile the test case (every build needs `netcdf-fortran`) with the same `PARAM` (`min_level`) as `make_NCAR_topo`, and set in its input file (`climate`):
 <pre>
@@ -1002,28 +1003,31 @@ The run's `min_level` must not be below `topo_min_level`, nor its `max_level` ab
 The file holds complete levels. A uniform run (e.g. J6 or J7) uses one level of it; an adaptive run gives each node the topography of the node's own level, so the topography the run sees changes where the grid adapts.
 <a id="markdown-header-53-subgrid-scale-orography"></a>
 ### 5.3 Subgrid scale orography model (SSO)
-SSO parameterization based on ([Lott and Miller 1997](http:doi.org/10.1002/qj.49712353704), [Japanese Meteorological Agency 2019](http://www.jma.go.jp/jma/jma-eng/jma-center/nwp/outline2019-nwp/pdf/outline2019_03.pdf)). Applicable in the case where there is a large scale separation between the underlying topography data (e.g. NCAR global model) and the finest horizontal grid resolution. This allows the blocking and wave drag effect of unresolved topography to be approximated using the mean and variance of the subgrid scale topography data over a computational grid cell. The `sso` model is activated using the flag
+Drag of the mountains that the grid does not resolve, for the compressible model: the scheme of the Japan Meteorological Agency ([Japan Meteorological Agency 2026](https://www.jma.go.jp/jma/jma-eng/jma-center/nwp/outline2026-nwp/pdf/outline2026_03.pdf), Section 3.2.8, after [Lott and Miller 1997](https://doi.org/10.1002/qj.49712353704)). It is meant for a large scale separation between the topography data and the grid of the run. It is activated in the input file by
 <pre>
-<code> 
-    sso = .true.
+<code>
+    sso          T
+    NCAR_topo    T
 </code>
 </pre>
-which also requires `NCAR_topo=.true.` and the multiscale NCAR global topography data (See [Section 5.2](#markdown-header-52-ncar-topography)).
+and needs a topography file made by `make_NCAR_topo` ([Section 5.2](#markdown-header-52-ncar-topography)). The run stops if `NCAR_topo` is not set, or if the file has no SSO statistics (files made before version 3.1).
 
-A test case using the SSO  must initialize and update at each time step the four statistical quantities mu, theta, gamma and sigma required for the SSO model:
-<pre>
-<code> 
-    sso_param(S_MU)%data(d)%elts
-    sso_param(S_THETA)%data(d)%elts
-    sso_param(S_GAMMA)%data(d)%elts
-    sso_param(S_SIGMA)%data(d)%elts
-</code>
-</pre>
-by calling the subroutine `cal_sso_param` included in the `sso_mod` module. This is done in the routines `/test_case_module/apply_initial_conditions_case` and `/test_case_module/update_case` of the test case (see [Section 4.1](#markdown-header-41-climate) for an example), for the new patches after each adaptation.
+**Statistics.** Each node has four (`sso_param`): mu, the standard deviation of the height of the unresolved mountains; theta, the direction of their short axis, from east; gamma, the ratio of the short to the long axis; sigma, the rms slope along the short axis. `make_NCAR_topo` computes them (`sso_statistics_mod/cal_sso_statistics`) from the heights h and slopes at `max_level` in the disc about the node with the radius of its cell, d/√3, where d is the distance to the next node. With ⟨ ⟩ the area-weighted mean over the disc, and h<sub>x</sub>, h<sub>y</sub> the slopes along the east and north axes of the node itself:
 
-`cal_sso_param` gathers the nodes of the file at `topo_max_level` (four values each: height, its two gradients and the surface pressure) that lie within a disk of the cell's radius around the node, and computes from them the subgrid statistics of Lott and Miller (1997): mu, the standard deviation of the subgrid heights about the node's height; theta, gamma and sigma, the orientation, anisotropy and mean slope of the subgrid orography, from the covariances of the height gradients. The statistics are those of the finest data under the cell, so a coarse cell carries the orography that its own grid does not resolve. A disk with no node of the file would give 0/0 for all four, so `cal_sso_param` stops with a message naming `topo_file` when the disk of a node holds no topography node (a file made for another grid, Section 5.2).
+- mu<sup>2</sup> = ⟨(h − ⟨h⟩)<sup>2</sup>⟩;
+- K = ⟨h<sub>x</sub><sup>2</sup> + h<sub>y</sub><sup>2</sup>⟩/2, L = ⟨h<sub>x</sub><sup>2</sup> − h<sub>y</sub><sup>2</sup>⟩/2, M = ⟨h<sub>x</sub>h<sub>y</sub>⟩, D = (L<sup>2</sup> + M<sup>2</sup>)<sup>1/2</sup>;
+- theta = atan2(M, L)/2, gamma<sup>2</sup> = (K − D)/(K + D), sigma<sup>2</sup> = K + D.
 
-The drag (`sso_drag`, the Japan Meteorological Agency 2019 form of Lott and Miller) is computed once per column at each node, for the velocity of every layer at the node's three edges. The blocking height Z<sub>block</sub> is where the integral of N/|**u**| downward from the subgrid peak height 3 mu reaches `H_crit` = 0.5. Each layer below Z<sub>block</sub> receives the blocking drag of its own height z, proportional to sigma/(2 mu) · sqrt((Z<sub>block</sub> − z)/(z + mu)) · |**u**| · **u** (`blocking_drag`, on by default); the gravity-wave drag, from the stratification and density averaged between mu and 2 mu, acts in layer 1 only (`wave_drag`, off by default). Each layer receives its own drag because the drag is a force on the flow at that height: the blocked flow below Z<sub>block</sub> is decelerated, the flow above it is not. With Held-Suarez physics the drag is added to the velocity trend of the physics split step (`trend_velo_sso`), one column at a time. Simple Physics computes the parameters but applies no SSO drag.
+They do not depend on the number of Domains (to round-off). At the `max_level` of the file nothing is below the grid scale, so all four are zero and there is no drag: a run whose `max_level` is that of the file has drag only where its grid is coarser. Make the file with a `max_level` above that of the run for drag everywhere. In the run `assign_NCAR_topo` gives each node the statistics of its own node and level.
+
+**Drag** (`sso_mod/sso_column`), for a mountain of height H = 3 mu above the mean topography of the cell, and the low-level flow: the means of the wind, N and the density between mu and 2 mu, each layer weighted with its part in that range.
+
+- *Blocked flow* (`blocking_drag`). Below the height z<sub>blk</sub> the air flows around the mountain: the integral of N/u<sub>p</sub> from H down to z<sub>blk</sub> is `H_crit` = 0.5, with u<sub>p</sub> the wind along the low-level flow. There du/dt = −C<sub>d</sub> max(5 − 1/r<sup>3</sup>, 0) sigma/(2 mu) ((z<sub>blk</sub> − z)/(z + mu))<sup>1/2</sup> (B cos<sup>2</sup>ψ + C sin<sup>2</sup>ψ) |u|u/2, with C<sub>d</sub> = 2, ψ the angle from the wind to theta, r the aspect ratio of the mountain as seen by the wind, B = 1 − 0.18 gamma − 0.04 gamma<sup>2</sup> and C = 0.48 gamma + 0.30 gamma<sup>2</sup>. The square root is averaged over each layer, so z<sub>blk</sub> may lie inside a layer.
+- *Gravity wave* (`wave_drag`). The air above z<sub>blk</sub> flows over the mountain and launches a wave with the stress rho |u| N ((H − z<sub>blk</sub>)/3)<sup>2</sup> sigma/mu G (B cos<sup>2</sup>ψ + C sin<sup>2</sup>ψ, (B − C) sinψ cosψ), along and across the low-level flow, G = 0.6. The stress is constant up to max(2 mu, z<sub>blk</sub>). Above, it cannot exceed the stress of a wave that brings the Richardson number down to 1/4, and it is zero above a critical level, where the wind along the stress changes sign. What is lost at a layer decelerates the flow over a depth of one vertical wavelength 2πu/N. The reference does not say where this depth lies; here it is centred on the layer. What is left at the top of the model leaves the column.
+
+Both are on by default. There is no drag where mu < 1 m.
+
+**In the time step.** The drag is a split step of its own (`sso_mod/sso_step`) after the physics, for both Held-Suarez and Simple Physics. The blocked flow drag is implicit in u (|u| at the start of the step), with the wave drag as a forcing. The three edges of a node take the drag of the node's column. The kinetic energy lost is not returned as heat.
 <a id="markdown-header-6-ocean-model-specifics"></a>
 ## 6. Ocean model specifics
 <a id="markdown-header-61-barotropic-baroclinic-mode-splitting"></a>
@@ -1587,7 +1591,7 @@ The two restrictions are those of the dynamics:
 
 **Consecutive split steps.** Each split step ends with coarse = restricted fine, so the next starts from a consistent state. No adapt runs between them, so the masks, and with them R<sub>p</sub> and R<sub>u</sub>, are the same linear operators throughout. The coarse change after several split steps is therefore Σ<sub>i</sub> R(δ<sub>i</sub>) = R(Σ<sub>i</sub> δ<sub>i</sub>): the restriction of the total fine increment. Each split step still closes with its own restriction and transform, because the next one reads values that only the transform makes consistent: the nodes at transitions, and the `TRSK`-only nodes it interpolates. In a time step these are:
 
-- at the step's start (`split_steps`): the column split step, which is vertical diffusion and TKE (ocean) or Simple Physics with its soil, or Held-Suarez forcing (atmosphere); then the test case's own split step (`split_step_case`: drake relaxation, jet nudging); then horizontal diffusion, if `diffusion_scheme` is `"split_step"`;
+- at the step's start (`split_steps`): the column split step, which is vertical diffusion and TKE (ocean) or Simple Physics with its soil, or Held-Suarez forcing (atmosphere); then the drag of the unresolved mountains (atmosphere, with `sso`, [Section 5.3](#markdown-header-53-subgrid-scale-orography)); then the test case's own split step (`split_step_case`: drake relaxation, jet nudging); then horizontal diffusion, if `diffusion_scheme` is `"split_step"`;
 - after the dynamics: the vertical remap when due (`remap_step`), a split step of its own. Its inverse transform runs first, because the dynamics' last transform was forward only and the remap reads every level. Its own transform is forward only, because the adapt follows.
 
 **Which columns a split step computes.** The computed nodes have mask ≥ `TRSK`. Nodes with mask from `TRSK` to below `ADJZONE` (the `TRSK`-only nodes) exist so that the dynamics' TRSK operators have complete stencils; their values are normally interpolated. A split step computes every node with mask ≥ `ADJZONE`, and of the `TRSK`-only nodes only those whose value is read before the inverse transform rebuilds them (`set_col` in `wavelet_mod`):

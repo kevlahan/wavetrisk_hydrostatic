@@ -5,7 +5,7 @@ max_level	   7              ! maximum level of resolution
 zlevels            30             ! number of vertical layers
 Nsoil              10             ! number of soil layers (used only if physics_type = Simple)
 NCAR_topo          F              ! use realistic topography (needs topo_file)		  
-sso                F              ! use SSO (subgrid scale orography) parameterization (Lott and Miller 1997) 
+sso                F              ! drag of the subgrid scale orography (SSO; needs NCAR_topo)
 topo_file          J05J07_120.0km ! smoothed NCAR topography file name
 topo_min_level     5              ! minimum topography level
 topo_max_level     7              ! maximum topography level

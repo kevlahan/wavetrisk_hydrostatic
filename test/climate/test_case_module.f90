@@ -17,13 +17,13 @@ module test_case_mod
 
   use arch_mod,                only : abort_run, n_process, rank
   use comm_mpi_mod,            only : get_timing, update_bdry
-  use domain_mod,              only : Domain, grid, sol, sol_mean, sso_param, topography, id_edge, idx
-  use domain_ops_mod,          only : apply, apply_bdry, apply_onescale_to_patch
+  use domain_mod,              only : Domain, grid, sol, sol_mean, topography, id_edge, idx
+  use domain_ops_mod,          only : apply_bdry, apply_onescale_to_patch
   use geom_mod,                only : cart2sph
   use horiz_diffusion_mod,     only : nu_scale, scalar_diffusion_flux, velo_diffusion
   use NCAR_topo_mod,           only : assign_NCAR_topo
   use physics_Held_Suarez_mod, only : cal_theta_eq, delta_T, delta_theta, k_a, k_f, k_s, sigma_b, T_mean, T_tropo
-  use sso_mod,                 only : blocking_drag, cal_sso_param, wave_drag
+  use sso_mod,                 only : blocking_drag, wave_drag
 
   use init_mod,                only : apply_initial_conditions, initialize_a_b_vert, initialize_dt_viscosity,  &
        initialize_thresholds, physics_scalar_flux, physics_velo_source, surf_geopot, z_coords, update, dump, load
@@ -373,6 +373,11 @@ contains
     read (fid,*) varname, resume_init
     close(fid)
 
+    if (sso .and. .not. NCAR_topo) then
+       if (rank == 0) write (0,'(/,a,/)') "ERROR: sso = T needs the topography of NCAR_topo = T ... aborting"
+       call abort_run
+    end if
+
     dt_write = dt_write * DAY
     time_end = time_end * DAY
     resume   = resume_init
@@ -585,14 +590,6 @@ contains
     call update_bdry (topography, NONE)
     call update_bdry (sol,        NONE) 
     call update_bdry (sol_mean,   NONE)
-
-    ! SSO parameters (requires topography)
-    if (NCAR_TOPO .and. sso) then
-       call apply (cal_sso_param, z_null)
-       
-       sso_param%bdry_uptodate = .false.
-       call update_bdry (sso_param, NONE)
-    end if
   end subroutine apply_initial_conditions_case
 
 
@@ -631,22 +628,6 @@ contains
     
     call update_bdry (topography, NONE)
     call update_bdry (sol_mean,   NONE)
-    
-    ! SSO parameters (requires topography)
-    if (NCAR_topo .and. sso) then
-       if (istep /= 0) then
-          do d = 1, size(grid)
-             do p = n_patch_old(d)+1, grid(d)%patch%length
-                call apply_onescale_to_patch (cal_sso_param, grid(d), p-1, z_null, 0, 1)
-             end do
-          end do
-       else ! need to set values over entire grid on restart
-          call apply_bdry (cal_sso_param, z_null, 0, 1)
-       end if
-       if (written) sso_param%bdry_uptodate = .false.
-       
-       call update_bdry (sso_param, NONE)
-    end if
   end subroutine update_case
 
 

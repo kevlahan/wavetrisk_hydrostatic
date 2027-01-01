@@ -16,7 +16,7 @@ module physics_Held_Suarez_mod
   use kind_mod, only : dp
   use shared_mod, only : MIN_LEVEL_PATCH ! first patch at MIN_LEVEL
   use shared_mod, only : DAY, EDGE, KELVIN, METRE, N_BDRY, N_VARIABLE, NONE, S_MASS, S_TEMP, S_VELO, &
-       grav_accel, kappa, p_0, p_top, sso, zlevels, z_null
+       grav_accel, kappa, p_0, p_top, zlevels, z_null
 
   use comm_mpi_mod,    only : Halo_Rows, update_bdry
   use diagnostics_mod, only : integrate_pressure_up
@@ -25,7 +25,6 @@ module physics_Held_Suarez_mod
   use domain_ops_mod,  only : compute_onescale_to_patch, compute_owned_onescale_to_patch
   use geom_mod,        only : cart2sph
   use init_mod,        only : surf_geopot
-  use sso_mod,         only : sso_drag
   use wavelet_mod,     only : split_col ! the split step's columns (Euler_split_step keeps only their increments)
   
   implicit none
@@ -50,8 +49,10 @@ module physics_Held_Suarez_mod
 
   real(dp), dimension(:), allocatable :: cos2_lat, sin2_lat ! cos^2 and sin^2 of the latitude of the nodes of one Domain
 
-  type(Float_Field), dimension(:,:), pointer :: sso_dq => null()   ! the trend trend_velo_sso adds the SSO drag to
+
 contains
+
+
   subroutine trend_physics_Held_Suarez (q, dq)
     ! Trend for Held-Suarez physics, a split step (Euler_split_step): computed only in the columns split_col flags (nodes
     ! with mask >= ADJZONE and the TRSK-only nodes a kept wavelet reads) and at the edges they own, the only increments
@@ -110,15 +111,6 @@ contains
           end do
           nullify (dmass, dtemp, dvelo, exner, mass, mean_m, mean_t, temp, velo)
        end do
-
-       ! SSO drag: computed once per column, layer k's trend added to layer k (trend_velo_sso)
-       if (sso) then
-          sso_dq => dq
-          do p = MIN_LEVEL_PATCH+1, grid(d)%patch%length
-             call compute_owned_onescale_to_patch (trend_velo_sso, grid(d), p-1, z_null, 0, 0)
-          end do
-          nullify (sso_dq)
-       end if
     end do
     dq%bdry_uptodate = .false.
   end subroutine trend_physics_Held_Suarez
@@ -225,33 +217,6 @@ contains
     
     dvelo(id_e) = - k_v * velo(id_e)
   end subroutine trend_velo
-
-
-  subroutine trend_velo_sso (dom, i, j, zlev, offs, dims)
-    ! Include SSO drag velocity trend. sso_drag gives the trend of every layer of the column at this node's edges,
-    ! drag(k,:) that of layer k (blocking drag in the blocked layers, wave drag in layer 1): each is added to its own
-    ! layer of the trend sso_dq (zlev is not used)
-
-    implicit none
-
-    type(Domain), intent(inout) :: dom
-    integer,      intent(in)    :: i, j, zlev
-    integer,      intent(in)    :: offs(N_BDRY+1) 
-    integer,      intent(in)    :: dims(2,N_BDRY+1)
-
-    integer                               :: d, id, k
-    integer,  dimension(1:EDGE)           :: id_e
-    real(dp), dimension(1:zlevels,1:EDGE) :: drag
-
-    d    = dom%id + 1
-    id   = idx (i, j, offs, dims)
-    id_e = id_edge (id)
-
-    drag = sso_drag (dom, i, j, z_null, offs, dims)
-    do k = 1, zlevels
-       sso_dq(S_VELO,k)%data(d)%elts(id_e) = sso_dq(S_VELO,k)%data(d)%elts(id_e) + drag(k,:)
-    end do
-  end subroutine trend_velo_sso
 
 
   subroutine cal_theta_eq (p, p_s, lat, theta_equil, k_T)

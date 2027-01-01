@@ -75,6 +75,7 @@ program make_NCAR_topo
   use integrate_mod
   use main_mod
   use NCAR_topo_mod
+  use sso_statistics_mod, only : cal_sso_statistics
   use time_integr_mod
   use test_case_mod
   use topo_grid_descriptor_mod
@@ -108,6 +109,7 @@ program make_NCAR_topo
   tol           = 0d0                         ! non-adaptive grid
   resume        = -1                          ! fresh start
   analytic_topo = .false.                     ! use analytic topography
+  sso           = .true.                      ! save the statistics of the subgrid scale orography as well
 
   ! Initialize functions
   call assign_functions
@@ -119,6 +121,7 @@ program make_NCAR_topo
  
   if (analytic_topo) then ! analytic topography (restricted from finest level)
      topo_file = "analytic_topo"
+     call apply_onescale (init_topo, max_level, z_null, 0, 1)
   else                    ! NCAR topography
      ! Write out grid coordinates for NCAR data
      write (jmin_txt,'(i2.2)') min_level
@@ -208,6 +211,9 @@ program make_NCAR_topo
      end do
   end do
   
+  ! Statistics of the subgrid scale orography at every level, from the heights and slopes at max_level
+  call cal_sso_statistics
+
   ! Check mass conservation
   fine_mass = integrate_hex (topo, z_null, max_level)
   do l = max_level-1, min_level, -1
@@ -218,8 +224,8 @@ program make_NCAR_topo
   ! Save topography data on all non-adaptive levels
   call save_topo
 
-  ! Delete temporary files
-  if (rank == 0) then
+  ! Delete temporary files (none with analytic topography)
+  if (rank == 0 .and. .not. analytic_topo) then
      write (del_files, '(a,a)') trim (topo_file)//'.nc ', trim (topo_desc)//'.nc'
      cmd = 'bash -c "\rm '//trim(del_files)//'"'
      call execute_command_line (trim (cmd))

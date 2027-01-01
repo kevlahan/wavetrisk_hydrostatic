@@ -37,6 +37,9 @@ module main_mod
   use mask_mod,           only : init_masks, keep_level
   use multi_level_mod,    only : trend_ml, free_layer_scratch
   use NCAR_topo_mod,      only : load_topo
+#ifdef PHYSICS
+  use sso_mod,            only : sso_step
+#endif
   use patch_mod,          only : PATCH_SIZE
   use refine_patch_mod,   only : add_second_level, comm_root_areas
   use remap_mod,          only : remap_vertical_coordinates
@@ -642,8 +645,9 @@ contains
 
   subroutine split_steps (h)
     ! The split steps of a time step of size h, at the start of the step, before the dynamics: vertical diffusion and the
-    ! TKE closure (ocean) or the physics (atmosphere), then a driver's own split step (split_step_case), then horizontal
-    ! diffusion (diffusion_scheme "split_step"). They act on the grid the last step's adapt set, and do not refine it
+    ! TKE closure (ocean) or the physics, then the mountain drag (atmosphere), then a driver's own split step
+    ! (split_step_case), then horizontal diffusion (diffusion_scheme "split_step"). They act on the grid the last step's
+    ! adapt set, and do not refine it
     implicit none
     real(dp), intent(in) :: h
 
@@ -677,6 +681,7 @@ contains
           call physics_simple_step (h)
           call split_step_end (sol(:,zmin:zlevels), wav_coeff(:,zmin:zlevels))
        end select
+       if (sso) call sso_step (h) ! drag of the subgrid scale orography
     end if
 #endif 
 
@@ -1311,6 +1316,7 @@ contains
           do l = min_level, max_level
              if (allocated (topography_data(l,d)%node)) deallocate (topography_data(l,d)%node)
              if (allocated (topography_data(l,d)%elts)) deallocate (topography_data(l,d)%elts)
+             if (allocated (topography_data(l,d)%sso))  deallocate (topography_data(l,d)%sso)
           end do
        end if
     end do

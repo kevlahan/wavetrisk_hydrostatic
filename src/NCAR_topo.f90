@@ -3,11 +3,11 @@ module NCAR_topo_mod
   ! Routines to assign, load and save NCAR topography data.
 
   use kind_mod,   only : dp
-  use shared_mod, only : N_BDRY, N_GLO_DOMAIN, NONE, max_level, min_level, topo_file, topo_min_level, topo_max_level, z_null
+  use shared_mod, only : N_BDRY, N_GLO_DOMAIN, NONE, max_level, min_level, sso, topo_file, topo_min_level, topo_max_level, z_null
 
   use arch_mod,       only : abort_run, barrier, glo_id, n_process, rank
   use comm_mpi_mod,   only : update_bdry
-  use domain_mod,     only : Domain, grid, exner_fun, idx, topography, topography_data, mass, scalar, velo1, velo2
+  use domain_mod,     only : Domain, grid, exner_fun, idx, sso_param, topography, topography_data, mass, scalar, velo1, velo2
   use domain_ops_mod, only : apply_onescale_to_patch
   use geom_mod,       only : dist
   use patch_mod,      only : PATCH_SIZE
@@ -31,7 +31,7 @@ contains
   
   subroutine save_topo
     ! Save topography data
-    ! (one file per domain and per level)
+    ! (one file per domain and per level, and with sso a second one with the statistics sso_param of the same nodes)
     !
     ! !! saves topgraphy data on a non-adaptive grid !!
     !
@@ -69,6 +69,14 @@ contains
           end do
           nullify (mass, scalar, velo1, velo2)
           close (10)
+
+          if (sso) then
+             open (unit=10, file=trim(topo_file)//'.sso.'//l2//'.'//d5, form="UNFORMATTED", action='WRITE', status='REPLACE')
+             do j = 1, grid(d)%lev(l)%length
+                call apply_onescale_to_patch (write_sso, grid(d), grid(d)%lev(l)%elts(j), z_null, 0, 1)
+             end do
+             close (10)
+          end if
        end do
     end do
 
@@ -82,6 +90,7 @@ contains
     write (6, '(a,a)') 'Saving topography file ', archive
 
     files = trim(topo_file) // '.??.????? ' // trim(filename)
+    if (sso) files = files // ' ' // trim(topo_file) // '.sso.??.?????'
 
     cmd = 'gtar czf ' // archive // ' ' // files // ' --remove-files'
     call execute_command_line (cmd)
@@ -113,6 +122,24 @@ contains
   end subroutine write_topo
 
 
+  subroutine write_sso (dom, i, j, zlev, offs, dims)
+    ! Write out the statistics of the subgrid scale orography
+    implicit none
+
+    type(Domain), intent(inout) :: dom
+    integer,      intent(in)    :: i, j, zlev
+    integer,      intent(in)    :: offs(N_BDRY+1)
+    integer,      intent(in)    :: dims(2,N_BDRY+1)
+
+    integer :: d, id, v
+
+    d  = dom%id+1
+    id = idx (i, j, offs, dims) + 1
+
+    write (10) (sso_param(v)%data(d)%elts(id), v = 1, size (sso_param))
+  end subroutine write_sso
+
+
   subroutine load_topo
     ! Read topography data from for restart
     ! (one file per domain)
@@ -123,6 +150,7 @@ contains
     implicit none
 
     integer         :: d, d_glo, i, ii, l, r
+    logical         :: found
     character(9999) :: filename
     character(:), allocatable :: archive, cmd, files
 
@@ -183,13 +211,30 @@ contains
              read (10) topography_data(l,d)%node(ii), topography_data(l,d)%elts(i:i+3)
           end do
           close (10)
+
+          if (sso) then
+             write (filename, '(a,a,i2.2,a,i5.5)') trim (topo_file), '.sso.', l, '.', d_glo
+             inquire (file=trim (filename), exist=found)
+             if (.not. found) then
+                write (0,'(/,3a,/)') "ERROR: sso = T, but topography file ", trim (topo_file), &
+                     " has no statistics of the subgrid scale orography: make it again with make_NCAR_topo ... aborting"
+                call abort_run
+             end if
+             allocate (topography_data(l,d)%sso(1:4*topo_count(l,d_glo)))
+             open (unit=10, file=trim (filename), form="UNFORMATTED", action='READ', status='OLD')
+             do ii = 1, topo_count(l,d_glo)
+                i = 4*(ii-1) + 1
+                read (10) topography_data(l,d)%sso(i:i+3)
+             end do
+             close (10)
+          end if
        end do
     end do
 
     ! Remove temporary files
     call barrier ! do not delete files before everyone has read them
     if (rank == 0) then
-       files = trim(topo_file) // '.??.????? ' // trim(topo_file) // '.count'
+       files = trim(topo_file) // '.??.????? ' // trim(topo_file) // '.sso.??.????? ' // trim(topo_file) // '.count'
        cmd   = '\rm -f ' // files
        call execute_command_line (cmd)
     end if
@@ -198,7 +243,9 @@ contains
 
   subroutine assign_NCAR_topo (dom, i, j, zlev, offs, dims)
     ! Assign topography data to topography structure for simulation
-    ! Sets topography height and surface pressure from the nearest node of the topography file at the node's level.
+    ! Sets topography height and surface pressure from the nearest node of the topography file at the node's level, and with sso
+    ! the statistics sso_param of the subgrid scale orography. These are read at the nodes of the patch itself only (sso_mod),
+    ! so the caller need not exchange them.
     ! Stops if a node of the patch itself (not a halo copy, which the file of this domain need not hold) is farther than
     ! topo_dist_max from that nearest node: the file does not belong to this grid
 
@@ -209,7 +256,7 @@ contains
     integer,      intent(in)    :: offs(N_BDRY+1)
     integer,      intent(in)    :: dims(2,N_BDRY+1)
 
-    integer                             :: d, id, ii, jj, l, n_topo
+    integer                             :: d, id, ii, jj, l, n_topo, v
     real(dp), dimension(:), allocatable :: distance
 
     d  = dom%id + 1
@@ -241,6 +288,11 @@ contains
     ii = 4*(jj-1) + 1
     topography%data(d)%elts(id) = topography_data(l,d)%elts(ii)
     dom%surf_press%elts(id)     = topography_data(l,d)%elts(ii+3)
+    if (sso) then
+       do v = 1, size (sso_param)
+          sso_param(v)%data(d)%elts(id) = topography_data(l,d)%sso(ii+v-1)
+       end do
+    end if
   end subroutine assign_NCAR_topo
 
   

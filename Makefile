@@ -328,6 +328,7 @@ SRC = kind.f90 \
       remap.f90 \
       std_atm_profile.f90 \
       sso.f90 \
+      sso_statistics.f90 \
       topo_grid_descriptor.f90
 
 # =========================

@@ -144,6 +144,7 @@
 !      982          state, vertical diffusion  s -1..+2, u -1..+1 Kv over (-1,2); shear
 !      983, 984     tke; Kv                    -1..+2; -1..+1     Kv over (-1,2); both ends of an edge
 !      978          velocity, Simple physics   -1..+1             wind of a column; +1 at the poles
+!      942          velocity, mountain drag    -1..0              wind of a column (sso_mod)
 !      900, 979     remap: mass; thresholds    0..+1              both ends of an edge; triangle averages
 !      829, 830, 910, 932-940 2D fields        -1..+1             two ends of an edge; divergence at the poles
 !    At the extra-row visits of the inverse transform (parent in row +1) Interp_outer_velo reads the parent velocity at row
