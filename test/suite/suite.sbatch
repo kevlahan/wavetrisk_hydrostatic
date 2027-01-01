@@ -7,7 +7,7 @@
 # (on bbserv: a Zen 3 node, -x bb13; WORK must already hold the builds and the day-1 run cH0, made by the first job).
 set -u
 # SU_MODULES replaces the module list, e.g. another compiler to check a new installation against the stored references
-module --force purge; module load ${SU_MODULES:-spack/1.2 gcc/16.2.0 mvapich/4.1 openblas netcdf-fortran}
+module --force purge; module load ${SU_MODULES:-spack/1.2 gcc/16.2.0 mvapich/4.1 openblas netcdf-fortran shtools}
 export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
 for v in SLURM_CPUS_PER_TASK SLURM_NTASKS_PER_NODE SLURM_TASKS_PER_NODE SLURM_CPU_BIND SLURM_CPU_BIND_LIST \
          SLURM_CPU_BIND_TYPE SLURM_DISTRIBUTION; do unset $v || true; done

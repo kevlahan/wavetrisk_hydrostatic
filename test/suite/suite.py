@@ -16,12 +16,14 @@ Groups (default: all but valgrind):
   poison     ZERO_POISON builds: no NaN reaches a computed node, results identical to the plain build
   halo       HALO_POISON builds: the halo slots that an exchange leaves out hold NaN, 1e30 or -1e30: results identical to the
              plain build; and, as a control, not identical when an exchange leaves out one row too many
+  spectra    the program spherical_harmonics: the energy spectrum and the spectral flux of a flow
+             for which they are known exactly
   reference  stored results (test/suite/ref): bitwise on the machine and build that stored them, else within tolerances
   valgrind   Memcheck: climate J5J7 and drake, a few steps with a save and a restart (slow: not in the default set)
 
 The self-consistency tests compare bitwise and hold on any machine and compiler. Every run's directory is kept in
 WORK/runs/<run> (run.log, thr.txt, energy.txt, checkpoints) for inspection."""
-import argparse, gzip, os, re, shutil, struct, subprocess, sys, threading, time
+import argparse, gzip, math, os, re, shutil, struct, subprocess, sys, tarfile, threading, time
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -101,6 +103,11 @@ run('hH-X', 'climate-J5-halo', 'climate', 64, dict(HS, dt_write=NOSAVE, resume=1
     {'WT_HALO_POISON': '1e30', 'WT_HALO_ROWS': '1 3'}, src=('cH0', 1), group='halo', nsteps=10)
 run('hT-X', 'drake-J6-halo', 'drake', 64, dict(DR, dt_write=NOSAVE),
     {'WT_TKE': '1', 'WT_HALO_POISON': '1e30', 'WT_HALO_ROWS': '2 1'}, group='halo', nsteps=10)
+# spectra: the program spherical_harmonics on the first checkpoint of dO-A (adaptive J6J7), its velocity replaced by an exact flow
+# (WT_FLOW=1); two resolutions, and two task counts
+for r, n, l, nl in (('sp6', 16, 6, 280), ('sp6-T', 7, 6, 280), ('sp7', 16, 7, 560)):
+    run(r, 'spherical_harmonics-J6', 'spherical_harmonics', n, dict(test_case='drake', max_level=7, zlevels=60, level_fill=l, N=nl),
+        {'WT_FLOW': '1'}, src=('dO-A', 'first'), group='spectra')
 # valgrind Memcheck: a save, then a restart from it on fewer tasks
 run('vC', 'climate-J5', 'climate', 8, dict(HS, dt_write=0.0024, resume=1), src=('cH0', 1), group='valgrind', nsteps=4, vg=True)
 run('vC-R', 'climate-J5', 'climate', 4, dict(HS, dt_write=0.0024), src=('vC', 'first'), group='valgrind', nsteps=2, vg=True)
@@ -149,10 +156,12 @@ def prepare(r):
         f = [p for p in ck_files(sd) if re.search(rf'_checkpoint_{k:04d}\b', p.name)]
         if not f: raise RuntimeError(f'no checkpoint {k} in {s}')
         for p in f: shutil.copy2(p, d / p.name)
-        inp['resume'] = k
-        if 'WT_NSTEPS' not in r['env']:   # a restart runs to the end of its source run
+        if r['case'] == 'spherical_harmonics': inp['cp_beg'] = inp['cp_end'] = k
+        else: inp['resume'] = k
+        if 'WT_NSTEPS' not in r['env'] and r['case'] != 'spherical_harmonics':   # a restart runs to the end of its source run
             r['env']['WT_NSTEPS'] = str(len(rows_after_save(s, k)))
-    tmpl = (W / 'tree' / 'test' / r['case'] / 'test_case.in').read_text()
+    tmpl = 'spherical_harmonics.in' if r['case'] == 'spherical_harmonics' else 'test_case.in'
+    tmpl = (W / 'tree' / 'test' / r['case'] / tmpl).read_text()
     (d / 'test_case.in').write_text(sub_inp(tmpl, inp))
     return d
 
@@ -490,6 +499,74 @@ def halo_vtk(label, v, a):   # both runs export: the export files too
 TOL = dict(thr=1e-8, thr_mass_drake=1e-5, dof=0.01, dt=1e-6, ke=1e-8, tke=1e-6)
 
 
+# The flow of the group spectra (harness.py, wt_flow): u = r x grad (psi) + grad (chi) on the unit sphere. Kinetic energy of
+# degree l (mean over the sphere), from the components psi_l and chi_l: l (l+1)/2 <psi_l^2 + chi_l^2>. Spectral flux through
+# degree l times the radius: - sum_(n <= l) < u_n . N >, N = - vorticity r x u - grad (u^2/2); from degree 6 on it is
+# - <u^2/2 div u>, since psi and chi have no degree above 5. Computed by Gauss quadrature, exact for polynomials
+EXACT_E = [0.0, 2.448979591836730e-03, 3.574829931972821e-01, 4.698412698412686e-02, 5.442176870748286e-02,
+           1.896516182230466e-02]
+EXACT_PI = [0.0, 2.374768089053781e-03, -1.672042243470823e-02, -5.620094191522747e-02, 4.474890189176101e-03,
+            2.213342213342214e-02]
+SPECTRA_TOL = {'sp6': 4e-3, 'sp6-T': 4e-3, 'sp7': 1e-3}   # largest error over all degrees, relative to the largest exact value
+
+
+def read_spectra(t):   # {(layer, 'u' or 'flux'): column of values, degrees 0, 1, ...}
+    out = {}
+    with tarfile.open(W / 'runs' / t / 'su_spec.tgz') as z:
+        for m in z.getmembers():
+            f = re.fullmatch(r'su_\d{4}_(\d{4})_(u|flux)_spec', m.name.split('/')[-1])
+            if f: out[int(f[1]), f[2]] = [float(x.split()[1]) for x in z.extractfile(m).read().decode().splitlines()]
+    return out
+
+
+def spectra_run(label, t):   # the results of run t, or None after a FAIL
+    r = RES.get(t, dict(rc=-1, err='not run'))
+    lg = rd(t) or ''
+    if r.get('err') or r['rc'] != 0 or re.search(r'\bnan\b', lg, re.I) or not (W / 'runs' / t / 'su_spec.tgz').exists():
+        tail = ' / '.join(x.strip() for x in lg.splitlines()[-3:])
+        verdict(label, False, [f'{t} rc={r["rc"]}, no spectra or NaN: {r.get("err") or tail[:200]}']); return None
+    s = read_spectra(t); want = {(k, v) for k in range(1, RUNS[t]['inp']['zlevels'] + 1) for v in ('u', 'flux')}
+    if set(s) != want: verdict(label, False, [f'{t}: {len(want - set(s))} of {len(want)} spectra missing']); return None
+    return s
+
+
+def spectra_error(s, radius=6371.229e3 / 6):   # largest relative error over layers and degrees: energy spectrum, flux
+    e = {}
+    for (k, v), x in s.items():
+        ex = list(EXACT_E) + [0.0] * len(x) if v == 'u' else [p / radius for p in EXACT_PI + [EXACT_PI[-1]] * len(x)]
+        m = max(abs(y) for y in ex)
+        for l, y in enumerate(x):
+            d = abs(y - ex[l]) / m
+            if not d <= e.get(v, (-1.0,))[0]: e[v] = (d, k, l)   # NaN is kept as the largest error
+    return e
+
+
+def spectra_exact(label, coarse, fine):   # both runs within the tolerance, and second-order convergence between them
+    msg, ok, err = [], True, {}
+    for t in (coarse, fine):
+        s = spectra_run(label, t)
+        if s is None: return
+        err[t] = spectra_error(s)
+        for v, name in (('u', 'energy spectrum'), ('flux', 'spectral flux')):
+            d, k, l = err[t][v]; good = d <= SPECTRA_TOL[t]; ok &= good
+            msg.append(f'level {RUNS[t]["inp"]["level_fill"]} {name}: largest error {d:.1e} (layer {k}, degree {l})'
+                       + ('' if good else f' > {SPECTRA_TOL[t]:.0e}'))
+    for v in ('u', 'flux'):
+        a, b = err[coarse][v][0], err[fine][v][0]
+        order = math.log2(a / b) if a > 0 and b > 0 else float('nan')
+        ok &= order >= 1.5; msg.append(f'order of convergence {order:.1f} ({v})' + ('' if order >= 1.5 else ' < 1.5'))
+    verdict(label, ok, msg)
+
+
+def spectra_same(label, a, b):   # the same numbers on two task counts
+    x, y = spectra_run(label, a), None
+    if x is not None: y = spectra_run(label, b)
+    if y is None: return
+    bad = [q for q in sorted(x) if x[q] != y[q]]
+    verdict(label, not bad, [f'{len(x)} spectra identical' if not bad else
+                             f'{len(bad)} of {len(x)} spectra differ, first: layer {bad[0][0]}, {bad[0][1]}'])
+
+
 def store_ref():
     bad = [(t, m) for t in REFERENCE_RUNS for ok, m in (ok_run(t),) if not ok]
     if bad:   # all or none: BUILDINFO names one build for every reference
@@ -642,13 +719,16 @@ TESTS = {
         ('halo 1e30 drake TKE on: restart on 24 tasks == uninterrupted run', restart, ('hT-R', 'dT-A'), {}),
         ('halo control climate: one row too few is found', halo_control, ('hH-X', 'cH-B'), {}),
         ('halo control drake: one row too few is found', halo_control, ('hT-X', 'dT-B'), {})],
+    'spectra': [
+        ('spectra of an exact flow, 60 layers, levels 6 and 7', spectra_exact, ('sp6', 'sp7'), {}),
+        ('spectra of an exact flow: 7 tasks == 16 tasks', spectra_same, ('sp6-T', 'sp6'), {})],
     'reference': [(f'reference {t}', reference, (t,), {}) for t in REFERENCE_RUNS],
     'valgrind': [('valgrind climate HS J5J7, 8 tasks, save', valgrind, ('vC',), {}),
                  ('valgrind climate HS J5J7, restart on 4 tasks', valgrind, ('vC-R',), {}),
                  ('valgrind drake TKE on, 12 layers, 8 tasks, save', valgrind, ('vD',), {}),
                  ('valgrind drake TKE on, restart on 4 tasks', valgrind, ('vD-R',), {})],
 }
-DEFAULT = ['climate', 'minimal', 'layout', 'drake', 'poison', 'halo', 'reference']
+DEFAULT = ['climate', 'minimal', 'layout', 'drake', 'poison', 'halo', 'spectra', 'reference']
 
 
 def needed(groups):   # runs the groups' tests read, and their sources
@@ -702,7 +782,8 @@ def main():
     t0 = time.time()
     if A.analyse_only:
         for t in names:
-            lg = rd(t); RES[t] = dict(rc=0 if lg and 'Total cpu time' in lg else 1, wall=0)
+            lg = rd(t); done = lg and 'Total cpu time' in lg or (W / 'runs' / t / 'su_spec.tgz').exists()
+            RES[t] = dict(rc=0 if done else 1, wall=0)
     else:
         print(f'{len(names)} runs on up to {A.cores} cores: {" ".join(names)}', flush=True)
         schedule(names)

@@ -10,6 +10,8 @@
 #   WORK/bin/climate-J5-poison  climate, PARAM=param_J5, ZERO_POISON=true
 #   WORK/bin/drake-J6-halo      drake,   PARAM=param_J6, HALO_POISON=true
 #   WORK/bin/climate-J5-halo    climate, PARAM=param_J5, HALO_POISON=true
+#   WORK/bin/spherical_harmonics-J6  spherical_harmonics, PARAM=param_J6; without SHTOOLS it is SKIPPED, and the group
+#                               spectra then fails if it is run
 # All with the default optimized build (DEBUG=false). The grids (data/grids.tar.xz) are unpacked to WORK/grids unless
 # that directory exists. WORK/bin/BUILDINFO records the tree, the compiler and the executables' checksums.
 # The repository is never modified. Load the compiler and MPI modules first (manual, section 1).
@@ -30,6 +32,8 @@ one() { # case param check (plain, poison: ZERO_POISON, halo: HALO_POISON)
   case $3 in poison) opt=ZERO_POISON=true;; halo) opt=HALO_POISON=true;; esac
   cp -a "$W/tree" "$d"
   ( cd "$d" && make -j$J TEST_CASE=$1 PARAM=param_$2 DEBUG=false $opt > build.log 2>&1 ) || {
+    [ $1 = spherical_harmonics ] && grep -qi 'shtools.*no such file\|cannot find -lSHTOOLS\|library.*SHTOOLS.*not found' "$d/build.log" && {
+      echo "BUILD $tag SKIPPED: SHTOOLS not found (the group spectra needs it)"; return 0; }
     echo "BUILD $tag FAILED (log $d/build.log):"; grep -m5 -B2 -A6 -i 'error' "$d/build.log"; return 1; }
   local exe=$d/build/$1-param_$2-false$x/$1
   grep -q -- '-ffp-contract=off' "$d/build.log" && ! grep -q -- '-O3' "$d/build.log" || {
@@ -40,7 +44,7 @@ one() { # case param check (plain, poison: ZERO_POISON, halo: HALO_POISON)
 }
 t0=$(date +%s)
 for c in "drake J6 plain" "climate J5 plain" "climate J5_640 plain" "drake J6 poison" "climate J5 poison" \
-         "drake J6 halo" "climate J5 halo"; do
+         "drake J6 halo" "climate J5 halo" "spherical_harmonics J6 plain"; do
   one $c > "$W/build-$(echo $c | tr ' ' -).out" 2>&1 &
 done
 wait
@@ -52,4 +56,4 @@ cat "$W"/build-*.out
   grep -h '^BUILD' "$W"/build-*.out
 } > "$W/bin/BUILDINFO"
 cat "$W/bin/BUILDINFO"
-! grep -q 'FAILED\|FLAGS' "$W"/build-*.out && [ "$(cat "$W"/build-*.out | grep -c '^BUILD .* ok ')" -eq 7 ]
+! grep -q 'FAILED\|FLAGS' "$W"/build-*.out && [ "$(cat "$W"/build-*.out | grep -c '^BUILD .* ok \|SKIPPED')" -eq 8 ]
