@@ -36,7 +36,6 @@ contains
     initialize_thresholds    => initialize_thresholds_case
     physics_scalar_flux      => physics_scalar_flux_case
     physics_velo_source      => physics_velo_source_case
-    set_thresholds           => set_thresholds_case
     surf_geopot              => surf_geopot_case
     update                   => update_case
     z_coords                 => z_coords_case
@@ -294,29 +293,6 @@ contains
     u = u_0*cos(sigma_v)**1.5*sin(2*lat)**2 + u_p*exp(-(rgrc/R_pert)**2)  ! Zonal velocity component
     v = 0.0_8         ! Meridional velocity component
   end subroutine vel_fun
-
-  subroutine set_thresholds_case
-    ! Set thresholds dynamically (trend or sol must be known)
-    use lnorms_mod
-    use wavelet_mod
-    implicit none
-    real(8), dimension(1:N_VARIABLE,1:zlevels) :: threshold_new
-    character(3), parameter                    :: order = "inf"
-
-    if (default_thresholds) then ! Initialize once
-       threshold_new = threshold_def
-    else
-       call cal_lnorm (order)
-       threshold_new = max (tol*lnorm, threshold_def) ! Avoid very small thresholds before instability develops
-       threshold_new = tol*lnorm
-    end if
-
-    if (istep >= 10) then
-       threshold = 0.01*threshold_new + 0.99*threshold
-    else
-       threshold = threshold_new
-    end if
-  end subroutine set_thresholds_case
 
   subroutine initialize_a_b_vert_case
     implicit none

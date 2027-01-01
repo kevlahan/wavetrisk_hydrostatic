@@ -77,7 +77,6 @@ contains
     initialize_thresholds    => initialize_thresholds_case
     physics_scalar_flux      => physics_scalar_flux_case
     physics_velo_source      => physics_velo_source_case
-    set_thresholds           => set_thresholds_case
     surf_geopot              => surf_geopot_case
     update                   => update_case
     z_coords                 => z_coords_case
@@ -898,36 +897,6 @@ contains
          '*********************************************************************&
          &************************************************************'
   end subroutine print_density
-
-  subroutine set_thresholds_case
-    ! Set thresholds dynamically (trend or sol must be known)
-    use lnorms_mod
-    use wavelet_mod
-    implicit none
-    integer                                 :: k
-    real(8), dimension(1:N_VARIABLE,1:zmax) :: threshold_new
-    character(3), parameter                 :: order = "inf"
-
-    if (default_thresholds) then ! initialize once
-       threshold = threshold_def
-    else
-       call cal_lnorm (order)
-       threshold_new = tol * lnorm
-       
-       ! Correct very small values
-       do k = 1, zmax
-          if (threshold_new(S_MASS,k) < threshold_def(S_MASS,k)/10) threshold_new(S_MASS,k) = threshold_def(S_MASS,k)
-          if (threshold_new(S_TEMP,k) < threshold_def(S_TEMP,k)/10) threshold_new(S_TEMP,k) = threshold_def(S_TEMP,k)
-          if (threshold_new(S_VELO,k) < threshold_def(S_VELO,k)/10) threshold_new(S_VELO,k) = threshold_def(S_VELO,k)
-       end do
-       
-       if (istep >= 10) then
-          threshold = 0.01*threshold_new + 0.99*threshold
-       else
-          threshold = threshold_new
-       end if
-    end if
-  end subroutine set_thresholds_case
 
   subroutine initialize_thresholds_case
     ! Set default thresholds based on dimensional scalings of norms
