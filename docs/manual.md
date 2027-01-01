@@ -1,6 +1,6 @@
-# WAVETRISK 3.0.1
+# WAVETRISK 3.1
 ## Users manual and code description
-2026-12-23
+2027-01-01
 
 **Nicholas Kevlahan** 															 
 
