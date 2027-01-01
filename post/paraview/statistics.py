@@ -32,8 +32,9 @@
 # --layer-order top-to-bottom --g 9.80616 --rho-0 1030
 # --pressure-density in-situ (default: Density*g*dz); reference is a comparison option.
 # --surface-pressure 0 sets surface gauge pressure in Pa.
-# --height-field Geopot_Height uses exported physical centre z for derivatives;
-# otherwise heights are reconstructed from dz below a flat surface z=0.
+# Heights are reconstructed from dz below the sea-surface height, the field Eta of the files, which must be present:
+# its pressure rho_0*g*Eta is most of the reduced pressure below the surface layers. --flat-surface leaves it out
+# (surface at z=0): the pressure is then not the one that balances the flow, and -d_z<p'w'> is wrong at every depth.
 # --penalization-max 0.01 leaves out land: only cells with Penalization below this value are used
 # (if the field is present). Land columns are thin (porosity), so their pressure differs from the ocean
 # by up to 10^5 Pa and even a very small w there dominates <p'w'>. Use inf to include land.
@@ -100,12 +101,12 @@ ENERGY_TERMS = [
 
 
 def reconstruct_hydrostatic(dz, density, gravity, reference_density,
-                            pressure_density="in-situ", surface_pressure=0.0):
+                            pressure_density="in-situ", surface_pressure=0.0, surface_height=0.0):
     """Top-to-bottom arrays. Integrate upward then impose p_surface.
 
     dp/dz=-rho*g. Each column has its own pressure integration constant.
     Density is piecewise constant within each layer. Returns centre and edge p,
-    and centre z relative to a flat surface at z=0. No bottom p=0 assumption.
+    and centre z, with the surface at z=surface_height. No bottom p=0 assumption.
     """
     dz = np.asarray(dz, dtype=float)
     density = np.asarray(density, dtype=float)
@@ -123,11 +124,11 @@ def reconstruct_hydrostatic(dz, density, gravity, reference_density,
         edges[k] = edges[k + 1] - jumps[k]
         z_edges[k] = z_edges[k + 1] + dz[k]
     edges += surface_pressure - edges[0].copy()
-    z_edges -= z_edges[0].copy()
+    z_edges += surface_height - z_edges[0].copy()
     return (edges[:-1] + edges[1:]) / 2, edges, (z_edges[:-1] + z_edges[1:]) / 2
 
 
-def energy_profile(dz, density, u, v, w, area, options, heights=None):
+def energy_profile(dz, density, u, v, w, area, options, surface_height=0.0):
     """Return mean height and the five instantaneous diagnostics.
 
     Pressure retains full density by default. Its profile convergence uses
@@ -135,9 +136,7 @@ def energy_profile(dz, density, u, v, w, area, options, heights=None):
     """
     pressure, edges, z = reconstruct_hydrostatic(
         dz, density, options.g, options.rho_0,
-        options.pressure_density, options.surface_pressure)
-    if heights is not None:
-        z = heights
+        options.pressure_density, options.surface_pressure, surface_height)
     weights = area / np.sum(area, axis=1, keepdims=True)
     def average(x):
         return np.sum(weights * x, axis=1)
@@ -160,8 +159,8 @@ def energy_profile(dz, density, u, v, w, area, options, heights=None):
 
 def energy_snapshot(run, layers, t, lat1, lat2, options):
     """Mean height and the five instantaneous diagnostics of one snapshot."""
-    fields = {name: [] for name in ("dz", "Density", "u", "v", "w", "Area", "z")}
-    reference_xy = None
+    fields = {name: [] for name in ("dz", "Density", "u", "v", "w", "Area")}
+    reference_xy, surface_height = None, 0.0
     for k in layers:
         path = Path(f"{run}_tri_lonlat_{k:03d}_{t:04d}.vtp").expanduser()
         print(f"Processing file: {path}", flush=True)
@@ -173,7 +172,7 @@ def energy_snapshot(run, layers, t, lat1, lat2, options):
         def values(name):
             a = get_vertical_velocity(cells) if name == "w" else cells.GetArray(name)
             if a is None or a.GetNumberOfComponents() != 1:
-                raise ValueError(f"{path}: missing scalar {name} (w requires Vertical_Velocity)")
+                raise ValueError(f"{path}: missing scalar {name} (w requires Vertical_Velocity; Eta: see --flat-surface)")
             vals = vtk_to_numpy(a).astype(float)
             if not np.all(np.isfinite(vals)):
                 raise ValueError(f"{path}: non-finite {name}")
@@ -188,17 +187,16 @@ def energy_snapshot(run, layers, t, lat1, lat2, options):
         xy = vtk_to_numpy(centers.GetOutput().GetPoints().GetData())[active, :2].astype(float)
         if reference_xy is None:
             reference_xy = xy
+            if not options.flat_surface:
+                surface_height = values("Eta")[active]
         elif xy.shape != reference_xy.shape or not np.allclose(xy, reference_xy, rtol=0, atol=1e-8):
             raise ValueError(f"{path}: layer columns do not align; remap to a common horizontal grid first")
         for key, name in (("dz", "dz"), ("Density", "Density"),
                           ("u", "Velocity_Zonal"), ("v", "Velocity_Meridional"),
                           ("w", "w"), ("Area", "Area")):
             fields[key].append(values(name)[active])
-        if options.height_field:
-            fields["z"].append(values(options.height_field)[active])
-    heights = np.array(fields["z"]) if options.height_field else None
     return energy_profile(*(np.array(fields[key]) for key in
-                            ("dz", "Density", "u", "v", "w", "Area")), options, heights)
+                            ("dz", "Density", "u", "v", "w", "Area")), options, surface_height)
 
 
 def energy_snapshots(run, layers, times, lat1, lat2, options):
@@ -235,10 +233,10 @@ def write_energy_diagnostics(output, run, k1, k2, t1, t2, lat1, lat2, options):
     output.write(f"# Latitudes {min(lat1, lat2)} to {max(lat1, lat2)} degrees; snapshots {t1} to {t2}; layers {k1} to {k2}.\n")
     output.write("# ProfileConvergence is a derivative versus mean layer height, not a conservative moving-layer budget.\n")
     output.write("# Three-point nonuniform derivatives, one-sided endpoints; two layers use secants.\n")
-    output.write("# Height: " + (options.height_field or "reconstructed from dz below flat z=0 surface") + "\n")
+    output.write("# Height: " + ("reconstructed from dz below " + ("a flat surface z=0: pressure of the sea-surface height left out" if options.flat_surface
+                                                                            else "the sea-surface height Eta")) + "\n")
     output.write("# Pressure reference mode excludes density-anomaly contributions to hydrostatic pressure.\n")
     output.write("# Pressure fluxes use reduced p_d=p+rho_0*g*z; density anomalies retained by default.\n")
-    output.write("# If surface elevation varies, provide --height-field with physical z to retain free-surface pressure effects.\n")
     output.write("# These five terms describe pressure transport, buoyancy conversion and vertical EKE advection, not a complete EKE budget.\n")
     energy_indices = list(range(1, len(ENERGY_TERMS)))
     height_index = 0
@@ -453,7 +451,7 @@ if (len(sys.argv)<13) :
     print("EnergyDiagnostics requires avg and a complete water column with at least two layers.")
     print("Layer numbering defaults to bottom-to-top; use --layer-order top-to-bottom to override.")
     print("Options: --g 9.80616 --rho-0 1030 --pressure-density in-situ --surface-pressure 0")
-    print("Optional: --height-field Geopot_Height (physical centre height in metres).")
+    print("Optional: --flat-surface leaves out the pressure of the sea-surface height (field Eta).")
     print("Optional: --penalization-max 0.01 leaves out land cells; inf includes them.")
     print("Optional: --nproc N processes N snapshots at a time.")
     print("field      = Field to analyze: \n \
@@ -497,7 +495,7 @@ if field_type == "EnergyDiagnostics":
     parser.add_argument("--pressure-density", choices=("reference", "in-situ"), default="in-situ")
     parser.add_argument("--surface-pressure", type=float, default=0.0, help="constant surface gauge pressure in Pa")
     parser.add_argument("--layer-order", choices=("top-to-bottom", "bottom-to-top"), default="bottom-to-top")
-    parser.add_argument("--height-field", default=None, help="optional cell-centre physical z in m; otherwise reconstruct from dz below z=0")
+    parser.add_argument("--flat-surface", action="store_true", help="leave out the pressure of the sea-surface height (field Eta)")
     parser.add_argument("--penalization-max", type=float, default=0.01, help="use only cells with Penalization below this value (inf: include land)")
     parser.add_argument("--nproc", type=int, default=1, help="number of snapshots to process at a time")
     energy_options = parser.parse_args(sys.argv[13:])
