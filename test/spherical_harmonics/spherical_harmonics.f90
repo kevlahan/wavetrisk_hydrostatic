@@ -11,7 +11,8 @@ module spherical_harmonics_procs_mod
   implicit none
 contains
   subroutine cal_nl (dom, i, j, zlev, offs, dims)
-    ! Nonlinear terms for energy flux computation
+    ! Nonlinear terms of the velocity equation for the energy flux: - q (h u)^perp - grad K. Qperp is integrated over the
+    ! edge, as in du_grad (ops_mod), and gradi_e is the gradient
     
     implicit none
 
@@ -26,7 +27,7 @@ contains
     id   = idx (i, j, offs, dims)
     id_e = id_edge (id)
 
-    dvelo(id_e) = - Qperp (dom, i, j, z_null, offs, dims)  - gradi_e (ke, dom, i, j, offs, dims)
+    dvelo(id_e) = - Qperp (dom, i, j, z_null, offs, dims) / dom%len%elts(id_e) - gradi_e (ke, dom, i, j, offs, dims)
   end subroutine cal_nl
 
 
