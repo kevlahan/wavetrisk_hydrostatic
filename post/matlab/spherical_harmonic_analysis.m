@@ -144,7 +144,8 @@ for cp_id = cp_min:cp_max
     end
 
     layer_fluxes = zeros(numel(layers),1); Z_fluxes = layer_fluxes;
-    for zlev = (layers)
+    for ilev = 1:numel(layers)
+        zlev = layers(ilev);
 
         % Load data
         k = compose("%04d",zlev);
@@ -167,7 +168,7 @@ for cp_id = cp_min:cp_max
         %disp([scales(20) zlev Z_tanh(zlev) sign(power(20))])
 
         % Normalized flux at z=-200m
-        layer_fluxes(zlev) = power(33+1)/max(abs(power)); Z_fluxes(zlev) = Z_tanh(zlev);
+        layer_fluxes(ilev) = power(33+1)/max(abs(power)); Z_fluxes(ilev) = Z(zlev);
 
         % Plot energy spectra
 
@@ -312,7 +313,14 @@ else
     z = flipud(z');
 end
 
-plot(mean(pow_law(cp1:cp2,:),1),z,'ro-','linewidth',2);grid on;hold on;
+% Rows of pow_law: the checkpoints cp_min:cp_max (one row for an average spectrum)
+if avg
+    rows = 1;
+else
+    rows = (max(cp1,cp_min):min(cp2,cp_max)) - cp_min + 1;
+    if isempty(rows), rows = 1:size(pow_law,1); end % none of cp1:cp2 was analyzed: all that were
+end
+plot(mean(pow_law(rows,layers),1),z(layers),'ro-','linewidth',2);grid on;hold on;
 axis([-3.5 -1 -H 0])
 xlabel('$p, E(k)\propto k^{p}$','interpreter','latex');ylabel('z [m]');set(gca,'fontsize',18)
 

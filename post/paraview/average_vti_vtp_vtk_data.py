@@ -23,7 +23,7 @@ import vtk
 from vtk.util import numpy_support
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))   # wt_vtk.py, also when this script is linked
-from wt_vtk import open_export, parse_export
+from wt_vtk import open_export, parse_export, same_grid
 
 ap = argparse.ArgumentParser(description="Average the .vtk, .vti or .vtp files, or the WaveTRISK exports, of the "
                                          "current directory.")
@@ -236,6 +236,9 @@ for ifile, filename in enumerate(files, start=1):
             f"Expected: {sig0}\n"
             f"Found:    {sig}"
         )
+    if not same_grid(data, first):
+        raise RuntimeError(f"{filename}: same numbers of points and cells as {files[0]}, but another grid "
+                           "(coordinates or connectivity): an average needs the same grid in every file.")
 
     accumulate(data.GetPointData(), point_sums, filename, "point")
     accumulate(data.GetCellData(),  cell_sums,  filename, "cell")

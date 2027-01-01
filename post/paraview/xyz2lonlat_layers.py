@@ -121,7 +121,7 @@ for v in ("OMP_NUM_THREADS","OPENBLAS_NUM_THREADS","MKL_NUM_THREADS","NUMEXPR_NU
 def run_one(z, run, Jmin, Jmax, t, use_flag="y"):
     from xyz2lonlat import convert_layer
     try:
-        convert_layer(run, z, t)
+        convert_layer(run, z, t, unpacked=True) # every old layer file here comes from the archive (prep_once_...)
         return 0
     except Exception as exc:
         print(f"[projection] t={t}, layer={z}: {exc}", file=sys.stderr, flush=True)
@@ -216,3 +216,4 @@ if __name__ == "__main__":
     if (comm is None) or (rank == 0):
         if failures:
             print("Failures:", failures)
+            sys.exit(1)

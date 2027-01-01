@@ -2,6 +2,7 @@
 """Compute WAVETRISK zonal climatologies directly from spherical triangular VTK layers."""
 
 import argparse
+from collections import namedtuple
 from datetime import datetime, timedelta
 from itertools import groupby
 import math
@@ -32,6 +33,7 @@ METHOD = "NativeRingDiagnosticsVersion"
 SEASONS = {"spring": {3, 4, 5}, "summer": {6, 7, 8}, "fall": {9, 10, 11},
            "winter": {12, 1, 2}}
 TAU = 2 * np.pi
+ModelDate = namedtuple("ModelDate", "year month")
 RING_CLOSURE_TOLERANCE = 1e-4
 
 
@@ -105,25 +107,30 @@ def latitude_weights(vertices, triangles, latitudes, *, source=None):
                       shape=(len(latitudes), len(triangles)))
 
 
-def read_layer(path, contents=None, data=None):
-    """Grid and fields of one layer: an old legacy layer file (path, or its bytes contents), or data, a layer of a
-    current export (wt_vtk.Export.layer)"""
-    if data is None:
-        reader = vtkDataSetReader()
-        if contents is None:
-            reader.SetFileName(str(path))
-        else:
-            # The buffer stays alive through Update and VTK borrows it without copying.
-            chars = vtkCharArray()
-            chars.SetVoidArray(contents, len(contents), 1)
-            reader.ReadFromInputStringOn()
-            reader.SetInputArray(chars)
-        reader.ReadAllScalarsOn()
-        reader.ReadAllFieldsOn()
-        reader.Update()
-        data = reader.GetOutput()
-        if reader.GetErrorCode() or data is None or not data.GetNumberOfCells():
-            raise ValueError(f"Cannot read triangular VTK layer {path.name}.")
+def read_layer(path, contents=None):
+    """Grid and fields of one layer of an old export: its legacy file (path), or that file's bytes (contents)"""
+    reader = vtkDataSetReader()
+    if contents is None:
+        reader.SetFileName(str(path))
+    else:
+        # The buffer stays alive through Update and VTK borrows it without copying.
+        chars = vtkCharArray()
+        chars.SetVoidArray(contents, len(contents), 1)
+        reader.ReadFromInputStringOn()
+        reader.SetInputArray(chars)
+    reader.ReadAllScalarsOn()
+    reader.ReadAllFieldsOn()
+    reader.Update()
+    data = reader.GetOutput()
+    if reader.GetErrorCode() or data is None or not data.GetNumberOfCells():
+        raise ValueError(f"Cannot read triangular VTK layer {path.name}.")
+    points, triangles = read_grid(data, path)
+    cells = data.GetCellData()
+    return points, triangles, *layer_fields(path, len(triangles), cells.GetArray)
+
+
+def read_grid(data, path):
+    """Vertices on the unit sphere and triangles of a dataset"""
     if data.IsA("vtkPolyData"):
         cells = data.GetPolys()
     elif data.IsA("vtkUnstructuredGrid"):
@@ -141,20 +148,24 @@ def read_layer(path, contents=None, data=None):
     if np.any(~np.isfinite(length) | (length <= 0)):
         raise ValueError(f"{path.name}: invalid spherical coordinates.")
     points /= length[:, None]
+    return points, triangles
 
+
+def layer_fields(path, n_triangles, get):
+    """Temperature, velocities and P/Ps of a layer, and Ps (None if absent); get(name): the VTK array of a field"""
     def scalar(name, *, optional=False):
-        array = data.GetCellData().GetArray(name)
+        array = get(name)
         if array is None and optional:
             return None
         if (array is None or array.GetNumberOfComponents() != 1
-                or array.GetNumberOfTuples() != len(triangles)):
+                or array.GetNumberOfTuples() != n_triangles):
             raise ValueError(f"{path.name}: expected one cell value per triangle for {name}.")
         values = vtk_to_numpy(array).copy()
         if not np.isfinite(values).all():
             raise ValueError(f"{path.name}: {name} contains nonfinite values.")
         return values
 
-    return points, triangles, [scalar(name) for name in (*PRIMITIVES, "P/Ps")], scalar("Ps", optional=True)
+    return [scalar(name) for name in (*PRIMITIVES, "P/Ps")], scalar("Ps", optional=True)
 
 
 def archive_layers(source, run, index, nz):
@@ -185,13 +196,16 @@ def extract_layers(source, directory, run, index, nz):
 
 
 def snapshot_layers(args, source, index):
-    if source.suffix == ".vtp":   # current export: layers read from the file directly
+    if source.suffix == ".vtp":   # current export
         export = Export(args.run, index, "tri", args.input_dir)
-        if export.layers[-1] < args.nz:
-            raise ValueError(f"{source}: missing layers {export.layers[-1] + 1}-{args.nz}.")
+        if export.layers[-1] != args.nz:
+            raise ValueError(f"{source}: has {export.layers[-1]} layers, but nz = {args.nz}.")
+        # One pass over the file: every layer has the same grid, which is read once
+        data, arrays = export.every_layer(range(1, args.nz + 1), (*PRIMITIVES, "P/Ps"), optional=("Ps",))
+        points, triangles = read_grid(data, source)
         for k in range(1, args.nz + 1):
             path = Path(f"{source.name}:{k:03d}")
-            yield k - 1, path, read_layer(path, data=export.layer(k))
+            yield k - 1, path, (points, triangles, *layer_fields(path, len(triangles), arrays[k].get))
     elif args.scratch_dir is not None:
         with tempfile.TemporaryDirectory(prefix="wavetrisk-native-", dir=args.scratch_dir) as tmp:
             paths = extract_layers(source, Path(tmp), args.run, index, args.nz)
@@ -237,7 +251,7 @@ def snapshot(args, index, latitudes, sigma, cache):
             base_triangles = triangles
             primitives = np.empty((3, args.nz, len(triangles)), dtype=np.result_type(*values[:3]))
             centers = np.empty((args.nz, len(triangles)))
-        elif not np.array_equal(triangles, base_triangles):
+        elif triangles is not base_triangles and not np.array_equal(triangles, base_triangles):
             raise ValueError(f"{path.name}: horizontal connectivity or vertex order differs "
                              "between vertical layers of this snapshot.")
         if k == 0:
@@ -247,7 +261,8 @@ def snapshot(args, index, latitudes, sigma, cache):
                 validate_vertices(pending_max, points, path)
                 pending_min = pending_max = None
         elif surface_points is not None:
-            validate_vertices(points, surface_points, path)
+            if points is not surface_points:
+                validate_vertices(points, surface_points, path)
         elif pending_min is None:
             pending_min, pending_max = points.copy(), points.copy()
         else:
@@ -293,6 +308,13 @@ def snapshot(args, index, latitudes, sigma, cache):
     return result
 
 
+def model_date(start, days):
+    """(year, month) of the day `days` after start, in the model's calendar: every year has 365 days (src/calendar.f90)."""
+    first = (datetime(2001, start.month, min(start.day, 28) if start.month == 2 else start.day) - datetime(2001, 1, 1)).days
+    year, day = divmod(first + days, 365)
+    return ModelDate(start.year + year, (datetime(2001, 1, 1) + timedelta(days=day)).month)
+
+
 def time_blocks(args):
     indices = range(args.first, args.last + 1)
     if args.season == "all":
@@ -307,7 +329,7 @@ def time_blocks(args):
     months = SEASONS[args.season]
 
     def date(index):
-        return args.start_date + timedelta(days=index * args.step_days)
+        return model_date(args.start_date, index * args.step_days)
 
     def winter_year(day):
         return day.year + (day.month == 12)

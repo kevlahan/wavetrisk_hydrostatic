@@ -291,9 +291,9 @@ def project_spherical_triangles(data):
     return attach_fields(out, parents)
 
 
-def convert_layer(run, z, t):
+def convert_layer(run, z, t, unpacked=False):
     """Convert layer z of export t (current format, or an already extracted old layer file); callable by each MPI
-    worker."""
+    worker. unpacked: the caller extracted the old layer file from its archive, so it is deleted afterwards."""
     vtk_file = f"{run}_tri_{z:03d}_{t:04d}.vtk"
     vtp_file = f"{run}_tri_lonlat_{z:03d}_{t:04d}.vtp"
     old = Path(vtk_file).is_file()
@@ -311,7 +311,7 @@ def convert_layer(run, z, t):
     writer.SetInputData(output)
     if writer.Write() != 1:
         raise RuntimeError(f"Failed to write {vtp_file}")
-    if old:
+    if old and unpacked:
         os.remove(vtk_file)
     return vtp_file
 
@@ -330,6 +330,7 @@ if __name__ == "__main__":
     wdir = str(Path.cwd().resolve())
 
     for t in range (t1, t2+1):
+        unpacked = False # only files that this script extracts are deleted
         for z in range (z1, z2+1):
             # Load the input vtk file
             vtk_file = f"{run}_tri_{z:03d}_{t:04d}.vtk"
@@ -347,6 +348,7 @@ if __name__ == "__main__":
 
                 with tarfile.open(tar_file, "r:gz") as tar:
                     tar.extractall(wdir, filter="data")
+                unpacked = True
 
                 # Remove surface data *.vtk file
                 surface_vtk = f"{run}_tri_000_{t:04d}.vtk"
@@ -354,4 +356,4 @@ if __name__ == "__main__":
                 if p.exists():
                     os.remove(surface_vtk)
 
-            convert_layer(run, z, t)
+            convert_layer(run, z, t, unpacked)

@@ -30,7 +30,7 @@ from vtkmodules.vtkIOLegacy import vtkDataSetReader, vtkDataSetWriter
 from vtkmodules.util.numpy_support import vtk_to_numpy, numpy_to_vtk
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))   # wt_vtk.py, also when this script is linked
-from wt_vtk import open_export, parse_export
+from wt_vtk import open_export, parse_export, same_grid
 from utilities import sphere_cell_areas, sphere_point_areas
 
 
@@ -441,9 +441,9 @@ def main():
         sigA = dataset_signature(A, dtypeA)
         sigB = dataset_signature(B, dtypeB)
 
-        if sigA != sigB:
+        if sigA != sigB or not same_grid(A, B):
             msg = (
-                "Dataset mismatch. Geometry/topology signatures differ.\n"
+                "Dataset mismatch. The grids (numbers, coordinates or connectivity) differ.\n"
                 f"A signature: {sigA}\n"
                 f"B signature: {sigB}"
             )

@@ -12,8 +12,8 @@ without them, or to complete an index that starts at a restart; it may be used w
 The times are those stored in the files, never estimated:
   exports      <run>_tttt_tri.vtp, <run>_tttt_hex.vtu: TimeValue in the header. An export does not hold its step: it is
                taken from the checkpoint saved with it or from the existing index, else written as "-"
-  checkpoints  <run>_checkpoint_nnnn.bin.zst or .bin, versions 6 and 1 (needs the zstd program): the clock (step, time
-               and number of the export saved with it)
+  checkpoints  <run>_checkpoint_nnnn.bin.zst or .bin, versions 7, 6 and 1 (needs the zstd program): the clock (step,
+               time and number of the export saved with it)
   archives     <run>_tri_tttt.vtk.tgz and extracted <run>_tri_kkk_tttt.vtk of earlier versions hold no time: it is known
                only for an export saved with a checkpoint. They are listed in the text file, not in the collection
 Files whose time is not known are printed, and are not in the index. Entries of an existing index whose files are no

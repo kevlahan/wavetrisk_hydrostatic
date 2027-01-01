@@ -27,12 +27,13 @@ from vtk.util.numpy_support import vtk_to_numpy, numpy_to_vtk
 from vtk.util import numpy_support
 import scipy.ndimage
 from scipy.stats import t as student_t
+from collections import namedtuple
 from datetime import datetime, timedelta
 from pathlib import Path
 from xyz2lonlat_layers import run_xyz_layers, run_xyz_layers_serial
 from mpi4py import MPI
 
-SNAPSHOTS_PER_YEAR = 73
+ModelDate = namedtuple("ModelDate", "year month")
 SURFACE_PRESSURE_FIELD = "ZonalSurfacePressure"
 
 ################################################################################
@@ -184,6 +185,7 @@ class Cell3D():
         img3.SetSpacing(rgrid.GetSpacing())
 
         img1.SetOrigin(rgrid.GetOrigin())
+        img2.SetOrigin(rgrid.GetOrigin()[0], 0, rgrid.GetOrigin()[2])
         img3.SetOrigin(rgrid.GetOrigin())
 
         vertical_profile = []
@@ -192,16 +194,13 @@ class Cell3D():
             if filter_weight is None:
                 globe = scipy.ndimage.gaussian_filter1d(globe, 1, axis=0)
                 zonal = longitude_mean(globe)
-                merid = np.mean(globe, axis=1)
-                profl = np.mean(globe, axis=(1, 2)).tolist()
+                merid = latitude_mean(globe)
+                profl = latitude_mean(zonal[:, :, None])[:, 0].tolist()
             else:
                 globe = filter_valid_samples(globe, valid, filter_weight)
                 zonal = longitude_mean(globe, valid)
-                merid = divide_by_coverage(
-                    np.sum(globe, axis=1, where=valid), np.sum(valid, axis=1))
-                profl = divide_by_coverage(
-                    np.sum(globe, axis=(1, 2), where=valid),
-                    np.sum(valid, axis=(1, 2))).tolist()
+                merid = latitude_mean(globe, valid)
+                profl = sphere_mean(globe, valid).tolist()
 
             attr1 = numpy_to_vtk(zonal.reshape(Nzonal)); attr1.SetName(name)
             attr2 = numpy_to_vtk(merid.reshape(Nmerid)); attr2.SetName(name)
@@ -398,7 +397,7 @@ def time_mean():
         data_names.append(point_data.GetArrayName(i))
         array = vtk_to_numpy(point_data.GetArray(i))
         array = array.reshape((vert_dim, lat_dim))
-        profile = np.mean(array,axis=(1)).tolist()
+        profile = latitude_mean(array[:, :, None], np.isfinite(array[:, :, None]))[:, 0].tolist()
         vertical_profile.append(profile)
 
     vertical_profile = np.array(vertical_profile).T
@@ -524,6 +523,31 @@ def longitude_mean(values, valid=None):
     return divide_by_coverage(interior_sum + endpoints, coverage)
 
 
+def latitude_weights(nlat):
+    """Area of the band of each latitude row (rows from pole to pole, both poles included), sum 1."""
+    edges = np.deg2rad(np.linspace(-90, 90, nlat))
+    edges = np.concatenate(([-np.pi/2], 0.5*(edges[1:] + edges[:-1]), [np.pi/2]))
+    return 0.5*np.diff(np.sin(edges))
+
+
+def latitude_mean(values, valid=None):
+    """Mean over latitude of values(level, latitude, longitude), each row weighted by its area on the sphere."""
+    weight = latitude_weights(values.shape[1])[None, :, None]
+    if valid is None:
+        return np.sum(values*weight, axis=1, dtype=np.float64)
+    weight = np.broadcast_to(weight, values.shape)
+    return divide_by_coverage(np.sum(values*weight, axis=1, dtype=np.float64, where=valid),
+                              np.sum(weight, axis=1, where=valid))
+
+
+def sphere_mean(values, valid):
+    """Mean over the sphere of values(level, latitude, longitude) at the valid points, weighted by area."""
+    weight = np.broadcast_to(latitude_weights(values.shape[1])[None, :, None], values.shape).copy()
+    weight[..., [0, -1]] *= 0.5 # the first and the last longitude are the same meridian
+    return divide_by_coverage(np.sum(values*weight, axis=(1, 2), dtype=np.float64, where=valid),
+                              np.sum(weight, axis=(1, 2), where=valid))
+
+
 def zonal_surface_pressure(point_data, valid):
     """Sample the column's Ps before vertical smoothing and average in longitude."""
     pressure = point_data.GetArray("Ps")
@@ -582,10 +606,17 @@ def season_year(date):
     return date.year + (date.month == 12)
 
 
+def model_date(start, days):
+    """(year, month) of the day `days` after start, in the model's calendar: every year has 365 days (src/calendar.f90)."""
+    first = (datetime(2001, start.month, min(start.day, 28) if start.month == 2 else start.day) - datetime(2001, 1, 1)).days
+    year, day = divmod(first + days, 365)
+    return ModelDate(start.year + year, (datetime(2001, 1, 1) + timedelta(days=day)).month)
+
+
 def complete_season_blocks(indices, start_date, step_days, months):
     """Return (season year, indices) for seasons fully covered by the window."""
     def date_at(index):
-        return start_date + timedelta(days=index * step_days)
+        return model_date(start_date, index * step_days)
 
     for year, group in groupby(indices, key=lambda i: season_year(date_at(i))):
         block = list(group)
@@ -599,7 +630,7 @@ def ci_block_sizes(indices, seasonal, start_date, step_days, block_length):
     if seasonal:
         group_sizes = [sum(1 for _ in group)
                        for _, group in groupby(indices, key=lambda i: season_year(
-                           start_date + timedelta(days=i * step_days)))]
+                           model_date(start_date, i * step_days)))]
     else:
         group_sizes = [1] * len(indices)
 
@@ -881,11 +912,11 @@ from a series of layers in directory folder.
 
     # only used in seasonal mode; optional flag is more robust than a positional
     p.add_argument("--step-days", type=int, default=5,
-                   help="day stride (seasonal mode); default 5")
+                   help="days between two saved snapshots; default 5")
 
     p.add_argument("--ci-block-length", type=int,
                    help="season occurrences per block in seasonal mode (default 1), "
-                        "or saved snapshots per block otherwise (default 73)")
+                        "or saved snapshots per block otherwise (default one year)")
     annual_output = p.add_mutually_exclusive_group()
     annual_output.add_argument("--annual-means-dir", "--annual-root", dest="annual_root", type=Path,
                                help="write zonal mean VTIs under DIR/RUN/year_NN for complete years or seasons")
@@ -925,18 +956,20 @@ from a series of layers in directory folder.
     if a.archive is not None and not a.archive.name.endswith(".tar.gz"):
         p.error("--archive must end in .tar.gz.")
     snapshot_count = a.t2 - a.t1 + 1
+    if a.step_days < 1:
+        p.error("--step-days must be positive.")
+    per_year = max(1, 365 // a.step_days) # snapshots in a model year
+    whole_years = 365 % a.step_days == 0  # else no block of snapshots is a year
     complete_years = (not seasons and a.compressible.lower() == "y" and snapshot_count > 0
-                      and snapshot_count % SNAPSHOTS_PER_YEAR == 0)
+                      and whole_years and snapshot_count % per_year == 0)
     seasonal_export = seasons and a.compressible.lower() == "y"
     explicit_export = a.annual_root is not None or a.archive is not None
     if explicit_export and not (complete_years or seasonal_export):
-        p.error("Block output requires compressible mode and either full 73-snapshot years or seasonal mode.")
-    if seasonal_export and a.step_days < 1:
-        p.error("--step-days must be positive for seasonal export.")
+        p.error("Block output requires compressible mode and either full years of 365 days or seasonal mode.")
     if complete_years and a.annual_root is None and a.archive is None:
         a.archive = Path(f"{a.run}_statistics_zonal_all.tar.gz")
     if a.first_model_year is None and not seasons:
-        a.first_model_year = max(1, (a.t1 - 1) // SNAPSHOTS_PER_YEAR + 1)
+        a.first_model_year = max(1, (a.t1 - 1) // per_year + 1)
     elif (complete_years or seasonal_export) and a.first_model_year is not None and a.first_model_year < 1:
         p.error("--first-model-year must be positive.")
 
@@ -949,10 +982,10 @@ from a series of layers in directory folder.
     t1           = a.t1
     t2           = a.t2
     season       = a.season if seasons else "all"
-    step_days    = a.step_days if seasons else 5
+    step_days    = a.step_days
     start_date   = a.start_date 
 
-    block_length = a.ci_block_length if a.ci_block_length is not None else (1 if seasons else SNAPSHOTS_PER_YEAR)
+    block_length = a.ci_block_length if a.ci_block_length is not None else (1 if seasons else per_year)
     return (run, compressible, Jmin, Jmax, nz, seasons, season, t1, t2, step_days,
             start_date, block_length, a.annual_root, a.first_model_year, a.archive, a.weighting,
             a.output_grid_level)
@@ -1028,7 +1061,7 @@ if seasons:
     allowed = SEASON_MONTHS[season]
     idxs = []
     for t in range(t1, t2 + 1):  
-        dt = start_date + timedelta(days=t * step_days)
+        dt = model_date(start_date, t * step_days)
         if dt.month in allowed:
             idxs.append(t)
 else:
@@ -1057,7 +1090,7 @@ if annual_root is not None or archive_path is not None:
             print(f"Excluded {len(idxs) - len(retained)} snapshots from partial {season} seasons.", flush=True)
         idxs = retained
     else:
-        blocks = [idxs[i:i + SNAPSHOTS_PER_YEAR] for i in range(0, len(idxs), SNAPSHOTS_PER_YEAR)]
+        blocks = [idxs[i:i + 365 // step_days] for i in range(0, len(idxs), 365 // step_days)]
         years = range(first_model_year, first_model_year + len(blocks))
     end = 0
     for year, block in zip(years, blocks):
@@ -1083,7 +1116,9 @@ for t in idxs:
         
     failures = run_xyz_layers(run, Jmin, Jmax, nz, t, t, True)
     if failures:
-        print("Failures:", failures)
+        # Known on rank 0: a mean without these layers would be wrong. Abort: the other ranks wait in the barrier below
+        print(f"Export {t}: layers not converted (export, layer, status): {failures}", flush=True)
+        comm.Abort(1)
 
     comm.Barrier()          # ensure all .vtp files are finished
 

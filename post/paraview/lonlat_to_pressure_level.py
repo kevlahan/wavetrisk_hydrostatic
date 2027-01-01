@@ -365,8 +365,9 @@ for t in range(t1, t2 + 1):
         print(f"Processing file index {t}", flush=True)
 
     failures = run_xyz_layers(run, Jmin, Jmax, nz, t, t, True)
-    if failures and rank == 0:
-        print("Failures:", failures, flush=True)
+    if failures:   # known on rank 0: an average without these layers would be wrong
+        print(f"Export {t}: layers not converted (export, layer, status): {failures}", flush=True)
+        comm.Abort(1)
 
     comm.Barrier()
 

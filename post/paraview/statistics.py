@@ -57,11 +57,9 @@
 #
 # bbserv: module --force purge; module load spack/1.2 gcc/16.2.0 mvapich/4.1 python-sci
 import sys
-import os
 import argparse
 import numpy as np
 import vtk
-import glob
 import math
 import multiprocessing
 from utilities import *
@@ -605,9 +603,3 @@ else:
         f.write("%3d %14.8e %14.8e\n" % (k, avg_t, std_t))
 
 f.close()
-
-# Clean up temporary .vtk files (once, at the end)
-for file in glob.glob(run+'_tri_[0-9][0-9][0-9]_[0-9][0-9][0-9][0-9].vtk'):
-    os.remove(file)
-
-

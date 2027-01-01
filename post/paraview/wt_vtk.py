@@ -110,6 +110,22 @@ def read_legacy(path=None, contents=None):
     return data
 
 
+def same_grid(a, b):
+    """Whether two datasets have the same points (to single precision) and the same cells in the same order. The numbers of
+    points and cells can agree between two adapted grids that refine different places"""
+    if (a.GetNumberOfPoints(), a.GetNumberOfCells()) != (b.GetNumberOfPoints(), b.GetNumberOfCells()):
+        return False
+    if a.IsA("vtkImageData") or b.IsA("vtkImageData"):
+        return (a.IsA("vtkImageData") and b.IsA("vtkImageData") and a.GetExtent() == b.GetExtent()
+                and a.GetOrigin() == b.GetOrigin() and a.GetSpacing() == b.GetSpacing())
+    p, q = (vtk_to_numpy(x.GetPoints().GetData()).astype(float) for x in (a, b))
+    if p.size and np.max(np.abs(p - q)) > 1e-6 * np.max(np.abs(p)):
+        return False
+    c, d = (x.GetPolys() if x.IsA("vtkPolyData") else x.GetCells() for x in (a, b))
+    return (np.array_equal(vtk_to_numpy(c.GetOffsetsArray()), vtk_to_numpy(d.GetOffsetsArray()))
+            and np.array_equal(vtk_to_numpy(c.GetConnectivityArray()), vtk_to_numpy(d.GetConnectivityArray())))
+
+
 class Export:
     """One export of a run: the current-format file if it exists, else the old archive or extracted per-layer files"""
 
@@ -235,6 +251,23 @@ class Export:
             return [vtk_to_numpy(data.GetCellData().GetArray(pairs[n])) for n in names]
         data = self.layer(k)
         return [vtk_to_numpy(data.GetCellData().GetArray(n)) for n in names]
+
+    def every_layer(self, layers, names, optional=()):
+        """The grid and, per layer, the cell arrays names (old names) of a current-format export, read in one pass:
+        (dataset, {k: {name: vtk array}}). layer(k) would read and expand the grid again for each layer. An array of optional
+        that the file does not hold is left out"""
+        if self.format != "xml":
+            raise ValueError(f"{self.run} export {self.t}: an old-format export is read one layer at a time")
+        pairs = {}
+        for k in layers:
+            held = dict((o, f) for f, o in self._xml_names(k))
+            missing = [n for n in names if n not in held]
+            if missing:
+                raise ValueError(f"{self.path.name}: no {', '.join(missing)} in layer {k}")
+            pairs[k] = {n: held[n] for n in (*names, *optional) if n in held}
+        data = self._read(sorted({f for held in pairs.values() for f in held.values()}))
+        cells = data.GetCellData()
+        return data, {k: {n: cells.GetArray(f) for n, f in held.items()} for k, held in pairs.items()}
 
     def number_of_cells(self):
         if self.format == "xml":
