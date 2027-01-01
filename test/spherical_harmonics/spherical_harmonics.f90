@@ -30,32 +30,6 @@ contains
   end subroutine cal_nl
 
 
-  subroutine define_data_tri_pole (dom, p, i, j, zlev, offs, dims, ival)
-    
-    implicit none
-
-    type(Domain), intent(inout) :: dom
-    integer,      intent(in)    :: ival
-    integer,      intent(in)    :: i, j, p, zlev
-    integer,      intent(in)    :: offs(N_BDRY+1)
-    integer,      intent(in)    :: dims(2,N_BDRY+1)
-
-    integer :: id, id_t
-
-    id = idx (i, j, offs, dims)
-
-    idata_loc = idata_loc + 1
-    id_t = TRIAG*id + LORT + 1
-    data_loc(idata_loc) = dom%vort%elts(id_t)
-    call cart2sph (dom%ccentre%elts(id_t), lon_loc(idata_loc), lat_loc(idata_loc))
-
-    idata_loc = idata_loc + 1
-    id_t = TRIAG*id + UPLT + 1
-    data_loc(idata_loc) = dom%vort%elts(id_t)
-    call cart2sph (dom%ccentre%elts(id_t), lon_loc(idata_loc), lat_loc(idata_loc))
-  end subroutine define_data_tri_pole
-
-
   subroutine define_data_tri (dom, i, j, zlev, offs, dims)
     ! Stores vorticity and associated latitude-longitude coordinates for spherical harmonic calculation
     ! (data on triangles)
@@ -229,14 +203,19 @@ program spherical_harmonics
   !      Compute and save averages
   ! !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
   if (cp_end /= cp_beg .and. rank == 0) then
-     call avg_spec ('curlu')
-     call avg_spec ('divu')
-     call avg_spec ('u')
+     if (trim(spec_type) == 'sphere') then
+        call avg_spec ('vort_lsq')
+        if (local_spec) call avg_spec ('vort_lsq_local')
+     else
+        call avg_spec ('curlu')
+        call avg_spec ('divu')
+        call avg_spec ('u')
+     end if
      if (.not. compressible .and. trim(spec_type) == 'latlon') then
         call avg_spec ('transfer')
         call avg_spec ('flux')
      end if
-     if (local_spec) then
+     if (local_spec .and. trim(spec_type) == 'latlon') then
         call avg_spec ('curlu_local')
         call avg_spec ('divu_local')
         call avg_spec ('u_local')
@@ -262,6 +241,7 @@ contains
     ! Fill up grid to level l and inverse wavelet transform onto the uniform grid at level l
     l = level_fill
     call fill_up_grid_and_IWT (l)
+    call compute_all_nodes
 
     ! Spectrum of topography
     field2d = 0d0
@@ -312,13 +292,27 @@ contains
   end subroutine spec_latlon_1layer
 
 
+  subroutine compute_all_nodes
+    ! The nodes and edges that the filling adds have mask ZERO, and the model's kernels (cal_divu_ml, step1) compute at mask
+    ! >= TRSK only (domain_ops_mod, COMPUTED NODES): mark every node and edge as computed
+    implicit none
+
+    integer :: d
+
+    do d = 1, size(grid)
+       grid(d)%mask_n%elts(1:grid(d)%mask_n%length) = max (grid(d)%mask_n%elts(1:grid(d)%mask_n%length), TRSK)
+       grid(d)%mask_e%elts(1:grid(d)%mask_e%length) = max (grid(d)%mask_e%elts(1:grid(d)%mask_e%length), TRSK)
+    end do
+  end subroutine compute_all_nodes
+
+
   subroutine flux_latlon_1layer
     ! Computes spectral transfer function and spectral flux for each layer
     !! Must call spec_latlon_1layer first to fill up grid !!
 
     implicit none
 
-    integer      :: d, ierr, j, k, lmax, ll, mm
+    integer      :: d, j, k, lmax, ll, mm
     character(4) :: var_file1, var_file2
     
     ! Spherical harmonic coefficients
@@ -354,13 +348,11 @@ contains
        end do
        field2d = 0d0
        call project_array_onto_plane ("u_zonal", level_fill, 0.0_dp)
-       call SHExpandDH (transpose(dble(field2d(Nx(1):Nx(2)-1,Ny(2):Ny(1)+1:-1))), N/2, u_lm, lmax, norm=1, sampling=2, &
-            exitstatus=ierr)
+       if (rank == 0) call expand (u_lm)
 
        field2d = 0d0
        call project_array_onto_plane ("v_merid", level_fill, 0.0_dp)
-       call SHExpandDH (transpose(dble(field2d(Nx(1):Nx(2)-1,Ny(2):Ny(1)+1:-1))), N/2, v_lm, lmax, norm=1, sampling=2, &
-            exitstatus=ierr)
+       if (rank == 0) call expand (v_lm)
 
        ! Compute spherical harmonics coefficients of zonal and meridional components of nonlinear term
        do d = 1, size(grid)
@@ -407,14 +399,13 @@ contains
        end do
        field2d = 0d0
        call project_array_onto_plane ("u_zonal", level_fill, 0.0_dp)
-       call SHExpandDH (transpose(dble(field2d(Nx(1):Nx(2)-1,Ny(2):Ny(1)+1:-1))), N/2, nl_u_lm, lmax, norm=1, sampling=2, &
-            exitstatus=ierr)
+       if (rank == 0) call expand (nl_u_lm)
 
        field2d = 0d0
        call project_array_onto_plane ("v_merid", level_fill, 0.0_dp)
-       call SHExpandDH (transpose(dble(field2d(Nx(1):Nx(2)-1,Ny(2):Ny(1)+1:-1))), N/2, nl_v_lm, lmax, norm=1, sampling=2, &
-            exitstatus=ierr)
-       
+       if (rank == 0) call expand (nl_v_lm)
+       if (rank /= 0) cycle
+
        ! Spectral transfer at each total spherical wavenumber ll for current layer
        ! T_ll = sum_m Re[ u_lm^* N_u,lm + v_lm^* N_v,lm ]
        transfer_l = 0.0_dp
@@ -458,16 +449,40 @@ contains
   end subroutine flux_latlon_1layer
 
 
+  subroutine expand (coeff)
+    ! Spherical harmonic coefficients of the projected field field2d (rows from north to south), degrees 0 to N/4-1
+    implicit none
+
+    real(dp), intent(out) :: coeff(2,N/4,N/4)
+
+    integer :: ierr, lmax
+
+    call SHExpandDH (transpose(dble(field2d(Nx(1):Nx(2)-1,Ny(2):Ny(1)+1:-1))), N/2, coeff, lmax, norm=1, sampling=2, &
+         exitstatus=ierr)
+    if (ierr /= 0) write (6,'(a,i0,a)') "Error status = ", ierr, " for routine SHExpandDH"
+  end subroutine expand
+
+
   subroutine avg_spec (data_type)
     ! Computes mean and variance of saved spectra. Saves mean and standard deviation.
     implicit none
     character(*), intent(in) :: data_type
 
-    integer                             :: cp, k, l, ll, lmax, ntime
+    integer                             :: cp, ierr, k, l, ll, lmax, ntime
     real(dp), dimension(:), allocatable :: delta, delta2, M2, mean, pspec, variance
     character(4)                        :: var_file1, var_file2
 
-    lmax = N/4 - 1
+    ! Number of degrees in the files: a local spectrum has fewer than a global one (lwin), and the sphere spectrum its own number
+    write (var_file1, '(i4.4)') cp_beg
+    write (var_file2, '(i4.4)') k_min
+    open (unit=10, file=trim(run_id)//'_'//var_file1//'_'//var_file2//'_'//trim(data_type)//'_spec', form="FORMATTED", status="OLD")
+    lmax = -1
+    do
+       read (10,*,iostat=ierr) ll
+       if (ierr /= 0) exit
+       lmax = lmax + 1
+    end do
+    close (10)
 
     allocate (delta(0:lmax), delta2(0:lmax), mean(0:lmax), M2(0:lmax), pspec(0:lmax), variance(0:lmax))
     
@@ -646,7 +661,7 @@ contains
     implicit none
 
     integer,                                 intent(in)  :: lmax
-    real(dp), dimension (2, lmax+1, lmax+1), intent(out) :: cilm
+    real(dp), dimension (2, lmax+1, lmax+1), intent(in)  :: cilm
    
     integer                               :: ierr, j, l
 
@@ -707,6 +722,7 @@ contains
     ! Fill up grid to level l and inverse wavelet transform onto the uniform grid at level l
     l = level_fill
     call fill_up_grid_and_IWT (l)
+    call compute_all_nodes
 
     do k = k_min, k_max
        if (rank == 0) write (6,'(a,i3,a,i6,a,f10.2,a)') "Energy spectrum of vertical layer ", k, &
@@ -723,8 +739,8 @@ contains
        end do
 
        if (.not. hex) then
-          nmax  = 2 * (4**l*10 + 1)                       ! total number of triangle points          
-          n_loc = 2 * 4**(l - DOMAIN_LEVEL) * size(grid)  ! number of grid points on each rank (not including poles)
+          nmax  = 20 * 4**l                               ! total number of triangles
+          n_loc = 2 * 4**(l - DOMAIN_LEVEL) * size(grid)  ! number of triangles on each rank
        end if
 
        ! Vorticity on hexagons
@@ -736,10 +752,9 @@ contains
              end do
              nullify (vort)
           end do
-          nmax  = 4**l*10 + 1                         ! total number of triangle points          
-          n_loc = 4**(l - DOMAIN_LEVEL) * size(grid)  ! number of grid points on each rank (not including poles)
+          nmax  = 4**l*10 + 2                             ! total number of nodes
+          n_loc = 4**(l - DOMAIN_LEVEL) * size(grid) + 2  ! room for the nodes on each rank and the poles
        end if
-       if (rank == 0) n_loc = n_loc + 2                         ! store pole data on rank 0
        allocate (data_loc(n_loc), lat_loc(n_loc), lon_loc(n_loc)); data_loc = 0d0; lat_loc = 0d0; lon_loc = 0d0
        allocate (data(nmax), lat(nmax), lon(nmax));  data = 0d0; lat = 0d0; lon = 0d0
 
@@ -747,12 +762,12 @@ contains
        idata_loc = 0
 
        if (hex) then
-          if (rank==0) call apply_to_pole (define_data_hex_pole, ROOT_LEVEL, z_null, 1, .false.)
+          call apply_to_pole (define_data_hex_pole, l, z_null, 1, .false.) ! on the rank that owns the pole
           call apply_onescale (define_data_hex, l, z_null, 0, 0)
        else
-          if (rank==0) call apply_to_pole (define_data_tri_pole, ROOT_LEVEL, z_null, 1, .false.)
           call apply_onescale (define_data_tri, l, z_null, 0, 0)
        end if
+       n_loc = idata_loc
 
        ! Collect data lengths and compute displacements on rank 0
        call MPI_Gather (n_loc, 1, MPI_INTEGER, n_glo, 1, MPI_INTEGER, 0, MPI_COMM_WORLD)
@@ -770,8 +785,8 @@ contains
 
        ! Calculate spherical harmonics power spectrum on rank 0
        if (rank == 0) call spectrum_sphere ("vort_lsq", k)
+       deallocate (data, lat, lon, data_loc, lat_loc, lon_loc)
     end do
-    deallocate (data, lat, lon, data_loc, lat_loc, lon_loc)
   end subroutine spec_sphere
 
 
@@ -819,11 +834,11 @@ contains
 
     write (var_file1, '(i4.4)') cp_idx
     write (var_file2, '(i4.4)') k
-    open (unit=10, file=trim(run_id)//'_vort_spectrum_sphere_'//var_file1//'_'//var_file2, &
+    open (unit=10, file=trim(run_id)//'_'//var_file1//'_'//var_file2//'_'//trim(data_type)//'_spec', &
          form="FORMATTED", status="REPLACE")
-    do j = 1, lmax+1
-       write (10,'(i4,1x,es10.4)') j, pspectrum(j) / (4*MATH_PI*radius**2)
-       write (6,'(i4,1x,es10.4)')  j, pspectrum(j) / (4*MATH_PI*radius**2)
+    do j = 1, lmax+1 ! degree j-1
+       write (10,'(i4,1x,es10.4)') j-1, pspectrum(j) / (4*MATH_PI*radius**2)
+       write (6,'(i4,1x,es10.4)')  j-1, pspectrum(j) / (4*MATH_PI*radius**2)
     end do
     close (10)
 

@@ -326,7 +326,6 @@ contains
     case default
        hc = abs (min (z_linear, hc_min))
     end select
-    hc = hc_min
     
     cff1 = 1.0_dp / sinh (theta_s)
     cff2 = 0.5 / tanh (0.5 * theta_s)

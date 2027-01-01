@@ -1122,10 +1122,11 @@ contains
 
     l = min_level ! coarsest level
 
+    ! Means over the longitudes Nx(1):Nx(2)-1: the last one is the first meridian again
     do k = 1, zlevels
        ! Mass perturbation
        call project_field_onto_plane (sol(S_MASS,k), l, 0d0)
-       avg(:,k,1) = sum (field2d, 1) / size (field2d, 1)
+       avg(:,k,1) = sum (field2d(Nx(1):Nx(2)-1,:), 1) / (Nx(2) - Nx(1))
        call spline (lat, avg(:,k,1), Nproj/2, 1d35, 1d35, y2_avg(:,k,1))
 
        ! Buoyancy
@@ -1141,7 +1142,7 @@ contains
           nullify (mass, mean_m, temp, mean_t, scalar)
        end do
        call project_field_onto_plane (trend(S_TEMP,k), l, 0d0)
-       avg(:,k,2) = sum (field2d, 1) / size (field2d, 1)
+       avg(:,k,2) = sum (field2d(Nx(1):Nx(2)-1,:), 1) / (Nx(2) - Nx(1))
        call spline (lat, avg(:,k,2), Nproj/2, 1d35, 1d35, y2_avg(:,k,2))
 
        ! Zonal and meridional velocities
@@ -1155,11 +1156,11 @@ contains
           nullify (velo, velo1, velo2)
        end do
        call project_array_onto_plane ("u_zonal", l, 0d0)
-       avg(:,k,3) = sum (field2d, 1) / size (field2d, 1)
+       avg(:,k,3) = sum (field2d(Nx(1):Nx(2)-1,:), 1) / (Nx(2) - Nx(1))
        call spline (lat, avg(:,k,3), Nproj/2, 1d35, 1d35, y2_avg(:,k,3))
 
        call project_array_onto_plane ("v_merid", l, 0d0)
-       avg(:,k,4) = sum (field2d, 1) / size (field2d, 1)
+       avg(:,k,4) = sum (field2d(Nx(1):Nx(2)-1,:), 1) / (Nx(2) - Nx(1))
        call spline (lat, avg(:,k,4), Nproj/2, 1d35, 1d35, y2_avg(:,k,4))
     end do
   end subroutine zonal_mean

@@ -30,7 +30,10 @@ contains
 
   
   subroutine initialize_projection (m)
-    ! Initialize 2d projection variables on lon-lat grid of size (-m/2, m/2) x (-m/4, m/4)
+    ! Initialize 2d projection variables on lon-lat grid of size (-m/2, m/2) x (-m/4, m/4): spacing 2 pi/m in both directions,
+    ! points dx_export * i, dy_export * j. Both ends are points of the grid: the date line (the first and the last longitude
+    ! are the same meridian) and the poles. The m longitudes Nx(1):Nx(2)-1 and the m/2 latitudes from Ny(2) (north pole) down
+    ! to Ny(1)+1 are the equally sampled grid that SHExpandDH (SHTOOLS) expects
     implicit none
     integer, intent(in) :: m
     
@@ -40,8 +43,8 @@ contains
     Ny = [-m/4, m/4]
 
     lon_lat_range = [ 2*MATH_PI, MATH_PI ]
-    dx_export = lon_lat_range(1) / (Nx(2) - Nx(1) + 1)
-    dy_export = lon_lat_range(2) / (Ny(2) - Ny(1) + 1)
+    dx_export = lon_lat_range(1) / (Nx(2) - Nx(1))
+    dy_export = lon_lat_range(2) / (Ny(2) - Ny(1))
     
     kx_export = 1 / dx_export
     ky_export = 1 / dy_export
@@ -291,10 +294,11 @@ contains
     real(dp) :: ll(2)
     real(dp) :: bc(3)
 
+    real(dp), parameter :: eps = 1e-10_dp ! points on an edge or a vertex count as inside, whatever the round-off
+
     bc = bary_coord (ll, coord1, coord2, coord3)
     
-    inside = (0.0_dp < bc(1) .and. bc(1) < 1.0_dp .and. 0.0_dp < bc(2) &
-         .and. bc(2) < 1.0_dp .and. 0.0_dp < bc(3) .and. bc(3) < 1.0_dp)
+    inside = all (bc > -eps .and. bc < 1.0_dp + eps) ! false for a triangle without area (NaN)
     
     if (inside) ival = sum (values * bc)
   end subroutine interp_tria
