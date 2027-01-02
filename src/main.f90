@@ -200,9 +200,10 @@ contains
        if (rank == 0) write (6,'(a,/)') &
             '------------------------------------------------- Finished adapting initial grid &
             &-------------------------------------------------'
-       if (rank==0) write (6,'(a,i12,/)') 'Initial number of active wavelets = ', sum (n_active)
 
        call adapt ; dt_new = cpt_dt ()
+       ! n_active as counted by cpt_dt, the dof of the log
+       if (rank == 0) write (6,'(a,i12,/)') 'Initial number of active nodes and edges = ', sum (n_active)
        call count_active
 
        if (trim (test_case) /= "make_NCAR_topo" .and. init_checkpoint) then
@@ -225,7 +226,8 @@ contains
 
 
   subroutine count_active
-    ! Apply initial conditions and count  number of active node and edge wavelets
+    ! Apply initial conditions and count the wavelets above threshold in the new patches: the sum over the layers and scalars,
+    ! with the halo copies. Only zero or not zero matters (initialize); the number of active points is counted by cpt_dt
     implicit none
     integer :: d, i, k, v
 
@@ -263,8 +265,8 @@ contains
        n_active(AT_NODE) = sum_int (n_active(AT_NODE)) ; n_active(AT_EDGE) = sum_int(n_active(AT_EDGE))
 
        if (rank == 0) write (6,'(a,i2,1x,2(a,i12,1x),/)') &
-            'Level = ', level_end, 'number of active node wavelets = ', n_active(AT_NODE), &
-            'number of active edge wavelets = ', n_active(AT_EDGE)
+            'Level = ', level_end, 'new wavelets above threshold, sum over layers and halos: nodes = ', n_active(AT_NODE), &
+            'edges = ', n_active(AT_EDGE)
     end if
   end subroutine count_active
 

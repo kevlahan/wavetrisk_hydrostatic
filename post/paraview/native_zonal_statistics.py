@@ -422,8 +422,9 @@ def parse_args():
     p.add_argument("--step-days", type=int, default=5)
     p.add_argument("--start-date", type=datetime.fromisoformat, default=datetime(1, 3, 22))
     p.add_argument("--first-model-year", type=int)
-    p.add_argument("--vertical-smoothing", type=float, default=1.0, metavar="SIGMA",
-                   help="Gaussian sigma in output pressure levels, or 0 to disable (default: 1)")
+    p.add_argument("--vertical-smoothing", type=float, default=0.0, metavar="SIGMA",
+                   help="Gaussian sigma in output pressure levels (default: 0, none; 1 before version 3.1). It distorts "
+                        "the profiles where they are steep, most of all at the top level")
     p.add_argument("--vertical-interpolation", choices=("linear", "layer"), default="linear",
                    help="value at a P/Ps level: linear between the layer centers (default), or that of the layer that "
                         "contains it, as before version 3.1")
